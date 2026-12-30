@@ -34,7 +34,7 @@ test('detect recognizes parsed ICS events', () => {
     assert.strictEqual(GoogleCalendarImporter.detect([{ 'TYPE': 'Electric usage' }]), false);
 });
 
-test('mapRow maps a timed event with UID, TZID, and RRULE', () => {
+test('mapRow resolves IANA TZID independently of host timezone and maps EXDATE / RECURRENCE-ID', () => {
     const rows = ICSParser.parse(sampleContent);
     const mapped = GoogleCalendarImporter.mapRow(rows[0]);
 
@@ -45,19 +45,31 @@ test('mapRow maps a timed event with UID, TZID, and RRULE', () => {
     assert.strictEqual(mapped.all_day, 0);
     assert.strictEqual(mapped.status, 'CONFIRMED');
     assert.strictEqual(mapped.source, 'google_calendar');
-    assert.strictEqual(mapped.timestamp, new Date(2025, 0, 14, 10, 0, 0).getTime());
-    assert.strictEqual(mapped.end_timestamp, new Date(2025, 0, 14, 11, 0, 0).getTime());
+    // 2025-01-14 10:00:00 in America/Los_Angeles (PST = UTC-8) is 18:00:00 UTC
+    assert.strictEqual(mapped.timestamp, Date.UTC(2025, 0, 14, 18, 0, 0));
+    assert.strictEqual(mapped.end_timestamp, Date.UTC(2025, 0, 14, 19, 0, 0));
 
-    const recurring = GoogleCalendarImporter.mapRow({
-        DTSTART: { value: '20250106T090000', params: { TZID: 'America/Los_Angeles' } },
-        DTEND: { value: '20250106T093000', params: { TZID: 'America/Los_Angeles' } },
-        SUMMARY: { value: 'Weekly Standup' },
-        UID: { value: 'standup@google.com' },
-        RRULE: { value: 'FREQ=WEEKLY;BYDAY=MO;COUNT=4' }
-    });
-    assert.strictEqual(recurring.uid, 'standup@google.com');
-    assert.strictEqual(recurring.rrule, 'FREQ=WEEKLY;BYDAY=MO;COUNT=4');
-    assert.strictEqual(recurring.tzid, 'America/Los_Angeles');
+    // Verify Europe/Paris CEST (UTC+2) resolution + multi-line EXDATE
+    const icsText = [
+        'BEGIN:VCALENDAR',
+        'BEGIN:VEVENT',
+        'UID:paris-standup@example.com',
+        'DTSTART;TZID=Europe/Paris:20250602T090000',
+        'DTEND;TZID=Europe/Paris:20250602T093000',
+        'RRULE:FREQ=WEEKLY;COUNT=4',
+        'EXDATE;TZID=Europe/Paris:20250609T090000',
+        'EXDATE;TZID=Europe/Paris:20250616T090000',
+        'SUMMARY:Paris Standup',
+        'END:VEVENT',
+        'END:VCALENDAR'
+    ].join('\r\n');
+    const parsed = ICSParser.parse(icsText);
+    const parisEvent = GoogleCalendarImporter.mapRow(parsed[0]);
+    assert.strictEqual(parisEvent.timestamp, Date.UTC(2025, 5, 2, 7, 0, 0));
+    assert.deepStrictEqual(JSON.parse(parisEvent.exdates_json), [
+        Date.UTC(2025, 5, 9, 7, 0, 0),
+        Date.UTC(2025, 5, 16, 7, 0, 0)
+    ]);
 });
 
 test('mapRow maps an all-day event with exclusive DTEND', () => {

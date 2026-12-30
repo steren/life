@@ -1,6 +1,8 @@
 import L from 'leaflet';
 import { getChartColor, getThemeColor, ChartColors } from '../utils/style.js';
 import { parseLocalDate } from '../utils/day-range.js';
+import { escapeHtml } from '../utils/html.js';
+import { createMapTileLayer } from '../utils/map-tiles.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -223,9 +225,9 @@ export class TimelineDay extends HTMLElement {
                     <div class="nutrition-macros">Fat: ${Math.round(totalFat)}g · Carbs: ${Math.round(totalCarbs)}g · Protein: ${Math.round(totalProtein)}g</div>
                     ${sorted.map(meal => `
                         <div class="nutrition-meal">
-                            <strong>${meal.meal_group} (${meal.calories} kcal)</strong>
+                            <strong>${escapeHtml(meal.meal_group)} (${meal.calories} kcal)</strong>
                             <ul class="nutrition-foods">${meal.foods.map(f =>
-                                `<li>${f.name} (${formatAmount(f.amount)})${f.note ? ` — <span class="timeline-inline-note">${f.note}</span>` : ''}</li>`
+                                `<li>${escapeHtml(f.name)} (${escapeHtml(formatAmount(f.amount))})${f.note ? ` — <span class="timeline-inline-note">${escapeHtml(f.note)}</span>` : ''}</li>`
                             ).join('')}</ul>
                         </div>
                     `).join('')}
@@ -261,7 +263,7 @@ export class TimelineDay extends HTMLElement {
                     <ul class="music-tracks">
                         ${musicEvents.map(t => {
                             const time = new Date(t.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                            return `<li><span class="track-time">${time}</span> <strong>${t.track_name}</strong> <span class="track-artist">by ${t.artist_name}</span>${t.note ? ` — <span class="timeline-inline-note">${t.note}</span>` : ''}</li>`;
+                            return `<li><span class="track-time">${escapeHtml(time)}</span> <strong>${escapeHtml(t.track_name)}</strong> <span class="track-artist">by ${escapeHtml(t.artist_name)}</span>${t.note ? ` — <span class="timeline-inline-note">${escapeHtml(t.note)}</span>` : ''}</li>`;
                         }).join('')}
                     </ul>
                 </div>`
@@ -284,7 +286,7 @@ export class TimelineDay extends HTMLElement {
                         ${diveEvents.map(d => {
                             const loc = [d.spot, d.city, d.country].filter(Boolean).join(', ');
                             const tempVal = d.bottom_temp_c ?? d.surface_temp_c ?? '--';
-                            return `<li><strong>${loc || 'Unknown site'}</strong> (Depth: ${d.max_depth_meters}m, Dur: ${d.duration_minutes} min, Temp: ${tempVal}°C)${d.note ? ` — <span class="timeline-inline-note">${d.note}</span>` : ''}</li>`;
+                            return `<li><strong>${escapeHtml(loc || 'Unknown site')}</strong> (Depth: ${escapeHtml(d.max_depth_meters)}m, Dur: ${escapeHtml(d.duration_minutes)} min, Temp: ${escapeHtml(tempVal)}°C)${d.note ? ` — <span class="timeline-inline-note">${escapeHtml(d.note)}</span>` : ''}</li>`;
                         }).join('')}
                     </ul>
                 </div>`
@@ -358,7 +360,7 @@ export class TimelineDay extends HTMLElement {
                 <div class="day-notes-header">Daily Notes</div>
                 <ul class="day-notes-list">
                     ${dailyNotesList.map(n => `
-                        <li><span class="day-note-type">${n.type}:</span> <span class="day-note-content">${n.note}</span></li>
+                        <li><span class="day-note-type">${escapeHtml(n.type)}:</span> <span class="day-note-content">${escapeHtml(n.note)}</span></li>
                     `).join('')}
                 </ul>
             </div>
@@ -378,14 +380,14 @@ export class TimelineDay extends HTMLElement {
                         <div class="day-stats-list">
                             ${stats.map(s => `
                                 <div class="stat-item">
-                                    <span class="stat-icon icon icon-${s.icon}"></span>
+                                    <span class="stat-icon icon icon-${escapeHtml(s.icon)}"></span>
                                     ${s.linkId
-                                        ? `<a href="#" class="stat-label stat-toggle" data-target="${s.linkId}">${s.label}:</a>`
-                                        : `<span class="stat-label">${s.label}:</span>`
+                                        ? `<a href="#" class="stat-label stat-toggle" data-target="${escapeHtml(s.linkId)}">${escapeHtml(s.label)}:</a>`
+                                        : `<span class="stat-label">${escapeHtml(s.label)}:</span>`
                                     }
-                                    <span class="stat-value">${s.value}</span>
-                                    ${s.sub ? `<span class="stat-sub">(${s.sub})</span>` : ''}
-                                    ${s.note ? ` — <span class="timeline-inline-note">${s.note}</span>` : ''}
+                                    <span class="stat-value">${escapeHtml(s.value)}</span>
+                                    ${s.sub ? `<span class="stat-sub">(${escapeHtml(s.sub)})</span>` : ''}
+                                    ${s.note ? ` — <span class="timeline-inline-note">${escapeHtml(s.note)}</span>` : ''}
                                 </div>
                                 ${s.expandHtml || ''}
                             `).join('')}
@@ -460,7 +462,7 @@ export class TimelineDay extends HTMLElement {
             dragging: false
         });
 
-        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+        createMapTileLayer(L, { withAttribution: false }).addTo(map);
 
         const textColor = getThemeColor('--text-color');
         const cardBg = getThemeColor('--card-bg');
@@ -521,8 +523,8 @@ export class TimelineDay extends HTMLElement {
             const title = v.name || v.address || v.semantic_type;
             if (title || v.note) {
                 const lines = [];
-                if (title) lines.push(`<strong>${title}</strong>`);
-                if (v.note) lines.push(v.note);
+                if (title) lines.push(`<strong>${escapeHtml(title)}</strong>`);
+                if (v.note) lines.push(escapeHtml(v.note));
                 marker.bindPopup(lines.join('<br>'));
             }
         });
@@ -539,7 +541,7 @@ export class TimelineDay extends HTMLElement {
                     fillOpacity: 1,
                     weight: 2
                 }).addTo(map);
-                marker.bindPopup(`<strong>Note:</strong><br>${l.note}`);
+                marker.bindPopup(`<strong>Note:</strong><br>${escapeHtml(l.note)}`);
             }
         });
 

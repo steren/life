@@ -3,6 +3,7 @@ export class DataView extends HTMLElement {
         super();
         this._startDate = null;
         this._endDate = null;
+        this._refreshSeq = 0;
         this.observer = null;
         this.handleChartHover = this.handleChartHover.bind(this);
     }
@@ -152,13 +153,17 @@ export class DataView extends HTMLElement {
      * Handles loading state and error handling.
      */
     async refresh() {
+        const seq = ++this._refreshSeq;
         await this.showLoading();
+        if (seq !== this._refreshSeq || !this.isConnected) return;
         try {
             await this.loadData();
         } catch (error) {
             console.error('DataView: Error refreshing data', error);
         } finally {
-            this.hideLoading();
+            if (seq === this._refreshSeq) {
+                this.hideLoading();
+            }
         }
     }
 

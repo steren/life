@@ -20,7 +20,7 @@ describe('DiveLogImporter', () => {
     });
 
     describe('mapRow', () => {
-        it('should map a valid row with resolved coordinates and separate bottom/surface temperatures', () => {
+        it('should map a valid row with resolved coordinates, temperatures, and extra_json overflow', () => {
             const row = {
                 Number: '109',
                 Spot: 'Manta Heaven',
@@ -35,7 +35,9 @@ describe('DiveLogImporter', () => {
                 Divers: 'Steren + Anne + 5 plongeurs + mono',
                 '# divers': '8',
                 'Température fond': '24',
-                'Température surface': '26,5'
+                'Température surface': '26,5',
+                Special: 'Nuit',
+                Gas: 'EAN32'
             };
 
             const result = DiveLogImporter.mapRow(row);
@@ -59,6 +61,8 @@ describe('DiveLogImporter', () => {
                     center: 'Big Island Divers',
                     divers: JSON.stringify(['Steren', 'Anne', '5 plongeurs', 'mono']),
                     total_divers: 8,
+                    tz_offset_minutes: null,
+                    extra_json: JSON.stringify({ Special: 'Nuit', Gas: 'EAN32' }),
                     note: 'Raies manta, cigale des mers'
                 }
             });

@@ -4,9 +4,10 @@ This document outlines the expected database schema for the Life Dashboard appli
 
 ## Conventions
 
-- **Instants vs. Calendar Days**: Point-in-time events and intervals store `timestamp` (and optional `end_timestamp` / `start_timestamp`) as Unix milliseconds (`INTEGER`). Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) store `date` as an ISO calendar date string `'YYYY-MM-DD'` (`TEXT`) so daily records remain invariant across timezones.
+- **SQLite Header Versioning**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 1`. If a database carries a higher `user_version` than the running app knows, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
+- **Instants vs. Calendar Days**: Point-in-time events and intervals store `timestamp` (and optional `end_timestamp` / `start_timestamp`) as Unix milliseconds (`INTEGER`), plus optional `tz_offset_minutes` (`INTEGER`) or `tzid` (`TEXT`) where original wall-clock timezone matters across future moves/travel. Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) store `date` as an ISO calendar date string `'YYYY-MM-DD'` (`TEXT`) so daily records remain invariant across timezones.
 - **Units in Column Names**: Numeric measurement and monetary columns include their unit in the column name (e.g., `distance_meters`, `calories_kcal`, `amount_cents`, `cost_usd`, `vitamin_d_ug`).
-- **Provenance & Uniqueness**: Every table includes `source` (`TEXT`) and `note` (`TEXT`), with `UNIQUE` indexes scoped by `(key, source)` so imports from multiple providers never silently overwrite each other.
+- **Provenance, Uniqueness & Extensibility**: Every table includes `source` (`TEXT`) and `note` (`TEXT`), with `UNIQUE` indexes scoped by `(key, source)` so imports from multiple providers never silently overwrite each other. Sensor and nutrition tables include `extra_json` / `extra_nutrients_json` (`TEXT`) so newly added provider fields are preserved without schema churn.
 
 ## Location (Map)
 
@@ -22,6 +23,7 @@ Stores GPS path points and activity coordinates.
 | `altitude_meters` | REAL | Altitude (meters) |
 | `accuracy_meters` | REAL | Horizontal accuracy (meters) |
 | `activity_type` | TEXT | Travel/activity mode when part of a movement segment |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -39,6 +41,7 @@ Stores semantic place visits with start/end dwell intervals so multi-day stays r
 | `name` | TEXT | Place name |
 | `address` | TEXT | Formatted street address |
 | `semantic_type` | TEXT | Semantic place category (e.g. `TYPE_HOME`, `TYPE_WORK`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -56,6 +59,7 @@ Stores body weight and composition measurements.
 | `bone_mass_kg` | REAL | Bone mass (kg) |
 | `muscle_mass_kg` | REAL | Muscle mass (kg) |
 | `hydration_kg` | REAL | Hydration (kg) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -80,6 +84,9 @@ Stores sleep duration and detailed sleep metrics.
 | `average_heart_rate_bpm` | INTEGER | Average heart rate during sleep (bpm) |
 | `heart_rate_min_bpm` | INTEGER | Minimum heart rate during sleep (bpm) |
 | `heart_rate_max_bpm` | INTEGER | Maximum heart rate during sleep (bpm) |
+| `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes (e.g. `-480` for PST) |
+| `extra_json` | TEXT | JSON object of additional sleep sensor fields |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -94,6 +101,7 @@ Stores daily step count aggregates keyed by calendar date.
 | `type` | TEXT | Measurement type (e.g. `"Daily Aggregate"`) |
 | `distance_meters` | REAL | Distance covered (meters) |
 | `calories_kcal` | REAL | Calories burned (kcal) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -111,6 +119,9 @@ Stores workout and activity sessions (Running, Cycling, Swimming, Walking, etc.)
 | `steps` | INTEGER | Steps taken |
 | `elevation_meters` | REAL | Elevation gain (meters) |
 | `hr_average_bpm` | INTEGER | Average heart rate (bpm) |
+| `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes |
+| `extra_json` | TEXT | JSON object of additional workout metrics |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -124,6 +135,8 @@ Stores heart measurements: blood pressure and heart rate. Heart-rate-only measur
 | `systolic_mmhg` | INTEGER | Systolic pressure (mmHg) |
 | `diastolic_mmhg` | INTEGER | Diastolic pressure (mmHg) |
 | `heart_rate_bpm` | INTEGER | Heart rate (bpm) |
+| `extra_json` | TEXT | JSON object of additional cardiovascular metrics |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -135,6 +148,7 @@ Stores body temperature measurements.
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Date/Time of measurement (Unix ms) |
 | `temperature_c` | REAL | Temperature (°C) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -146,6 +160,7 @@ Stores height measurements.
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Date/Time of measurement (Unix ms) |
 | `height_m` | REAL | Height (m) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -164,6 +179,7 @@ Stores daily nutrient and macro totals keyed by calendar date.
 | `...` | REAL | Other standard nutrient fields (fiber, sugars, vitamins/minerals, amino acids) |
 | `completed` | INTEGER | 1 when daily log was marked completed, 0 otherwise |
 | `extra_nutrients_json` | TEXT | JSON object of additional unmapped nutrient columns |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -182,6 +198,7 @@ Stores individual food entries/servings.
 | `vitamin_d_ug` | REAL | Vitamin D (µg) |
 | `...` | REAL | Other standard nutrient fields (macros, vitamins/minerals, amino acids) |
 | `extra_nutrients_json` | TEXT | JSON object of additional unmapped nutrient columns |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -207,6 +224,9 @@ Stores history of scuba diving logs with coordinates and bottom/surface water te
 | `center` | TEXT | Diving center |
 | `divers` | TEXT | JSON array of divers |
 | `total_divers` | INTEGER | Total number of divers on the dive |
+| `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes |
+| `extra_json` | TEXT | JSON object of additional dive fields (technique, instructor, special, gas) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | Observations and notes |
 
@@ -226,13 +246,14 @@ Stores listening history across music tracks, podcast episodes, and audiobook ch
 | `media_uri` | TEXT | Provider URI or track/episode identifier |
 | `duration_ms` | INTEGER | Duration played (ms) |
 | `platform` | TEXT | Platform (e.g. `android`, `cast`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
 ## Calendar
 
 ### `calendar_events`
-Stores calendar events (meetings, trips, appointments, and recurring rules).
+Stores calendar events (meetings, trips, appointments, recurring rules, and exception dates/overrides).
 
 | Column | Type | Description |
 | :--- | :--- | :--- |
@@ -240,13 +261,16 @@ Stores calendar events (meetings, trips, appointments, and recurring rules).
 | `timestamp` | INTEGER | Start of the event (Unix ms) |
 | `end_timestamp` | INTEGER | End of the event (Unix ms) |
 | `uid` | TEXT | iCalendar `UID` identifier |
+| `recurrence_id` | INTEGER | Overridden occurrence timestamp from `RECURRENCE-ID` (Unix ms) |
 | `title` | TEXT | Event title |
 | `description` | TEXT | Event description |
 | `location` | TEXT | Event location |
 | `all_day` | INTEGER | 1 for all-day events, 0 for timed events |
 | `status` | TEXT | Event status (e.g. `"CONFIRMED"`, `"CANCELLED"`) |
 | `rrule` | TEXT | iCalendar `RRULE` recurrence specification |
-| `tzid` | TEXT | Original timezone identifier (e.g. `"America/Los_Angeles"`) |
+| `exdates_json` | TEXT | JSON array of excluded occurrence timestamps/dates (`EXDATE`) |
+| `tzid` | TEXT | Original IANA timezone identifier (e.g. `"America/Los_Angeles"`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -265,6 +289,7 @@ Stores social media posts (e.g. tweets from a Twitter/X archive).
 | `reposts` | INTEGER | Number of reposts/retweets |
 | `reply_to` | TEXT | Screen name the post replies to |
 | `lang` | TEXT | Language code |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -281,6 +306,7 @@ Stores financial account metadata and latest balance in integer minor units.
 | `type` | TEXT | Account category (`checking`, `savings`, `retirement`, `sellable_asset`) |
 | `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`) |
 | `balance_cents` | INTEGER | Latest balance in minor currency units (cents) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -294,6 +320,7 @@ Stores historical account balance snapshots for net-worth and balance-over-time 
 | `account_id` | INTEGER | Foreign Key linking to `accounts.id` |
 | `balance_cents` | INTEGER | Balance in minor currency units (cents) |
 | `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -312,6 +339,7 @@ Stores financial transactions associated with accounts in integer minor units.
 | `status` | TEXT | Transaction status (e.g. `"Posted"`, `"Pending"`) |
 | `transaction_id` | TEXT | External bank transaction or check identifier |
 | `balance_cents` | INTEGER | Running account balance after transaction (cents) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -331,6 +359,7 @@ Stores hourly electricity data: Grid Import/Export, Solar Production, Home Consu
 | `vehicle_kwh` | REAL | Energy used for vehicle charging (kWh) |
 | `battery_kwh` | REAL | Energy from Powerwall (kWh) |
 | `cost_usd` | REAL | Cost of grid interaction (USD) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source(s) of the data (e.g. `'pge'`, `'tesla'`, `'pge,tesla'`) |
 | `note` | TEXT | User-attached note |
 
@@ -343,6 +372,7 @@ Stores daily natural gas usage keyed by calendar date.
 | `date` | TEXT | Calendar date (`YYYY-MM-DD`) |
 | `usage_therms` | REAL | Gas usage (therms) |
 | `cost_usd` | REAL | Daily cost (USD) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
@@ -354,5 +384,23 @@ Stores daily water usage keyed by calendar date.
 | `id` | INTEGER | Primary Key |
 | `date` | TEXT | Calendar date (`YYYY-MM-DD`) |
 | `usage_liters` | REAL | Water usage (liters) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
+
+## Provenance & Audit
+
+### `import_batches`
+Records every import run (filename, SHA-256 content hash, provider, and row counts) so archives remain auditable across decades.
+
+| Column | Type | Description |
+| :--- | :--- | :--- |
+| `id` | INTEGER | Primary Key |
+| `timestamp` | INTEGER | Time of import execution (Unix ms) |
+| `filename` | TEXT | Imported file name |
+| `sha256` | TEXT | Hex SHA-256 digest of the imported file content |
+| `provider` | TEXT | Resolved importer provider identifier |
+| `rows_processed` | INTEGER | Number of records inserted or updated |
+| `errors_count` | INTEGER | Number of row errors encountered |
+| `source` | TEXT | Source identifier |
+| `note` | TEXT | Optional user note on the import batch |

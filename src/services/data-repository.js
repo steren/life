@@ -1,14 +1,20 @@
 import { dbService } from '../db.js';
-import { dayStartTs, formatLocalDate, parseLocalDate, toDayKey } from '../utils/day-range.js';
+import {
+    dayStartTs,
+    formatLocalDate,
+    localNoonTs,
+    parseLocalDate,
+    shiftLocalDays,
+    toDayKey
+} from '../utils/day-range.js';
 import { expandRecurringEvent } from '../utils/rrule.js';
+
+const METADATA_TABLES = new Set(['import_batches']);
 
 export function getTables() {
     return dbService.getTables();
 }
 
-/**
- * Generic query execution for raw data views or complex edge cases.
- */
 export function executeQuery(query, params = []) {
     return dbService.query(query, params);
 }
@@ -25,12 +31,12 @@ export function hasFileHandle() {
     return !!dbService.fileHandle;
 }
 
-// --- Manual entry ---
+export function optimizeDatabase() {
+    dbService.optimize();
+}
 
-/**
- * Lists the columns of a table as returned by PRAGMA table_info
- * (objects with name, type, pk...).
- */
+// --- Manual entry, editing & batch rollback ---
+
 export function getTableColumns(tableName) {
     const tables = getTables();
     if (!tables.includes(tableName)) return [];
@@ -41,10 +47,6 @@ function tableHasColumn(tableName, colName) {
     return getTableColumns(tableName).some(c => c.name === colName);
 }
 
-/**
- * Inserts a single record. Column names are validated against the table
- * schema before being interpolated into the statement.
- */
 export function insertRecord(tableName, data) {
     const validColumns = new Set(getTableColumns(tableName).map(c => c.name));
     if (validColumns.size === 0) throw new Error(`Unknown table: ${tableName}`);
@@ -62,15 +64,95 @@ export function insertRecord(tableName, data) {
     );
 }
 
-// --- Raw data explorer ---
+export function updateRecord(tableName, id, data) {
+    const validColumns = new Set(getTableColumns(tableName).map(c => c.name));
+    if (validColumns.size === 0) throw new Error(`Unknown table: ${tableName}`);
+    if (id === undefined || id === null) throw new Error('Missing row id');
 
-// Column names that hold the date of a row, by order of preference.
-const DATE_COLUMNS = ['timestamp', 'date', 'time', 'time_watched', 'created_at', 'datetime'];
+    const columns = Object.keys(data).filter(col => col !== 'id');
+    for (const col of columns) {
+        if (!validColumns.has(col)) throw new Error(`Unknown column: ${col}`);
+    }
+    if (columns.length === 0) throw new Error('No values to update');
+
+    const setClause = columns.map(c => `"${c}" = ?`).join(', ');
+    dbService.query(
+        `UPDATE "${tableName}" SET ${setClause} WHERE id = ?`,
+        [...columns.map(c => data[c]), id]
+    );
+}
+
+export function deleteRecord(tableName, id) {
+    const validColumns = getTableColumns(tableName);
+    if (validColumns.length === 0) throw new Error(`Unknown table: ${tableName}`);
+    if (id === undefined || id === null) throw new Error('Missing row id');
+    dbService.query(`DELETE FROM "${tableName}" WHERE id = ?`, [id]);
+}
 
 /**
- * Reads one page of a table, most recent rows first when the table has a date
- * column.
+ * Atomically deletes every row introduced by `batchId` across all data tables
+ * and removes the corresponding `import_batches` entry.
  */
+export function rollbackImportBatch(batchId) {
+    const tables = getTables();
+    if (!tables.includes('import_batches')) {
+        throw new Error('import_batches table does not exist');
+    }
+    const batchRows = dbService.query('SELECT * FROM import_batches WHERE id = ?', [batchId]);
+    if (batchRows.length === 0) {
+        throw new Error(`Import batch #${batchId} not found`);
+    }
+
+    let deletedRows = 0;
+    dbService.query('BEGIN TRANSACTION');
+    try {
+        // Delete child finance tables before accounts so ON DELETE CASCADE / FK order is clean
+        const orderedTables = [
+            ...tables.filter(t => t !== 'import_batches' && t !== 'accounts'),
+            ...(tables.includes('accounts') ? ['accounts'] : [])
+        ];
+
+        for (const table of orderedTables) {
+            if (!tableHasColumn(table, 'import_batch_id')) continue;
+            const countRes = dbService.query(
+                `SELECT COUNT(*) AS count FROM "${table}" WHERE import_batch_id = ?`,
+                [batchId]
+            );
+            const count = countRes.length > 0 ? countRes[0].count : 0;
+            if (count > 0) {
+                dbService.query(`DELETE FROM "${table}" WHERE import_batch_id = ?`, [batchId]);
+                deletedRows += count;
+            }
+        }
+
+        // Refresh remaining account balances from surviving snapshots
+        if (tables.includes('accounts') && tables.includes('account_balances')) {
+            const accounts = dbService.query('SELECT id FROM accounts');
+            for (const acc of accounts) {
+                const snap = dbService.query(
+                    'SELECT balance_cents FROM account_balances WHERE account_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1',
+                    [acc.id]
+                );
+                if (snap.length > 0 && snap[0].balance_cents !== null) {
+                    dbService.query('UPDATE accounts SET balance_cents = ? WHERE id = ?', [snap[0].balance_cents, acc.id]);
+                }
+            }
+        }
+
+        dbService.query('DELETE FROM import_batches WHERE id = ?', [batchId]);
+        dbService.query('COMMIT');
+    } catch (err) {
+        dbService.query('ROLLBACK');
+        throw err;
+    }
+
+    return { batchId, deletedRows, filename: batchRows[0].filename };
+}
+
+// --- Raw data explorer ---
+
+const DATE_COLUMNS = ['timestamp', 'date', 'time', 'time_watched', 'created_at', 'datetime'];
+
 export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize = 100 } = {}) {
     const columnNames = getTableColumns(tableName).map(c => c.name);
     const dateColumn = DATE_COLUMNS.find(col => columnNames.includes(col)) || null;
@@ -141,7 +223,22 @@ export function getAccountBalances({ accountId, startDate, endDate } = {}) {
 }
 
 export function getTransactions({ accountId, startDate, endDate, limit = 50 } = {}) {
-    let query = 'SELECT * FROM transactions';
+    const { rows } = getTransactionsPage({
+        accountId,
+        startDate,
+        endDate,
+        page: 1,
+        pageSize: limit || 1000000
+    });
+    return rows;
+}
+
+export function getTransactionsPage({ accountId, startDate, endDate, page = 1, pageSize = 50 } = {}) {
+    const tables = getTables();
+    if (!tables.includes('transactions')) {
+        return { rows: [], totalRows: 0, page: 1, pageCount: 1, offset: 0 };
+    }
+
     const params = [];
     const conditions = [];
 
@@ -156,17 +253,20 @@ export function getTransactions({ accountId, startDate, endDate, limit = 50 } = 
         params.push(new Date(endDate + 'T23:59:59.999').getTime());
     }
 
-    if (conditions.length > 0) {
-        query += ' WHERE ' + conditions.join(' AND ');
-    }
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    const countRows = dbService.query(`SELECT COUNT(*) AS count FROM transactions${where}`, params);
+    const totalRows = countRows.length > 0 ? countRows[0].count : 0;
 
-    query += ' ORDER BY timestamp DESC';
+    const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
+    const currentPage = Math.min(Math.max(1, page), pageCount);
+    const offset = (currentPage - 1) * pageSize;
 
-    if (limit) {
-        query += ` LIMIT ${limit}`;
-    }
+    const rows = dbService.query(
+        `SELECT * FROM transactions${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, pageSize, offset]
+    );
 
-    return dbService.query(query, params);
+    return { rows, totalRows, page: currentPage, pageCount, offset };
 }
 
 // --- Energy ---
@@ -225,8 +325,8 @@ export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC'
 }
 
 /**
- * Expands a place_visits row into the UTC day keys ('YYYY-MM-DD') it overlaps
- * within [rangeStartTs, rangeEndTs].
+ * Expands a place_visits row into the local calendar day keys ('YYYY-MM-DD')
+ * it overlaps within [rangeStartTs, rangeEndTs], using calendar-safe DST stepping.
  */
 export function expandPlaceVisitDays(visit, rangeStartTs, rangeEndTs) {
     const visitStart = visit.timestamp;
@@ -243,7 +343,7 @@ export function expandPlaceVisitDays(visit, rangeStartTs, rangeEndTs) {
     const lastDayStart = dayStartTs(toDayKey(clampedEnd));
     while (cursor <= lastDayStart) {
         days.push(toDayKey(cursor));
-        cursor += 86400000;
+        cursor = shiftLocalDays(cursor, 1);
     }
     return days;
 }
@@ -267,22 +367,36 @@ export function getCalendarEventsInRange(startTs, endTs, orderBy = 'DESC') {
     if (!tables.includes('calendar_events')) return [];
 
     if (startTs == null || endTs == null) {
-        return dbService.query(`SELECT * FROM calendar_events ORDER BY timestamp ${orderBy}`);
+        return dbService.query(`SELECT * FROM calendar_events WHERE COALESCE(status, '') != 'CANCELLED' ORDER BY timestamp ${orderBy}`);
     }
 
     const singleEvents = dbService.query(
-        "SELECT * FROM calendar_events WHERE (rrule IS NULL OR rrule = '') AND timestamp >= ? AND timestamp <= ?",
+        "SELECT * FROM calendar_events WHERE (rrule IS NULL OR rrule = '') AND COALESCE(status, '') != 'CANCELLED' AND timestamp >= ? AND timestamp <= ?",
         [startTs, endTs]
     );
 
     const recurringTemplates = dbService.query(
-        "SELECT * FROM calendar_events WHERE rrule IS NOT NULL AND rrule != '' AND timestamp <= ?",
+        "SELECT * FROM calendar_events WHERE rrule IS NOT NULL AND rrule != '' AND COALESCE(status, '') != 'CANCELLED' AND timestamp <= ?",
         [endTs]
     );
 
+    // Collect RECURRENCE-ID overrides (including CANCELLED ones) so overridden
+    // instances are suppressed from the recurring template expansion.
+    const overridesByUid = new Map();
+    if (recurringTemplates.length > 0 && tableHasColumn('calendar_events', 'recurrence_id')) {
+        const overrideRows = dbService.query(
+            'SELECT uid, recurrence_id FROM calendar_events WHERE uid IS NOT NULL AND recurrence_id IS NOT NULL'
+        );
+        for (const r of overrideRows) {
+            if (!overridesByUid.has(r.uid)) overridesByUid.set(r.uid, new Set());
+            overridesByUid.get(r.uid).add(r.recurrence_id);
+        }
+    }
+
     const expanded = [...singleEvents];
     for (const tmpl of recurringTemplates) {
-        expanded.push(...expandRecurringEvent(tmpl, startTs, endTs));
+        const overriddenSet = tmpl.uid ? overridesByUid.get(tmpl.uid) : null;
+        expanded.push(...expandRecurringEvent(tmpl, startTs, endTs, overriddenSet));
     }
 
     expanded.sort((a, b) => orderBy.toUpperCase() === 'DESC' ? b.timestamp - a.timestamp : a.timestamp - b.timestamp);
@@ -291,8 +405,8 @@ export function getCalendarEventsInRange(startTs, endTs, orderBy = 'DESC') {
 
 /**
  * Fetches rows within a Unix-ms timestamp slice [startTs, endTs].
- * Supports calendar-date tables (anchoring each date at 12:00 UTC so it maps
- * uniquely to its 'YYYY-MM-DD' day key) and RRULE-expanded calendar_events.
+ * Calendar-date tables anchor each date at local noon (12:00:00) so it maps
+ * unambiguously to its local 'YYYY-MM-DD' day key across every timezone and DST shift.
  */
 export function getTimestampRangeData(tableName, startTs, endTs, orderBy = 'ASC') {
     const tables = getTables();
@@ -312,7 +426,7 @@ export function getTimestampRangeData(tableName, startTs, endTs, orderBy = 'ASC'
         query += ` ORDER BY date ${orderBy}`;
         const rows = dbService.query(query, params).map(row => ({
             ...row,
-            timestamp: Date.parse(`${row.date}T12:00:00.000Z`)
+            timestamp: localNoonTs(row.date)
         }));
         if (startTs != null && endTs != null) {
             return rows.filter(r => r.timestamp >= startTs && r.timestamp <= endTs);
@@ -367,9 +481,10 @@ export function getDateRangeData(tableName, startDate, endDate) {
 }
 
 /**
- * Lists the days (UTC, 'YYYY-MM-DD') holding at least one row in the given sources,
- * most recent first. Includes multi-day place_visits spans, RRULE calendar recurrences,
- * and calendar-date aggregate tables.
+ * Lists the local calendar days ('YYYY-MM-DD') holding at least one row in the
+ * given sources, most recent first. Uses 15-minute slot grouping in SQLite
+ * (every IANA timezone offset is a multiple of 15 min) mapped through JS `toDayKey`
+ * so Node `node:sqlite` and browser `sql.js` WASM agree identically in every timezone.
  */
 export function getDaysWithData(sources, startTs, endTs) {
     const tables = getTables();
@@ -402,7 +517,7 @@ export function getDaysWithData(sources, startTs, endTs) {
                 if (where) query += ` AND (${where})`;
                 dbService.query(query, [toDayKey(startTs), toDayKey(endTs)]).forEach(row => {
                     if (!row.day) return;
-                    const ts = Date.parse(`${row.day}T12:00:00.000Z`);
+                    const ts = localNoonTs(row.day);
                     if (ts >= startTs && ts <= endTs) {
                         days.add(row.day);
                     }
@@ -410,12 +525,15 @@ export function getDaysWithData(sources, startTs, endTs) {
                 continue;
             }
 
-            let query = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp / 1000, 'unixepoch') AS day FROM "${table}"`;
+            let query = `SELECT DISTINCT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts FROM "${table}"`;
             query += ' WHERE timestamp >= ? AND timestamp <= ?';
             if (where) query += ` AND (${where})`;
 
             dbService.query(query, [startTs, endTs]).forEach(row => {
-                if (row.day) days.add(row.day);
+                if (row.slot_ts !== null && row.slot_ts !== undefined) {
+                    const day = toDayKey(row.slot_ts);
+                    if (day) days.add(day);
+                }
             });
         } catch (e) {
             console.warn(`Could not list days with data for table ${table}`, e);
@@ -490,33 +608,47 @@ export function getDiveLogs({ startDate, endDate } = {}) {
 }
 
 export function getLatestDataDate() {
+    const bounds = getDataDateBounds();
+    return bounds ? bounds.maxTimestamp : null;
+}
+
+export function getDataDateBounds() {
     const tables = getTables();
-    let maxTimestamp = 0;
+    let minTimestamp = Infinity;
+    let maxTimestamp = -Infinity;
 
     for (const table of tables) {
+        if (METADATA_TABLES.has(table)) continue;
         try {
             const columns = dbService.query(`PRAGMA table_info("${table}")`);
             const hasTimestamp = columns.some(c => c.name === 'timestamp');
             const hasDate = columns.some(c => c.name === 'date');
 
             if (hasTimestamp) {
-                const res = dbService.query(`SELECT MAX(timestamp) AS max_ts FROM "${table}"`);
-                if (res.length > 0 && res[0].max_ts) {
+                const res = dbService.query(`SELECT MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM "${table}"`);
+                if (res.length > 0 && res[0].max_ts !== null) {
+                    minTimestamp = Math.min(minTimestamp, res[0].min_ts);
                     maxTimestamp = Math.max(maxTimestamp, res[0].max_ts);
                 }
             } else if (hasDate) {
-                const res = dbService.query(`SELECT MAX(date) AS max_date FROM "${table}"`);
+                const res = dbService.query(`SELECT MIN(date) AS min_date, MAX(date) AS max_date FROM "${table}"`);
                 if (res.length > 0 && res[0].max_date) {
-                    const ts = parseLocalDate(res[0].max_date).getTime();
-                    if (!Number.isNaN(ts)) {
-                        maxTimestamp = Math.max(maxTimestamp, ts);
-                    }
+                    const minTs = parseLocalDate(res[0].min_date).getTime();
+                    const maxTs = parseLocalDate(res[0].max_date).getTime();
+                    if (!Number.isNaN(minTs)) minTimestamp = Math.min(minTimestamp, minTs);
+                    if (!Number.isNaN(maxTs)) maxTimestamp = Math.max(maxTimestamp, maxTs);
                 }
             }
         } catch (e) {
-            console.warn(`Could not get max date for table ${table}`, e);
+            console.warn(`Could not get date bounds for table ${table}`, e);
         }
     }
 
-    return maxTimestamp > 0 ? maxTimestamp : null;
+    if (!Number.isFinite(maxTimestamp) || maxTimestamp <= 0) return null;
+    return {
+        minTimestamp,
+        maxTimestamp,
+        minDate: formatLocalDate(minTimestamp),
+        maxDate: formatLocalDate(maxTimestamp)
+    };
 }

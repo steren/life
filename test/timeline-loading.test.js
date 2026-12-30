@@ -6,9 +6,8 @@ import path from 'node:path';
 
 import { dbService } from '../src/db.js';
 import { getDaysWithData, getPlaceVisitsInRange, getTableColumns, getTimestampRangeData } from '../src/services/data-repository.js';
-import { getDaysWindow, toDayKey } from '../src/utils/day-range.js';
+import { formatLocalDate, getDaysWindow, localNoonTs, toDayKey } from '../src/utils/day-range.js';
 
-// Same shape as the sources the timeline view reads from.
 const SOURCES = [
     { table: 'location' },
     { table: 'place_visits' },
@@ -25,7 +24,6 @@ const SOURCES = [
 
 const DAYS_PER_CHUNK = 7;
 
-// Work on a copy: connecting runs schema creation on a temporary copy.
 function connectToDemoCopy() {
     const source = path.resolve(import.meta.dirname, '../demo.sqlite');
     const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'life-dashboard-')), 'demo.sqlite');
@@ -49,14 +47,14 @@ function getFullRange() {
         } else if (cols.includes('date')) {
             const rows = dbService.query(`SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM "${table}"`);
             if (rows.length > 0 && rows[0].min_d !== null) {
-                min = Math.min(min, Date.parse(`${rows[0].min_d}T12:00:00.000Z`));
-                max = Math.max(max, Date.parse(`${rows[0].max_d}T12:00:00.000Z`));
+                min = Math.min(min, localNoonTs(rows[0].min_d));
+                max = Math.max(max, localNoonTs(rows[0].max_d));
             }
         }
     }
 
-    const startDate = new Date(min).toISOString().split('T')[0];
-    const endDate = new Date(max).toISOString().split('T')[0];
+    const startDate = formatLocalDate(min);
+    const endDate = formatLocalDate(max);
 
     return {
         startTs: new Date(startDate + 'T00:00:00').getTime(),
@@ -64,7 +62,7 @@ function getFullRange() {
     };
 }
 
-test('getDaysWithData lists days holding data, most recent first', async () => {
+test('getDaysWithData lists local calendar days holding data, most recent first', async () => {
     await connectToDemoCopy();
     const { startTs, endTs } = getFullRange();
 
@@ -94,7 +92,7 @@ test('reading days in batches covers every single-instant row exactly once', asy
     assert.ok(days.length > DAYS_PER_CHUNK, 'demo database should span several batches');
 
     for (const { table } of SOURCES) {
-        if (table === 'place_visits') continue; // Multi-day interval table overlaps multiple day batches by design
+        if (table === 'place_visits') continue;
 
         const expected = getTimestampRangeData(table, startTs, endTs)
             .filter(row => daysWithData.has(toDayKey(row.timestamp)));

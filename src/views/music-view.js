@@ -2,6 +2,7 @@ import { dbService } from '../db.js';
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
+import { escapeHtml } from '../utils/html.js';
 import '../components/chart-card/chart-card.js';
 
 export class MusicView extends DataView {
@@ -133,9 +134,9 @@ export class MusicView extends DataView {
             if (items.length === 0) return '<p class="stat-empty">No data</p>';
             return `<ol class="stat-list">
                 ${items.map(item => {
-                const name = type === 'track' ? item.name : item[0];
+                const name = escapeHtml(type === 'track' ? item.name : item[0]);
                 const count = type === 'track' ? item.count : item[1];
-                const sub = type === 'track' ? `<span class="stat-sub">by ${item.artist}</span>` : '';
+                const sub = type === 'track' ? `<span class="stat-sub">by ${escapeHtml(item.artist)}</span>` : '';
                 return `<li>
                         <div class="stat-item-info">
                             <span class="stat-item-name" title="${name}">${name}</span>

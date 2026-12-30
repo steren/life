@@ -1,6 +1,7 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
+import { recordedStartOfDayMs } from '../../utils/timezone.js';
 
 export class HealthSleepView extends DataView {
     constructor() {
@@ -38,9 +39,9 @@ export class HealthSleepView extends DataView {
         const rawData = dataRepository.getTimeSeriesData('sleep', startDate, endDate, 'ASC');
 
         // Transform data to show bedtime and wake time as offsets from midnight
+        // in the timezone where the sleep was originally recorded (when available).
         const processedData = rawData.map(row => {
-            const wakeDate = new Date(row.timestamp);
-            const startOfDay = new Date(wakeDate.getFullYear(), wakeDate.getMonth(), wakeDate.getDate()).getTime();
+            const startOfDay = recordedStartOfDayMs(row.timestamp, row.tz_offset_minutes);
 
             return {
                 timestamp: row.timestamp,

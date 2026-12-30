@@ -1,5 +1,32 @@
 import { BaseImporter } from '../base-importer.js';
 import { extractDateKey } from '../../utils/day-range.js';
+import { extractIsoOffsetMinutes } from '../../utils/timezone.js';
+
+const KNOWN_ACTIVITY_DATA_KEYS = new Set([
+    'calories', 'manual_calories', 'distance', 'manual_distance',
+    'steps', 'elevation', 'hr_average'
+]);
+
+const KNOWN_SLEEP_COLUMNS = new Set([
+    'from', 'to', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
+    'wake up (s)', 'duration to sleep (s)', 'duration to wake up (s)',
+    'snoring (s)', 'snoring episodes', 'average heart rate',
+    'heart rate (min)', 'heart rate (max)'
+]);
+
+const KNOWN_BP_COLUMNS = new Set([
+    'Date', 'Heart rate', 'Systolic', 'Diastolic', 'Comments'
+]);
+
+function buildExtraJson(sourceObj, knownSet) {
+    const extra = {};
+    for (const [k, v] of Object.entries(sourceObj)) {
+        if (knownSet.has(k)) continue;
+        if (v === undefined || v === null || v === '') continue;
+        extra[k] = v;
+    }
+    return Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+}
 
 export class WithingsImporter extends BaseImporter {
     static get source() {
@@ -10,13 +37,13 @@ export class WithingsImporter extends BaseImporter {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const first = rows[0];
 
-        const isActivity = 'Activity type' in first && 'Data' in first; // activities.csv
-        const isBP = 'Systolic' in first && 'Diastolic' in first; // bp.csv
-        const isHeight = 'Height (m)' in first; // height.csv
-        const isWeight = 'Weight (kg)' in first; // weight.csv
-        const isSleep = 'light (s)' in first && 'deep (s)' in first; // sleep.csv
-        const isTemp = 'value (°C)' in first; // body_temperature.csv
-        const isSteps = 'date' in first && 'value' in first && !('Activity type' in first); // aggregates_steps.csv
+        const isActivity = 'Activity type' in first && 'Data' in first;
+        const isBP = 'Systolic' in first && 'Diastolic' in first;
+        const isHeight = 'Height (m)' in first;
+        const isWeight = 'Weight (kg)' in first;
+        const isSleep = 'light (s)' in first && 'deep (s)' in first;
+        const isTemp = 'value (°C)' in first;
+        const isSteps = 'date' in first && 'value' in first && !('Activity type' in first);
 
         return isActivity || isBP || isHeight || isWeight || isSleep || isTemp || isSteps;
     }
@@ -43,7 +70,9 @@ export class WithingsImporter extends BaseImporter {
                             distance_meters: parseFloat(data.distance || data.manual_distance || 0),
                             steps: parseInt(data.steps || 0, 10),
                             elevation_meters: parseFloat(data.elevation || 0),
-                            hr_average_bpm: parseInt(data.hr_average || 0, 10)
+                            hr_average_bpm: parseInt(data.hr_average || 0, 10),
+                            tz_offset_minutes: extractIsoOffsetMinutes(row.from) ?? extractIsoOffsetMinutes(row.to),
+                            extra_json: buildExtraJson(data, KNOWN_ACTIVITY_DATA_KEYS)
                         }
                     };
                 }
@@ -80,6 +109,7 @@ export class WithingsImporter extends BaseImporter {
                     systolic_mmhg: row.Systolic ? parseInt(row.Systolic, 10) : null,
                     diastolic_mmhg: row.Diastolic ? parseInt(row.Diastolic, 10) : null,
                     heart_rate_bpm: row['Heart rate'] ? parseInt(row['Heart rate'], 10) : null,
+                    extra_json: buildExtraJson(row, KNOWN_BP_COLUMNS),
                     note: row.Comments ? row.Comments.trim() : null
                 }
             };
@@ -121,7 +151,6 @@ export class WithingsImporter extends BaseImporter {
             const awake = parseInt(row['awake (s)'] || 0, 10);
             let totalSeconds = light + deep + rem;
 
-            // Manually logged sleep has no stage breakdown (all zeros)
             if (totalSeconds === 0 && row.from && row.to) {
                 const intervalSeconds = (new Date(row.to).getTime() - new Date(row.from).getTime()) / 1000;
                 if (intervalSeconds > 0) {
@@ -147,7 +176,9 @@ export class WithingsImporter extends BaseImporter {
                         snoring_episodes: parseInt(row['snoring episodes'] || 0, 10),
                         average_heart_rate_bpm: parseInt(row['average heart rate'], 10) || null,
                         heart_rate_min_bpm: parseInt(row['heart rate (min)'], 10) || null,
-                        heart_rate_max_bpm: parseInt(row['heart rate (max)'], 10) || null
+                        heart_rate_max_bpm: parseInt(row['heart rate (max)'], 10) || null,
+                        tz_offset_minutes: extractIsoOffsetMinutes(row.to) ?? extractIsoOffsetMinutes(row.from),
+                        extra_json: buildExtraJson(row, KNOWN_SLEEP_COLUMNS)
                     }
                 };
             }

@@ -1,7 +1,8 @@
 import Chart from 'chart.js';
 import { calculateMovingAverage } from '../../utils/math.js';
 import { getThemeColor } from '../../utils/style.js';
-import { shiftLocalDays, parseLocalDate } from '../../utils/day-range.js';
+import { shiftLocalDays, shiftLocalMonths, parseLocalDate } from '../../utils/day-range.js';
+import { escapeHtml } from '../../utils/html.js';
 
 export class ChartCard extends HTMLElement {
     constructor() {
@@ -95,16 +96,13 @@ export class ChartCard extends HTMLElement {
 
     render() {
         const title = this.getAttribute('title') || 'Chart';
-        // We don't strictly need a random ID anymore if we querySelector the canvas
-        // but keeping a unique ID is good practice in case it's used elsewhere or for debugging.
-        // However, shadow DOM would be better for isolation, but let's stick to light DOM for now as per existing style.
-        const chartId = this.getAttribute('chart-id') || `chart-${Math.random().toString(36).substr(2, 9)}`;
+        const chartId = this.getAttribute('chart-id') || `chart-${Math.random().toString(36).slice(2, 11)}`;
 
         this.innerHTML = `
             <div class="chart-container">
-                <h3>${title}</h3>
+                <h3>${escapeHtml(title)}</h3>
                 <div class="chart-note-hover hidden"></div>
-                <canvas id="${chartId}" role="img" aria-label="${title}"></canvas>
+                <canvas id="${escapeHtml(chartId)}" role="img" aria-label="${escapeHtml(title)}"></canvas>
             </div>
         `;
     }
@@ -159,6 +157,7 @@ export class ChartCard extends HTMLElement {
         const {
             series,
             interval = 'daily',
+            aggregation = 'avg',
             startDate,
             endDate,
             fill = false,
@@ -200,12 +199,30 @@ export class ChartCard extends HTMLElement {
             endTs = sortedData.length > 0 ? sortedData[sortedData.length - 1].timestamp : new Date().getTime();
         }
 
+        // Automatically downsample multi-year ranges so 10-30 year spans never
+        // allocate 100,000+ Chart.js canvas points on the UI thread.
+        const spanDays = Math.max(0, (endTs - startTs) / 86400000);
+        let effectiveInterval = interval;
+        if (effectiveInterval === 'hourly' && spanDays > 60) {
+            effectiveInterval = 'daily';
+        }
+        if (effectiveInterval === 'daily' && spanDays > 5475) {
+            effectiveInterval = 'monthly';
+        } else if (effectiveInterval === 'daily' && spanDays > 1460) {
+            effectiveInterval = 'weekly';
+        }
+
+        if (effectiveInterval === 'monthly') {
+            const d = new Date(startTs);
+            startTs = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+        }
+
         // Generate full time range
         const labels = [];
         const normalizedData = {};
         series.forEach(s => normalizedData[s.key] = []);
 
-        const step = interval === 'hourly' ? 3600 * 1000 : 86400 * 1000;
+        const step = effectiveInterval === 'hourly' ? 3600 * 1000 : 86400 * 1000;
 
         let dataIdx = 0;
         let currentTs = startTs;
@@ -216,10 +233,22 @@ export class ChartCard extends HTMLElement {
         }
 
         while (currentTs <= endTs) {
-            const nextTs = interval === 'daily' ? shiftLocalDays(currentTs, 1) : currentTs + step;
+            let nextTs;
+            if (effectiveInterval === 'hourly') {
+                nextTs = currentTs + step;
+            } else if (effectiveInterval === 'weekly') {
+                nextTs = shiftLocalDays(currentTs, 7);
+            } else if (effectiveInterval === 'monthly') {
+                nextTs = shiftLocalMonths(currentTs, 1);
+            } else {
+                nextTs = shiftLocalDays(currentTs, 1);
+            }
+
             const dateObj = new Date(currentTs);
             const ymd = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
-            if (interval === 'daily') {
+            if (effectiveInterval === 'monthly') {
+                labels.push(`${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`);
+            } else if (effectiveInterval !== 'hourly') {
                 labels.push(ymd);
             } else {
                 const hm = `${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
@@ -246,10 +275,12 @@ export class ChartCard extends HTMLElement {
                 const vals = bucketRows
                     .map(r => r[s.key])
                     .filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+                const aggMode = s.aggregation || aggregation;
                 if (vals.length === 1) {
                     normalizedData[s.key].push(vals[0]);
                 } else if (vals.length > 1) {
-                    normalizedData[s.key].push(vals.reduce((sum, v) => sum + Number(v), 0) / vals.length);
+                    const sum = vals.reduce((acc, v) => acc + Number(v), 0);
+                    normalizedData[s.key].push(aggMode === 'sum' ? sum : sum / vals.length);
                 } else {
                     normalizedData[s.key].push(null);
                 }
@@ -258,9 +289,11 @@ export class ChartCard extends HTMLElement {
             currentTs = nextTs;
         }
 
-        // Calculate Rolling Weekly Average
-        const weekMs = 7 * 24 * 3600 * 1000;
-        const windowSize = Math.round(weekMs / step);
+        // Calculate Rolling Average sized appropriately to the bucket resolution
+        let windowSize = 7;
+        if (effectiveInterval === 'hourly') windowSize = 168;
+        else if (effectiveInterval === 'weekly') windowSize = 4;
+        else if (effectiveInterval === 'monthly') windowSize = 3;
         const movingAverages = {};
 
         series.forEach(s => {
@@ -311,8 +344,11 @@ export class ChartCard extends HTMLElement {
             datasets.push(rawDataset);
 
             // Rolling Average (Prominent)
+            const avgSuffix = effectiveInterval === 'monthly'
+                ? '(3m Avg)'
+                : (effectiveInterval === 'weekly' ? '(4w Avg)' : '(7d Avg)');
             const avgDataset = {
-                label: s.label + ' (7d Avg)',
+                label: `${s.label} ${avgSuffix}`,
                 data: movingAverages[s.key],
                 borderColor: resolvedColor,
                 borderWidth: 2,
@@ -378,7 +414,7 @@ export class ChartCard extends HTMLElement {
                         
                         if (noteHoverEl) {
                             if (this.notesMap && this.notesMap.has(timestamp)) {
-                                noteHoverEl.innerHTML = `📝 ${this.notesMap.get(timestamp)}`;
+                                noteHoverEl.textContent = `📝 ${this.notesMap.get(timestamp)}`;
                                 noteHoverEl.classList.remove('hidden');
                             } else {
                                 noteHoverEl.classList.add('hidden');
@@ -431,7 +467,7 @@ export class ChartCard extends HTMLElement {
                                     const val = context.parsed.y;
                                     if (typeof valueFormatter === 'function') {
                                         label += valueFormatter(val, context);
-                                    } else if (context.dataset.label && context.dataset.label.includes('(7d Avg)')) {
+                                    } else if (context.dataset.label && context.dataset.label.endsWith('Avg)')) {
                                         label += Math.round(val * 10) / 10;
                                     } else {
                                         label += Number.isInteger(val) ? val : Math.round(val * 100) / 100;
@@ -487,7 +523,7 @@ export class ChartCard extends HTMLElement {
                             maxTicksLimit: 10,
                             callback: function (value) {
                                 const raw = this.getLabelForValue(value);
-                                if (interval === 'hourly' && labels.length > 168 && typeof raw === 'string') {
+                                if (effectiveInterval === 'hourly' && labels.length > 168 && typeof raw === 'string') {
                                     return raw.split(' ')[0];
                                 }
                                 return raw;
@@ -657,7 +693,7 @@ export class ChartCard extends HTMLElement {
             if (noteHoverEl) {
                 const ts = this.timestamps[closestIndex];
                 if (this.notesMap && this.notesMap.has(ts)) {
-                    noteHoverEl.innerHTML = `📝 ${this.notesMap.get(ts)}`;
+                    noteHoverEl.textContent = `📝 ${this.notesMap.get(ts)}`;
                     noteHoverEl.classList.remove('hidden');
                 } else {
                     noteHoverEl.classList.add('hidden');

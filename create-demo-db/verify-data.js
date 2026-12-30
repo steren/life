@@ -1,32 +1,30 @@
-import { DatabaseSync } from 'node:sqlite';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import { dbService } from '../src/db.js';
+import { cliHost, urlToPath } from '../src/utils/cli-host.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const DB_PATH = path.join(__dirname, '../demo.sqlite');
+const dbPath = urlToPath(new URL('../demo.sqlite', import.meta.url));
 
-console.log("Verifying demo.sqlite...");
-const db = new DatabaseSync(DB_PATH);
+console.log('Verifying demo.sqlite...');
+const bytes = await cliHost.readBytes(dbPath);
+await dbService.connectBytes(bytes, { skipSchemaInit: true });
 
 try {
-    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+    const tables = dbService.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
     const tableList = tables.map(t => t.name);
-    console.log("Tables:", tableList);
+    console.log('Tables:', tableList);
 
     for (const table of tableList) {
-        const row = db.prepare(`SELECT count(*) as count FROM "${table}"`).get();
-        console.log(`${table}: ${row ? row.count : 0} rows`);
+        const rows = dbService.query(`SELECT count(*) as count FROM "${table}"`);
+        console.log(`${table}: ${rows[0] ? rows[0].count : 0} rows`);
     }
 
     if (tableList.includes('electricity_hourly')) {
-        const row = db.prepare(`SELECT timestamp FROM electricity_hourly LIMIT 1`).get();
-        if (row) {
-            console.log(`Sample electricity_hourly timestamp: ${row.timestamp} (Type: ${typeof row.timestamp})`);
+        const rows = dbService.query('SELECT timestamp FROM electricity_hourly LIMIT 1');
+        if (rows[0]) {
+            console.log(`Sample electricity_hourly timestamp: ${rows[0].timestamp} (Type: ${typeof rows[0].timestamp})`);
         }
     }
 } catch (e) {
-    console.error("Verification error:", e);
+    console.error('Verification error:', e);
 } finally {
-    db.close();
+    dbService.close();
 }

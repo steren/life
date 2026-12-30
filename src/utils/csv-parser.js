@@ -1,103 +1,166 @@
 export class CSVParser {
     /**
-     * Parse CSV text into an array of objects or arrays.
+     * Single-pass, slice-based RFC 4180 CSV parser.
+     * Avoids full-file regex copies and character-by-character string concatenation
+     * so multi-megabyte archives parse rapidly with minimal GC pressure.
+     *
      * @param {string} text - The CSV content.
-     * @param {object} options - Options: { headers: boolean (default true), delimiter: string (default ',') }
+     * @param {object} [options] - { headers: boolean (default true), delimiter: string (default ',') }
      * @returns {Array<Object>|Array<Array<string>>}
      */
     static parse(text, options = {}) {
+        if (!text) return [];
         const headers = options.headers !== false;
         const delimiter = options.delimiter || ',';
+        const delimCode = delimiter.charCodeAt(0);
 
-        // Normalize line endings
-        let normalizedText = text.replace(/^\uFEFF/, ''); // Strip BOM
-        normalizedText = normalizedText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-        const lines = this.splitIntoLines(normalizedText);
+        const len = text.length;
+        // Skip leading UTF-8 BOM without copying the entire string
+        let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
 
-        if (lines.length === 0) return [];
+        const rows = [];
+        let currentRow = [];
 
-        const data = lines.map(line => this.parseLine(line, delimiter));
+        while (pos <= len) {
+            if (pos === len) {
+                // Trailing delimiter at EOF produces a final empty field on non-empty lines
+                if (currentRow.length > 0) {
+                    currentRow.push('');
+                    rows.push(currentRow);
+                }
+                break;
+            }
 
-        // Filter out empty lines (often at the end of file)
-        const nonEmptyData = data.filter(row => row.length > 0 && (row.length > 1 || row[0] !== ''));
+            const code = text.charCodeAt(pos);
+
+            // Quoted field
+            if (code === 34) { // '"'
+                pos++;
+                let chunkStart = pos;
+                let chunks = null;
+
+                while (pos < len) {
+                    const c = text.charCodeAt(pos);
+                    if (c === 34) {
+                        if (pos + 1 < len && text.charCodeAt(pos + 1) === 34) {
+                            // Escaped quote ("")
+                            if (!chunks) chunks = [];
+                            chunks.push(text.slice(chunkStart, pos), '"');
+                            pos += 2;
+                            chunkStart = pos;
+                            continue;
+                        }
+                        // Closing quote
+                        break;
+                    }
+                    if (c === 13) { // '\r' inside quoted multiline value -> normalize to '\n'
+                        if (!chunks) chunks = [];
+                        chunks.push(text.slice(chunkStart, pos), '\n');
+                        pos += (pos + 1 < len && text.charCodeAt(pos + 1) === 10) ? 2 : 1;
+                        chunkStart = pos;
+                        continue;
+                    }
+                    pos++;
+                }
+
+                const tail = text.slice(chunkStart, pos);
+                const value = chunks ? (chunks.push(tail), chunks.join('')) : tail;
+                currentRow.push(value);
+
+                if (pos < len && text.charCodeAt(pos) === 34) {
+                    pos++; // step past closing quote
+                }
+
+                // Consume until next delimiter or line break
+                while (pos < len) {
+                    const next = text.charCodeAt(pos);
+                    if (next === delimCode || next === 10 || next === 13) break;
+                    pos++;
+                }
+
+                if (pos < len && text.charCodeAt(pos) === delimCode) {
+                    pos++;
+                    if (pos === len) {
+                        currentRow.push('');
+                        rows.push(currentRow);
+                        currentRow = [];
+                        break;
+                    }
+                    continue;
+                }
+
+                if (pos < len) {
+                    if (text.charCodeAt(pos) === 13 && pos + 1 < len && text.charCodeAt(pos + 1) === 10) {
+                        pos += 2;
+                    } else {
+                        pos += 1;
+                    }
+                }
+                if (currentRow.length > 1 || (currentRow.length === 1 && currentRow[0] !== '')) {
+                    rows.push(currentRow);
+                }
+                currentRow = [];
+                if (pos === len) break;
+                continue;
+            }
+
+            // Unquoted field
+            const fieldStart = pos;
+            while (pos < len) {
+                const c = text.charCodeAt(pos);
+                if (c === delimCode || c === 10 || c === 13) break;
+                pos++;
+            }
+
+            currentRow.push(text.slice(fieldStart, pos));
+
+            if (pos < len && text.charCodeAt(pos) === delimCode) {
+                pos++;
+                if (pos === len) {
+                    currentRow.push('');
+                    rows.push(currentRow);
+                    currentRow = [];
+                    break;
+                }
+                continue;
+            }
+
+            // End of line or EOF
+            if (pos < len) {
+                if (text.charCodeAt(pos) === 13 && pos + 1 < len && text.charCodeAt(pos + 1) === 10) {
+                    pos += 2;
+                } else {
+                    pos += 1;
+                }
+            }
+
+            if (currentRow.length > 1 || (currentRow.length === 1 && currentRow[0] !== '')) {
+                rows.push(currentRow);
+            }
+            currentRow = [];
+            if (pos === len) break;
+        }
 
         if (!headers) {
-            return nonEmptyData;
+            return rows;
         }
 
-        if (nonEmptyData.length === 0) return [];
+        if (rows.length === 0) return [];
 
-        const headerRow = nonEmptyData[0];
-        const bodyRows = nonEmptyData.slice(1);
+        const headerNames = rows[0].map(h => h.trim());
+        const headerLen = headerNames.length;
+        const result = new Array(rows.length - 1);
 
-        return bodyRows.map(row => {
+        for (let r = 1; r < rows.length; r++) {
+            const row = rows[r];
             const obj = {};
-            headerRow.forEach((header, index) => {
-                // Handle duplicate headers or missing values slightly gracefully if needed, 
-                // but basic mapping is usually sufficient.
-                if (index < row.length) {
-                    obj[header.trim()] = row[index];
-                }
-            });
-            return obj;
-        });
-    }
-
-    /**
-     * Split text into lines. Newlines inside quoted fields are part of the field,
-     * not record separators, so we track quote state while scanning.
-     */
-    static splitIntoLines(text) {
-        const lines = [];
-        let current = '';
-        let inQuotes = false;
-
-        for (let i = 0; i < text.length; i++) {
-            const char = text[i];
-
-            if (char === '"') {
-                inQuotes = !inQuotes;
-                current += char;
-            } else if (char === '\n' && !inQuotes) {
-                lines.push(current);
-                current = '';
-            } else {
-                current += char;
+            const limit = row.length < headerLen ? row.length : headerLen;
+            for (let c = 0; c < limit; c++) {
+                obj[headerNames[c]] = row[c];
             }
+            result[r - 1] = obj;
         }
-        lines.push(current);
-        return lines;
-    }
 
-    /**
-     * Parse a single CSV line handling quoted values with delimiters.
-     * @param {string} line 
-     * @param {string} delimiter 
-     */
-    static parseLine(line, delimiter) {
-        const result = [];
-        let current = '';
-        let inQuotes = false;
-
-        for (let i = 0; i < line.length; i++) {
-            const char = line[i];
-
-            if (char === '"') {
-                // Check for escaped quote ("")
-                if (inQuotes && line[i + 1] === '"') {
-                    current += '"';
-                    i++; // Skip the next quote
-                } else {
-                    inQuotes = !inQuotes;
-                }
-            } else if (char === delimiter && !inQuotes) {
-                result.push(current);
-                current = '';
-            } else {
-                current += char;
-            }
-        }
-        result.push(current);
         return result;
     }
 }

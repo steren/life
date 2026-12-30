@@ -1,0 +1,13 @@
+/**
+ * Escapes untrusted strings for safe interpolation into HTML element bodies
+ * and quoted attributes, preventing stored DOM XSS from imported external files.
+ */
+export function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}

@@ -1,22 +1,51 @@
 /**
- * Helpers to slice a time range into days.
- * A day is identified by its UTC calendar date ('YYYY-MM-DD'), consistent with
- * how event timestamps are bucketed for display.
+ * Helpers to slice a time range into local calendar days ('YYYY-MM-DD') so
+ * Timeline, Charts, and DateRangePicker bucket events consistently by the day
+ * the user experienced them.
  */
 
-/** First millisecond of a day. */
+/**
+ * Parses a 'YYYY-MM-DD' calendar key as local midnight (00:00:00.000).
+ */
+export function parseLocalDate(dateStr) {
+    const [year, month, day] = dateStr.split('-').map(Number);
+    return new Date(year, month - 1, day);
+}
+
+/**
+ * Formats a Date or Unix-ms timestamp as a local calendar date ('YYYY-MM-DD').
+ */
+export function formatLocalDate(input) {
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return null;
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+/** First millisecond of a local calendar day ('YYYY-MM-DD'). */
 export function dayStartTs(day) {
-    return Date.parse(`${day}T00:00:00.000Z`);
+    return parseLocalDate(day).getTime();
 }
 
-/** Last millisecond of a day. */
+/** Last millisecond of a local calendar day ('YYYY-MM-DD'). */
 export function dayEndTs(day) {
-    return Date.parse(`${day}T23:59:59.999Z`);
+    const d = parseLocalDate(day);
+    d.setHours(23, 59, 59, 999);
+    return d.getTime();
 }
 
-/** Day a timestamp belongs to. */
+/** Local noon of a 'YYYY-MM-DD' date key, safely away from DST midnight transitions. */
+export function localNoonTs(day) {
+    const d = parseLocalDate(day);
+    d.setHours(12, 0, 0, 0);
+    return d.getTime();
+}
+
+/** Local calendar day ('YYYY-MM-DD') a timestamp belongs to. */
 export function toDayKey(timestamp) {
-    return new Date(timestamp).toISOString().split('T')[0];
+    return formatLocalDate(timestamp);
 }
 
 /**
@@ -35,11 +64,7 @@ export function getDaysWindow(days, rangeStartTs, rangeEndTs) {
 
 /**
  * Local midnight `days` days away from the day `dayTs` falls in.
- * Unlike the helpers above this works in local time, matching views that
- * bucket by the day the user lived through. Days are shifted on the calendar
- * rather than by 24 hours: a daylight saving change makes a day 23 or 25 hours
- * long, so adding 24 hours and rounding down to midnight lands on the wrong
- * day, or on the same day forever.
+ * Shifts on the calendar rather than adding 24h so 23h/25h DST days never drift.
  */
 export function shiftLocalDays(dayTs, days) {
     const date = new Date(dayTs);
@@ -49,25 +74,11 @@ export function shiftLocalDays(dayTs, days) {
 }
 
 /**
- * Parses a 'YYYY-MM-DD' calendar key as local midnight (00:00:00) so formatting
- * its year, month, day, or weekday in local time never shifts it back a day in
- * timezones west of UTC.
+ * Local 1st-of-month `months` months away from `dayTs`.
  */
-export function parseLocalDate(dateStr) {
-    const [year, month, day] = dateStr.split('-').map(Number);
-    return new Date(year, month - 1, day);
-}
-
-/**
- * Formats a Date or Unix-ms timestamp as a local calendar date ('YYYY-MM-DD').
- */
-export function formatLocalDate(input) {
-    const d = input instanceof Date ? input : new Date(input);
-    if (Number.isNaN(d.getTime())) return null;
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+export function shiftLocalMonths(dayTs, months) {
+    const date = new Date(dayTs);
+    return new Date(date.getFullYear(), date.getMonth() + months, 1).getTime();
 }
 
 /**

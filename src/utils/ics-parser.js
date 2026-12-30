@@ -1,11 +1,8 @@
+import { resolveZonedDateTime } from './timezone.js';
+
 /**
- * Minimal iCalendar (RFC 5545) parser, sufficient for calendar exports
- * such as Google Calendar (Takeout) .ics files.
- *
- * Returns one object per VEVENT. Each property is stored under its name as
- * `{ value, params }`, e.g.:
- *   { DTSTART: { value: '20250114T100000', params: { TZID: 'America/Los_Angeles' } },
- *     SUMMARY: { value: 'Dentist' } }
+ * Minimal iCalendar (RFC 5545) parser supporting VEVENTs, IANA TZID resolution,
+ * RECURRENCE-ID overrides, and multi-line / comma-separated EXDATE lists.
  */
 export class ICSParser {
     static parse(content) {
@@ -26,8 +23,15 @@ export class ICSParser {
             if (!current) continue;
 
             const prop = this.parseProperty(line);
-            // Keep the first occurrence (e.g. several ATTENDEE lines).
-            if (prop && !(prop.name in current)) {
+            if (!prop) continue;
+
+            // Accumulate all EXDATE lines so recurring series preserve every exception date
+            if (prop.name === 'EXDATE') {
+                if (!current.EXDATE_LIST) current.EXDATE_LIST = [];
+                current.EXDATE_LIST.push({ value: prop.value, params: prop.params });
+            }
+
+            if (!(prop.name in current)) {
                 current[prop.name] = { value: prop.value, params: prop.params };
             }
         }
@@ -56,7 +60,6 @@ export class ICSParser {
      * Parses 'NAME;PARAM=VALUE:value' into { name, params, value }.
      */
     static parseProperty(line) {
-        // The name/params part cannot contain ':' except inside quoted params.
         let colonIndex = -1;
         let inQuotes = false;
         for (let i = 0; i < line.length; i++) {
@@ -88,31 +91,45 @@ export class ICSParser {
     }
 
     /**
-     * Converts an iCalendar DATE or DATE-TIME value to a Unix timestamp (ms).
+     * Converts an iCalendar DATE or DATE-TIME value to a Unix timestamp (ms):
      * - DATE (YYYYMMDD): local midnight, flagged as all-day.
-     * - DATE-TIME ending in 'Z': UTC.
-     * - DATE-TIME with a TZID or floating: interpreted as local time.
+     * - DATE-TIME ending in 'Z': exact UTC.
+     * - DATE-TIME with params.TZID: resolved against that IANA timezone via Intl.
+     * - Floating DATE-TIME (no 'Z' and no TZID): interpreted in local time.
      * @returns {{timestamp: number, allDay: boolean}|null}
      */
     static parseDate(value, params = {}) {
         if (!value) return null;
 
         const dateOnly = /^(\d{4})(\d{2})(\d{2})$/.exec(value);
-        if (dateOnly || (params.VALUE === 'DATE')) {
+        if (dateOnly || params.VALUE === 'DATE') {
             const m = dateOnly || /^(\d{4})(\d{2})(\d{2})/.exec(value);
             if (!m) return null;
             const ts = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
-            return isNaN(ts) ? null : { timestamp: ts, allDay: true };
+            return Number.isNaN(ts) ? null : { timestamp: ts, allDay: true };
         }
 
         const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(value);
         if (!dateTime) return null;
 
         const [, y, mo, d, h, mi, s, z] = dateTime;
-        const ts = z === 'Z'
-            ? Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s))
-            : new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)).getTime();
+        let ts;
+        if (z === 'Z') {
+            ts = Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+        } else if (params.TZID) {
+            ts = resolveZonedDateTime({
+                year: Number(y),
+                month: Number(mo),
+                day: Number(d),
+                hour: Number(h),
+                minute: Number(mi),
+                second: Number(s),
+                tzid: params.TZID
+            }).timestamp;
+        } else {
+            ts = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)).getTime();
+        }
 
-        return isNaN(ts) ? null : { timestamp: ts, allDay: false };
+        return Number.isNaN(ts) ? null : { timestamp: ts, allDay: false };
     }
 }

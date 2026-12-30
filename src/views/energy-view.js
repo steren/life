@@ -9,10 +9,8 @@ export class EnergyView extends DataView {
 
     connectedCallback() {
         super.connectedCallback();
-        // Stage 1: Immediate Loading State
         this.innerHTML = '<div class="loading-overlay">Loading Energy View...</div>';
 
-        // Stage 2: Defer full render to ensure paint
         setTimeout(() => {
             this.setupView();
             this.refresh();
@@ -25,8 +23,6 @@ export class EnergyView extends DataView {
         const content = template.content.cloneNode(true);
         this.appendChild(content);
 
-        // Ensure overlay is visible initially (it might be hidden in template)
-        // refresh() will handle it, but to avoid flash of content we can force it
         const loader = this.querySelector('.loading-overlay');
         if (loader) loader.classList.remove('hidden');
     }
@@ -35,35 +31,44 @@ export class EnergyView extends DataView {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
-        // All hourly electricity data (Grid + Solar) is in one table
-        await this.createMultiLineChart('solar-chart', 'electricity_hourly',
-            [{ label: 'Solar Production', col: 'solar_kwh', color: ChartColors.Yellow },
-            { label: 'Consumption', col: 'home_consumption_kwh', color: ChartColors.Magenta }],
-            startDate, endDate);
+        // Read electricity_hourly once and reuse across all three electricity charts
+        const hourlyData = dataRepository.getTimeSeriesData('electricity_hourly', startDate, endDate, 'ASC');
 
-        // Grid Flow Chart: Merge Import and Export into Net Grid (Import - Export)
-        const gridData = dataRepository.getTimeSeriesData('electricity_hourly', startDate, endDate, 'ASC');
-        const netGridData = gridData.map(row => ({
+        await this.renderMultiLineChart(
+            'solar-chart',
+            hourlyData,
+            [
+                { label: 'Solar Production', col: 'solar_kwh', color: ChartColors.Yellow },
+                { label: 'Consumption', col: 'home_consumption_kwh', color: ChartColors.Magenta }
+            ],
+            startDate,
+            endDate,
+            'electricity_hourly',
+            'sum'
+        );
+
+        const netGridData = hourlyData.map(row => ({
             ...row,
             net_grid_kwh: (row.grid_import_kwh || 0) - (row.grid_export_kwh || 0)
         }));
 
-        await this.renderMultiLineChart('grid-flow-chart', netGridData,
+        await this.renderMultiLineChart(
+            'grid-flow-chart',
+            netGridData,
             [{ label: 'Net Grid (Import-Export)', col: 'net_grid_kwh', color: ChartColors.Orange }],
-            startDate, endDate);
+            startDate,
+            endDate,
+            'electricity_hourly',
+            'sum'
+        );
 
-        await this.renderDailyCostChart(startDate, endDate);
+        await this.renderDailyCostChart(startDate, endDate, hourlyData);
 
         await this.createSingleLineChart('gas-chart', 'Gas Import', 'gas_daily', 'usage_therms', ChartColors.Red, startDate, endDate);
-
         await this.createSingleLineChart('water-chart', 'Water Usage', 'water_daily', 'usage_liters', ChartColors.Blue, startDate, endDate);
     }
 
-    /**
-     * Stacked chart of the daily cost of electricity and gas.
-     * Aggregates electricity_hourly.cost_usd and gas_daily.cost_usd by local day.
-     */
-    async renderDailyCostChart(startDate, endDate) {
+    async renderDailyCostChart(startDate, endDate, hourlyData) {
         const chartCard = this.querySelector('chart-card[chart-id="energy-cost-chart"]');
         if (!chartCard) return;
 
@@ -78,7 +83,7 @@ export class EnergyView extends DataView {
             });
         };
 
-        addCosts(dataRepository.getTimeSeriesData('electricity_hourly', startDate, endDate, 'ASC'), 'electricity_cost');
+        addCosts(hourlyData, 'electricity_cost');
         addCosts(dataRepository.getTimeSeriesData('gas_daily', startDate, endDate, 'ASC'), 'gas_cost');
 
         const data = Array.from(costByDay.values())
@@ -95,20 +100,16 @@ export class EnergyView extends DataView {
                 { label: 'Electricity ($)', key: 'electricity_cost', color: ChartColors.Orange },
                 { label: 'Gas ($)', key: 'gas_cost', color: ChartColors.Red }
             ],
-            startDate: startDate,
-            endDate: endDate,
+            startDate,
+            endDate,
             interval: 'daily',
+            aggregation: 'sum',
             stacked: true,
             fill: true
         });
     }
 
-    async createMultiLineChart(chartId, tableName, datasetsConfig, startDate, endDate) {
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
-        await this.renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName);
-    }
-
-    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '') {
+    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '', aggregation = 'avg') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -119,11 +120,13 @@ export class EnergyView extends DataView {
             series: datasetsConfig.map(cfg => ({
                 label: cfg.label,
                 key: cfg.col,
-                color: cfg.color
+                color: cfg.color,
+                aggregation
             })),
-            interval: interval,
-            startDate: startDate,
-            endDate: endDate
+            interval,
+            aggregation,
+            startDate,
+            endDate
         });
     }
 
@@ -133,40 +136,38 @@ export class EnergyView extends DataView {
 
         const tables = dataRepository.getTables();
         if (!tables.includes(tableName)) {
-            chartCard.innerHTML += `<p>Table "${tableName}" not found.</p>`;
+            chartCard.insertAdjacentHTML('beforeend', `<p>Table not found.</p>`);
             return;
         }
 
         const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
-
         chartCard.setDateRange(startDate, endDate);
-
         const interval = this._detectInterval(data, tableName);
 
         chartCard.setTimeSeriesData(data, {
             series: [{
-                label: label,
+                label,
                 key: valueCol,
-                color: color
+                color,
+                aggregation: 'sum'
             }],
-            interval: interval,
-            startDate: startDate,
-            endDate: endDate
+            interval,
+            aggregation: 'sum',
+            startDate,
+            endDate
         });
     }
+
     _detectInterval(data, tableName) {
-        // Auto-detect interval from actual data spacing rather than table name
         if (data.length >= 2) {
             const gaps = [];
             for (let i = 1; i < Math.min(data.length, 10); i++) {
                 gaps.push(data[i].timestamp - data[i - 1].timestamp);
             }
             const medianGap = gaps.sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
-            // If median gap is >= 12 hours, treat as daily
             if (medianGap >= 12 * 3600 * 1000) return 'daily';
             return 'hourly';
         }
-        // Fallback to table name heuristic
         return tableName.includes('hourly') ? 'hourly' : 'daily';
     }
 }

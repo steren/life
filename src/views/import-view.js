@@ -1,6 +1,51 @@
+import { dbService } from '../db.js';
 import { DataImporter } from '../services/data-importer.js';
 import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
+import { escapeHtml } from '../utils/html.js';
+import { isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
+import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
+
+function createImportWorkerBridge() {
+    if (typeof Worker === 'undefined') return null;
+    try {
+        const worker = new Worker(new URL('../workers/import-worker.js', import.meta.url), { type: 'module' });
+        let seq = 0;
+        const pending = new Map();
+
+        worker.onmessage = (e) => {
+            const { id, ok, parsed, error } = e.data || {};
+            const entry = pending.get(id);
+            if (!entry) return;
+            pending.delete(id);
+            if (ok) entry.resolve(parsed);
+            else entry.reject(new Error(error || 'Worker parse failed'));
+        };
+
+        worker.onerror = (err) => {
+            for (const entry of pending.values()) {
+                entry.reject(new Error(err.message || 'Import worker failed'));
+            }
+            pending.clear();
+        };
+
+        return {
+            parse(filename, content, options) {
+                return new Promise((resolve, reject) => {
+                    const id = ++seq;
+                    pending.set(id, { resolve, reject });
+                    worker.postMessage({ id, filename, content, options });
+                });
+            },
+            terminate() {
+                worker.terminate();
+                pending.clear();
+            }
+        };
+    } catch {
+        return null;
+    }
+}
 
 export class ImportView extends HTMLElement {
     constructor() {
@@ -12,7 +57,6 @@ export class ImportView extends HTMLElement {
     }
 
     render() {
-        // Check if File System Access API is supported
         const supportsFileSystem = 'showDirectoryPicker' in window;
 
         this.innerHTML = `
@@ -39,8 +83,12 @@ export class ImportView extends HTMLElement {
                         <label for="provider-select">Provider:</label>
                         <select id="provider-select" class="select-input">
                             <option value="">(Auto-detect)</option>
-                            <!-- Options populated dynamically -->
                         </select>
+
+                        <label for="skip-unchanged-checkbox" class="checkbox-label">
+                            <input type="checkbox" id="skip-unchanged-checkbox">
+                            Skip unchanged files
+                        </label>
                     </div>
 
                     <div class="import-actions">
@@ -55,18 +103,14 @@ export class ImportView extends HTMLElement {
 
                     <div id="status-area" class="import-status-area"></div>
                 </div>
-
             </div>
-
         `;
 
         const input = this.querySelector('#csv-input');
-        const status = this.querySelector('#status-area');
         const folderBtn = this.querySelector('#folder-btn');
         const typeSelect = this.querySelector('#type-select');
         const providerSelect = this.querySelector('#provider-select');
 
-        // Provider mapping
         const providers = {
             energy: [
                 { value: 'pge', label: 'PG&E' },
@@ -100,9 +144,9 @@ export class ImportView extends HTMLElement {
         const updateProviders = () => {
             const type = typeSelect.value;
             const currentProvider = providerSelect.value;
-            
+
             providerSelect.innerHTML = '<option value="">(Auto-detect)</option>';
-            
+
             const list = (type && providers[type]) ? providers[type] : Object.values(providers).flat();
             list.forEach(p => {
                 const option = document.createElement('option');
@@ -116,18 +160,13 @@ export class ImportView extends HTMLElement {
             }
         };
 
-        // Initialize providers
         updateProviders();
-
-        // Bind events
         typeSelect.addEventListener('change', updateProviders);
-
         input.addEventListener('change', (e) => this.handleFileSelection(e.target.files));
 
         if (folderBtn) {
             folderBtn.addEventListener('click', () => this.handleFolderSelection());
         }
-
     }
 
     async handleFileSelection(fileList) {
@@ -151,12 +190,11 @@ export class ImportView extends HTMLElement {
             }
 
             await this.processFiles(files);
-
         } catch (err) {
             if (err.name !== 'AbortError') {
                 console.error('Folder selection failed:', err);
                 const status = this.querySelector('#status-area');
-                status.innerHTML = `<div class="import-log-error import-log-item">Folder selection failed: ${err.message}</div>`;
+                status.innerHTML = `<div class="import-log-error import-log-item">Folder selection failed: ${escapeHtml(err.message)}</div>`;
             }
         }
     }
@@ -164,6 +202,9 @@ export class ImportView extends HTMLElement {
     async scanDirectory(dirHandle, fileList) {
         for await (const entry of dirHandle.values()) {
             if (entry.kind === 'file') {
+                if (!isSupportedArchiveEntry(entry.name) && !entry.name.toLowerCase().endsWith('.zip')) {
+                    continue;
+                }
                 try {
                     const file = await entry.getFile();
                     fileList.push(file);
@@ -180,8 +221,8 @@ export class ImportView extends HTMLElement {
         const status = this.querySelector('#status-area');
         const typeSelect = this.querySelector('#type-select');
         const providerSelect = this.querySelector('#provider-select');
+        const skipCheckbox = this.querySelector('#skip-unchanged-checkbox');
 
-        // Helper to let UI update
         const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
         status.innerHTML = `
@@ -196,96 +237,131 @@ export class ImportView extends HTMLElement {
 
         await waitFrame();
 
+        // Save a rolling OPFS pre-import snapshot whenever an active database already exists
+        if (dbService.driver && !dbService.isNode && dataRepository.getTables().length > 0) {
+            await saveOpfsCheckpoint(
+                dataRepository.exportDatabase(),
+                `Pre-import (${files.length} file${files.length === 1 ? '' : 's'})`
+            );
+        }
+
         const options = {
             type: typeSelect.value,
-            provider: providerSelect.value
+            provider: providerSelect.value,
+            skipUnchangedFiles: Boolean(skipCheckbox && skipCheckbox.checked)
         };
 
         let totalSuccess = 0;
         let totalErrors = 0;
-
-        // Pre-process files to handle ZIP archives
         const filesToProcess = [];
 
         for (const file of files) {
             if (file.name.toLowerCase().endsWith('.zip')) {
                 const logItem = document.createElement('div');
                 logItem.className = 'import-log-pending';
-                logItem.innerHTML = `Extracting <strong>${file.name}</strong>...`;
+                logItem.innerHTML = `Extracting <strong>${escapeHtml(file.name)}</strong>...`;
                 status.appendChild(logItem);
 
                 try {
                     const zip = await JSZip.loadAsync(file);
                     let extractedCount = 0;
+                    let skippedBinaryCount = 0;
 
-                    // Get all files from zip
-                    const entries = Object.values(zip.files).filter(entry => !entry.dir && !entry.name.startsWith('__MACOSX') && !entry.name.endsWith('.DS_Store'));
-
+                    const entries = Object.values(zip.files).filter(entry => !entry.dir);
                     for (const entry of entries) {
+                        if (!isSupportedArchiveEntry(entry.name)) {
+                            skippedBinaryCount++;
+                            continue;
+                        }
+                        const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
+                            ? entry._data.uncompressedSize
+                            : 0;
+                        if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
+                            logItem.insertAdjacentHTML(
+                                'beforeend',
+                                `<div class="import-log-warning import-log-item">Skipped oversized entry ${escapeHtml(entry.name)} (&gt; 100 MB).</div>`
+                            );
+                            continue;
+                        }
+
                         filesToProcess.push({
                             name: entry.name,
-                            text: () => entry.async("string")
+                            text: () => entry.async('string')
                         });
                         extractedCount++;
                     }
 
-                    logItem.insertAdjacentHTML('beforeend', `<div class="import-log-success import-log-item">Extracted ${extractedCount} files.</div>`);
-
+                    const skipNote = skippedBinaryCount > 0 ? ` (${skippedBinaryCount} non-data files ignored)` : '';
+                    logItem.insertAdjacentHTML('beforeend', `<div class="import-log-success import-log-item">Extracted ${extractedCount} data files${skipNote}.</div>`);
                 } catch (err) {
-                    console.error("Zip extraction error", err);
-                    logItem.insertAdjacentHTML('beforeend', `<div class="import-log-error import-log-item">Failed to unzip: ${err.message}</div>`);
-                    totalErrors++; // Count the zip failure as an error
+                    console.error('Zip extraction error', err);
+                    logItem.insertAdjacentHTML('beforeend', `<div class="import-log-error import-log-item">Failed to unzip: ${escapeHtml(err.message)}</div>`);
+                    totalErrors++;
                 }
             } else {
                 filesToProcess.push(file);
             }
         }
 
-        // Update count if files expanded
         if (filesToProcess.length !== files.length) {
             const spinner = status.querySelector('#import-loading-indicator span');
             if (spinner) spinner.textContent = `Processing ${filesToProcess.length} file(s) (after extraction)...`;
         }
 
+        const workerBridge = createImportWorkerBridge();
         let lastYieldTime = Date.now();
-        for (const file of filesToProcess) {
-            // Append log item
-            const logItem = document.createElement('div');
-            logItem.innerHTML = `Processing <strong>${file.name}</strong>...`;
-            logItem.className = 'import-log-pending';
-            status.appendChild(logItem);
 
-            // Yield to UI if enough time has passed (50ms)
-            const now = Date.now();
-            if (now - lastYieldTime > 50) {
-                status.scrollTop = status.scrollHeight;
-                await waitFrame();
-                lastYieldTime = Date.now();
+        try {
+            for (const file of filesToProcess) {
+                const logItem = document.createElement('div');
+                logItem.innerHTML = `Processing <strong>${escapeHtml(file.name)}</strong>...`;
+                logItem.className = 'import-log-pending';
+                status.appendChild(logItem);
+
+                const now = Date.now();
+                if (now - lastYieldTime > 50) {
+                    status.scrollTop = status.scrollHeight;
+                    await waitFrame();
+                    lastYieldTime = Date.now();
+                }
+
+                try {
+                    const text = await file.text();
+                    let result;
+                    if (workerBridge) {
+                        try {
+                            const parsed = await workerBridge.parse(file.name, text, options);
+                            result = parsed.abortedResult
+                                ? parsed.abortedResult
+                                : await DataImporter.commitParsedImport(file.name, parsed, options);
+                        } catch {
+                            result = await DataImporter.import(file.name, text, options);
+                        }
+                    } else {
+                        result = await DataImporter.import(file.name, text, options);
+                    }
+
+                    logItem.insertAdjacentHTML('beforeend', `<div class="${result.success > 0 ? 'import-log-success' : 'import-log-warning'} import-log-item">
+                        ${escapeHtml(result.message)}
+                    </div>`);
+
+                    if (result.success > 0) totalSuccess++;
+                    if (result.errors > 0) totalErrors++;
+                } catch (err) {
+                    console.error(err);
+                    logItem.insertAdjacentHTML('beforeend', `<div class="import-log-error import-log-item">Error: ${escapeHtml(err.message)}</div>`);
+                    totalErrors++;
+                }
             }
-
-            try {
-                const text = await file.text();
-                const result = await DataImporter.import(file.name, text, options);
-
-                logItem.insertAdjacentHTML('beforeend', `<div class="${result.success > 0 ? 'import-log-success' : 'import-log-warning'} import-log-item">
-                    ${result.message}
-                </div>`);
-
-                if (result.success > 0) totalSuccess++;
-                if (result.errors > 0) totalErrors++;
-
-            } catch (err) {
-                console.error(err);
-                logItem.insertAdjacentHTML('beforeend', `<div class="import-log-error import-log-item">Error: ${err.message}</div>`);
-                totalErrors++;
+        } finally {
+            if (workerBridge) {
+                workerBridge.terminate();
             }
         }
 
-        // Remove spinner
         const spinner = status.querySelector('#import-loading-indicator');
         if (spinner) spinner.remove();
 
-        // Final summary
         const doneMsg = document.createElement('div');
         doneMsg.className = 'import-done-message';
         doneMsg.innerHTML = `<strong>Batch Completed.</strong> Files with success: ${totalSuccess}, Files with errors: ${totalErrors}`;
@@ -295,7 +371,6 @@ export class ImportView extends HTMLElement {
         if (totalSuccess > 0) {
             this.dispatchEvent(new CustomEvent('data-imported', { bubbles: true }));
 
-            // Auto-save if supported
             if (dataRepository.hasFileHandle()) {
                 const savingMsg = document.createElement('div');
                 savingMsg.textContent = 'Saving changes to database file...';

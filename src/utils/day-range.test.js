@@ -2,14 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { dayStartTs, dayEndTs, toDayKey, getDaysWindow, shiftLocalDays, parseLocalDate } from './day-range.js';
 
-test('dayStartTs and dayEndTs bound the UTC day', () => {
-    assert.strictEqual(dayStartTs('2026-02-17'), Date.UTC(2026, 1, 17, 0, 0, 0, 0));
-    assert.strictEqual(dayEndTs('2026-02-17'), Date.UTC(2026, 1, 17, 23, 59, 59, 999));
+test('dayStartTs and dayEndTs bound the local calendar day', () => {
+    assert.strictEqual(dayStartTs('2026-02-17'), new Date(2026, 1, 17, 0, 0, 0, 0).getTime());
+    assert.strictEqual(dayEndTs('2026-02-17'), new Date(2026, 1, 17, 23, 59, 59, 999).getTime());
 });
 
-test('toDayKey returns the UTC day of a timestamp', () => {
+test('toDayKey returns the local calendar day of a timestamp without evening UTC rollover', () => {
     assert.strictEqual(toDayKey(dayStartTs('2026-02-17')), '2026-02-17');
     assert.strictEqual(toDayKey(dayEndTs('2026-02-17')), '2026-02-17');
+    // 19:30 local time must remain on 2026-02-17 even in negative UTC offsets where UTC is already 2026-02-18
+    assert.strictEqual(toDayKey(new Date(2026, 1, 17, 19, 30, 0).getTime()), '2026-02-17');
 });
 
 test('getDaysWindow spans the whole batch of days', () => {

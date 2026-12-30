@@ -36,7 +36,7 @@ node --test
 
 ## CLI Tool
 
-The project includes a pure Node.js CLI tool (`cli.js`) to inspect the database and import data from various exporters without any external dependencies.
+The project includes a zero-dependency, runtime-agnostic CLI tool (`cli.js`) powered by the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`) and standard Web APIs (`WebAssembly`, `Uint8Array`, `TextEncoder`/`TextDecoder`, `crypto.subtle`, `URL`, `Intl`) as the browser UI. Host filesystem and argument access is isolated in a thin cross-runtime adapter (`src/utils/cli-host.js`), allowing `cli.js` to run on Node.js, Deno, or Bun with zero external packages.
 
 ### View Database Summary
 
@@ -52,7 +52,7 @@ Example:
 node cli.js summary demo.sqlite
 ```
 
-### Import Data
+### Import & Maintain Data
 
 To import a file or all files in a directory recursively:
 
@@ -61,13 +61,18 @@ node cli.js import <db_path> <file_or_dir_path> [options]
 ```
 
 Options:
-- `--provider <name>`: Force a specific data importer (e.g., `pge`, `tesla`, `sfcu`, `withings`, `cronometer`, `google_timeline`, `spotify`, `flume`, `divelog`).
+- `--provider <name>`: Force a specific data importer (e.g., `pge`, `tesla`, `sfcu`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `divelog`, `twitter`).
+- `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
+- `--backup`: Write `<db_path>.bak` before modifying an existing database.
 - `--demo`: Seeds the `accounts` table with standard demo accounts and adds custom note annotations for 2025 records.
 
-Example:
+Additional long-term maintenance commands:
 
 ```bash
-node cli.js import demo.sqlite data-samples
+node cli.js verify <db_path>                           # Integrity, foreign-key, and schema header check
+node cli.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
+node cli.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table
+node cli.js rollback <db_path> <batch_id>              # Undo an import batch by ID
 ```
 
 ## Development

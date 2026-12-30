@@ -1156,3 +1156,90 @@ chart-card canvas {
 .chart-row {
     height: 400px;
 }
+
+/* Quick Date Range Presets & Header Controls */
+.date-controls-wrapper {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    white-space: nowrap;
+}
+
+.date-input-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.8rem;
+}
+
+.date-presets {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: 0.25rem;
+}
+
+.date-preset-btn {
+    height: calc(var(--control-height) - 6px);
+    padding: 0 0.45rem;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    color: var(--text-color);
+    font-family: var(--font-ui);
+    font-size: 0.72rem;
+    font-weight: var(--weight-strong);
+    cursor: pointer;
+}
+
+.date-preset-btn:hover {
+    background: var(--hover-surface);
+}
+
+.checkbox-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    cursor: pointer;
+    font-size: 0.85rem;
+}
+
+/* Reduced Motion Accessibility */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}
+
+/* Multi-Page Print / PDF Export */
+@media print {
+    body,
+    #app-content,
+    .view-container {
+        height: auto !important;
+        overflow: visible !important;
+        display: block !important;
+    }
+
+    .app-header,
+    #timeline-scale,
+    #timeline-date-indicator,
+    .section-controls,
+    .table-pagination {
+        display: none !important;
+    }
+
+    .card,
+    .stat-card,
+    .day-card,
+    .dives-card,
+    chart-card {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+}

@@ -1,6 +1,13 @@
 import { BaseImporter } from '../base-importer.js';
 import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
 
+const MAPPED_DIVE_COLUMNS = new Set([
+    'Number', 'Spot', 'City', 'Region', 'Country', 'Date', 'Type',
+    'Depth (m)', 'Time (min)', 'Observations', 'Center', '# divers',
+    'Divers', 'Température surface', 'Température fond',
+    'Latitude', 'Longitude', 'Lat', 'Lng', 'Lon', 'lat', 'lng'
+]);
+
 function parseDecimal(raw) {
     if (raw === undefined || raw === null || raw === '') return null;
     const str = raw.toString().replace(',', '.').trim();
@@ -14,20 +21,12 @@ export class DiveLogImporter extends BaseImporter {
         return 'divelog';
     }
 
-    /**
-     * @param {Array<Object>} rows
-     * @returns {boolean}
-     */
     static detect(rows) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const keys = Object.keys(rows[0]);
         return keys.includes('Spot') && keys.includes('Depth (m)') && keys.includes('Time (min)');
     }
 
-    /**
-     * @param {Object} row
-     * @returns {Object|null}
-     */
     static mapRow(row) {
         if (!row.Date) return null;
 
@@ -70,6 +69,14 @@ export class DiveLogImporter extends BaseImporter {
         const diversList = row.Divers ? row.Divers.split('+').map(d => d.trim()).filter(Boolean) : [];
         const diversJson = JSON.stringify(diversList);
 
+        const extra = {};
+        for (const [k, v] of Object.entries(row)) {
+            if (MAPPED_DIVE_COLUMNS.has(k)) continue;
+            if (v === undefined || v === null || String(v).trim() === '') continue;
+            extra[k] = String(v).trim();
+        }
+        const extraJson = Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+
         return {
             table: 'dives',
             data: {
@@ -89,6 +96,8 @@ export class DiveLogImporter extends BaseImporter {
                 center: row.Center ? row.Center.trim() : null,
                 divers: diversJson,
                 total_divers: isNaN(totalDivers) ? null : totalDivers,
+                tz_offset_minutes: null,
+                extra_json: extraJson,
                 note: row.Observations ? row.Observations.trim() : null
             }
         };

@@ -2,6 +2,7 @@ import { dbService } from './src/db.js';
 import * as dataRepository from './src/services/data-repository.js';
 import { FileStorage } from './src/utils/file-storage.js';
 import { describeDbStatus } from './src/utils/db-status.js';
+import { getMapTileConfig, setMapTileConfig } from './src/utils/map-tiles.js';
 import { MapView } from './src/views/map-view.js';
 import { TimelineView } from './src/views/timeline-view.js';
 import { HealthView } from './src/views/health-view.js';
@@ -40,6 +41,7 @@ const state = {
     theme: storedAppearance() === 'system' ? systemTheme() : storedAppearance(),
     skin: SKINS.includes(localStorage.getItem('skin')) ? localStorage.getItem('skin') : SKINS[0],
     isDirty: false,
+    isSaving: false,
     lastSavedTime: null,
     startDate: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // Default 1 year
     endDate: new Date().toISOString().split('T')[0]
@@ -55,8 +57,35 @@ const elements = {
     settingsPanel: document.getElementById('settings-panel'),
     themeSelect: document.getElementById('theme-select'),
     appearanceSelect: document.getElementById('appearance-select'),
+    mapTileSelect: document.getElementById('map-tile-select'),
+    mapTileCustomInput: document.getElementById('map-tile-custom-url'),
     themeStylesheet: document.getElementById('theme-stylesheet')
 };
+
+let autoSaveTimer = null;
+
+function scheduleAutoSave(delayMs = 400) {
+    if (!dbService.fileHandle || dbService.isReadOnlyNewerSchema || dbService.hasExternalConflict) return;
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(async () => {
+        autoSaveTimer = null;
+        if (!state.isDirty || !dbService.fileHandle) return;
+        state.isSaving = true;
+        updateStatus();
+        try {
+            const saved = await dbService.saveToDisk();
+            if (saved) {
+                state.isDirty = false;
+                state.lastSavedTime = Date.now();
+            }
+        } catch (err) {
+            console.error('Background auto-save failed:', err);
+        } finally {
+            state.isSaving = false;
+            updateStatus();
+        }
+    }, delayMs);
+}
 
 // Initialization
 async function init() {
@@ -76,11 +105,25 @@ async function init() {
 
     // Listen for DB modifications
     dbService.onModification = () => {
-        // A database can be created by importing data without opening a file first.
         state.isDbLoaded = !!dbService.db;
         state.isDirty = true;
         updateStatus();
+        scheduleAutoSave();
     };
+
+    // Listen for multi-tab / external disk modification conflicts
+    dbService.onExternalConflict = () => {
+        if (autoSaveTimer) {
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
+        }
+        updateStatus();
+    };
+
+    // Register Service Worker for offline shell caching
+    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
 }
 
 function updateStatus() {
@@ -88,10 +131,41 @@ function updateStatus() {
     const status = describeDbStatus({
         hasDatabase: !!dbService.db,
         fileName: dbService.fileHandle ? dbService.fileHandle.name : null,
-        isDirty: state.isDirty
+        isDirty: state.isDirty,
+        isSaving: state.isSaving,
+        isReadOnlyNewer: dbService.isReadOnlyNewerSchema,
+        hasConflict: dbService.hasExternalConflict
     });
 
     statusEl.innerHTML = '';
+
+    if (status.state === 'conflict') {
+        statusEl.className = 'status-indicator status-unsaved';
+        const label = document.createElement('span');
+        label.textContent = `File changed externally (${status.fileName || 'database'})`;
+        const button = document.createElement('button');
+        button.id = 'manual-save-btn';
+        button.className = 'btn-small';
+        button.textContent = 'Save As';
+        statusEl.append(label, button);
+        return;
+    }
+
+    if (status.state === 'readonly') {
+        statusEl.className = 'status-indicator status-unsaved';
+        const label = document.createElement('span');
+        label.textContent = `Read-only (newer schema v${dbService.schemaVersion})`;
+        statusEl.appendChild(label);
+        return;
+    }
+
+    if (status.state === 'saving') {
+        statusEl.className = 'status-indicator status-autosaved';
+        const label = document.createElement('span');
+        label.textContent = `Saving to ${status.fileName}…`;
+        statusEl.appendChild(label);
+        return;
+    }
 
     if (status.state === 'saved') {
         statusEl.className = 'status-indicator status-autosaved';
@@ -104,7 +178,7 @@ function updateStatus() {
     if (status.state === 'unsaved') {
         statusEl.className = 'status-indicator status-unsaved';
         const label = document.createElement('span');
-        label.textContent = 'Unsaved changes';
+        label.textContent = status.fileName ? `Unsaved changes (${status.fileName})` : 'Unsaved changes';
         const button = document.createElement('button');
         button.id = 'manual-save-btn';
         button.className = 'btn-small';
@@ -133,8 +207,9 @@ async function handleManualSave() {
                 }]
             });
 
-            await dbService.saveToDisk(handle);
+            await dbService.saveToDisk(handle, { forceOverwrite: true });
             dbService.setFileHandle(handle);
+            await dbService.recordHandleDiskMeta(handle);
             state.isDirty = false;
             updateStatus();
 
@@ -198,6 +273,9 @@ async function loadDatabaseFromHandle(handle) {
         const file = await handle.getFile();
         await loadDatabase(file);
         dbService.setFileHandle(handle);
+        await dbService.recordHandleDiskMeta(handle);
+        state.isDirty = false;
+        updateStatus();
         // Ensure it's stored (refresh expiry if handled differently in other browsers, but mainly essentially)
         await FileStorage.set(handle);
         state.pendingHandle = null;
@@ -247,6 +325,38 @@ function setupEventListeners() {
             applyAppearance(APPEARANCES.includes(e.target.value) ? e.target.value : 'system');
         });
     }
+
+    // Settings: map tile provider / offline mode
+    if (elements.mapTileSelect) {
+        const tileCfg = getMapTileConfig();
+        elements.mapTileSelect.value = tileCfg.mode;
+        if (elements.mapTileCustomInput) {
+            elements.mapTileCustomInput.value = tileCfg.customUrl;
+            elements.mapTileCustomInput.hidden = tileCfg.mode !== 'custom';
+        }
+
+        const applyTileConfig = () => {
+            const mode = elements.mapTileSelect.value;
+            const customUrl = elements.mapTileCustomInput ? elements.mapTileCustomInput.value : '';
+            if (elements.mapTileCustomInput) {
+                elements.mapTileCustomInput.hidden = mode !== 'custom';
+            }
+            setMapTileConfig({ mode, customUrl });
+        };
+
+        elements.mapTileSelect.addEventListener('change', applyTileConfig);
+        if (elements.mapTileCustomInput) {
+            elements.mapTileCustomInput.addEventListener('change', applyTileConfig);
+        }
+    }
+
+    // Warn before closing tab if unsaved changes exist in memory
+    window.addEventListener('beforeunload', (e) => {
+        if (state.isDirty || state.isSaving) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
 
     // System Theme Listener because why not
     window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
@@ -305,6 +415,9 @@ function setupEventListeners() {
             } else if (e.target.id === 'manual-save-btn') {
                 e.preventDefault();
                 await handleManualSave();
+            } else if (e.target.id === 'reload-app-btn') {
+                e.preventDefault();
+                window.location.reload();
             }
         }
     });
@@ -591,18 +704,20 @@ async function loadDatabase(file) {
 
         console.log('Database loaded successfully');
 
-        // Update Date Range based on latest data
-        const latestTs = dataRepository.getLatestDataDate();
-        if (latestTs) {
-            const endDateObj = new Date(latestTs);
-            const startDateObj = new Date(latestTs);
+        // Update Date Range based on earliest & latest data bounds
+        const bounds = dataRepository.getDataDateBounds();
+        if (bounds && bounds.maxTimestamp) {
+            const endDateObj = new Date(bounds.maxTimestamp);
+            const startDateObj = new Date(bounds.maxTimestamp);
             startDateObj.setFullYear(startDateObj.getFullYear() - 1);
 
-            state.endDate = endDateObj.toISOString().split('T')[0];
-            state.startDate = startDateObj.toISOString().split('T')[0];
+            state.endDate = bounds.maxDate || endDateObj.toISOString().split('T')[0];
+            state.startDate = `${startDateObj.getFullYear()}-${String(startDateObj.getMonth() + 1).padStart(2, '0')}-${String(startDateObj.getDate()).padStart(2, '0')}`;
 
-            // Update Date Picker Logic
             if (elements.datePicker) {
+                if (typeof elements.datePicker.setDataBounds === 'function') {
+                    elements.datePicker.setDataBounds(bounds.minDate, bounds.maxDate);
+                }
                 elements.datePicker.startDate = state.startDate;
                 elements.datePicker.endDate = state.endDate;
             }
@@ -643,7 +758,7 @@ async function loadDemoDatabase() {
             placeholder.innerHTML = `
                 <h2>Error</h2>
                 <p>Failed to load demo database. Please ensure 'demo.sqlite' is in the root directory.</p>
-                <button class="primary-btn" onclick="location.reload()">Reload</button>
+                <button id="reload-app-btn" class="primary-btn">Reload</button>
             `;
         }
     }

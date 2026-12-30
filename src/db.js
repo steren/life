@@ -1,98 +1,401 @@
-// import initSqlJs from 'sql.js'; // Loaded via script tag in index.html
+// SQLite magic header ID ('LIFE' in ASCII) and current schema version.
+export const APP_APPLICATION_ID = 0x4c494645;
+export const APP_SCHEMA_VERSION = 1;
+
+export class DiskConflictError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'DiskConflictError';
+        this.code = 'DISK_CONFLICT';
+    }
+}
+
+let cachedSqlJsPromise = null;
+
+/**
+ * Loads the vendored SQLite WebAssembly engine (`vendor/sql-wasm.js` + `vendor/sql-wasm.wasm`)
+ * using standard Web APIs (`WebAssembly`, `URL`, `TextDecoder`, `Uint8Array`) across browsers,
+ * Web Workers, Deno, Bun, and Node.js without any native or `node:sqlite` dependency.
+ */
+async function loadSqlJs() {
+    if (cachedSqlJsPromise) return cachedSqlJsPromise;
+
+    if (typeof globalThis.initSqlJs === 'function') {
+        cachedSqlJsPromise = globalThis.initSqlJs({
+            locateFile: filename => `vendor/${filename}`
+        });
+        return cachedSqlJsPromise;
+    }
+
+    cachedSqlJsPromise = (async () => {
+        const jsUrl = new URL('../vendor/sql-wasm.js', import.meta.url);
+        const wasmUrl = new URL('../vendor/sql-wasm.wasm', import.meta.url);
+
+        let jsText;
+        let wasmBytes;
+        if (jsUrl.protocol !== 'file:' && typeof fetch === 'function') {
+            const [jsRes, wasmRes] = await Promise.all([fetch(jsUrl), fetch(wasmUrl)]);
+            jsText = await jsRes.text();
+            wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
+        } else {
+            const { cliHost } = await import('./utils/cli-host.js');
+            [jsText, wasmBytes] = await Promise.all([
+                cliHost.readText(jsUrl),
+                cliHost.readBytes(wasmUrl)
+            ]);
+        }
+
+        const mod = { exports: {} };
+        const factory = new Function('module', 'exports', '__dirname', 'require', jsText);
+        factory(mod, mod.exports, '', () => ({}));
+        const initFn = mod.exports?.default || mod.exports;
+        return initFn({ wasmBinary: wasmBytes });
+    })();
+
+    return cachedSqlJsPromise;
+}
+
+function normalizeSqlParams(params) {
+    for (let i = 0; i < params.length; i++) {
+        if (params[i] === undefined) {
+            return params.map(v => (v === undefined ? null : v));
+        }
+    }
+    return params;
+}
+
+/**
+ * Universal WebAssembly SQLite driver (`sql.js`) shared identically across Browser and CLI.
+ */
+class SqlJsDriver {
+    constructor(db) {
+        this.db = db;
+    }
+
+    queryAll(sql, params = []) {
+        if (params.length > 0) {
+            const bound = normalizeSqlParams(params);
+            const stmt = this.db.prepare(sql);
+            try {
+                stmt.bind(bound);
+                const results = [];
+                while (stmt.step()) {
+                    results.push(stmt.getAsObject());
+                }
+                return results;
+            } finally {
+                stmt.free();
+            }
+        }
+
+        const result = this.db.exec(sql);
+        if (!result || result.length === 0) return [];
+        const { columns, values } = result[0];
+        return values.map(row => {
+            const obj = {};
+            columns.forEach((col, index) => {
+                obj[col] = row[index];
+            });
+            return obj;
+        });
+    }
+
+    run(sql, params = []) {
+        if (params.length > 0) {
+            const bound = normalizeSqlParams(params);
+            const stmt = this.db.prepare(sql);
+            try {
+                stmt.run(bound);
+            } finally {
+                stmt.free();
+            }
+            return;
+        }
+        this.db.exec(sql);
+    }
+
+    export() {
+        const bytes = this.db.export();
+        // sql.js closes and reopens the SQLite handle inside export(), resetting connection pragmas
+        this.db.run('PRAGMA foreign_keys = ON');
+        return bytes;
+    }
+
+    close() {
+        this.db.close();
+    }
+}
 
 class DatabaseService {
     constructor() {
         this.db = null;
+        this.driver = null;
         this.tables = [];
         this.fileHandle = null;
+        this.lastKnownDiskMeta = null;
+        this.hasExternalConflict = false;
         this.suppressModificationEvents = false;
+        this.isReadOnlyNewerSchema = false;
+        this.schemaVersion = 0;
+        this._saveChain = Promise.resolve();
+        this.instanceId = Math.random().toString(36).slice(2, 12);
+        this._onExternalConflict = null;
+        this._syncChannel = null;
+        this._initSyncChannel();
+    }
+
+    _initSyncChannel() {
+        if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+        try {
+            this._syncChannel = new BroadcastChannel('life-dashboard-sync');
+            if (typeof this._syncChannel.unref === 'function') {
+                this._syncChannel.unref();
+            }
+            this._syncChannel.onmessage = (event) => {
+                const msg = event.data;
+                if (!msg || msg.type !== 'db-saved' || msg.instanceId === this.instanceId) return;
+                if (!this.fileHandle || msg.fileName !== this.fileHandle.name) return;
+                if (this.lastKnownDiskMeta &&
+                    (msg.lastModified !== this.lastKnownDiskMeta.lastModified || msg.size !== this.lastKnownDiskMeta.size)) {
+                    this.hasExternalConflict = true;
+                    if (this._onExternalConflict) {
+                        this._onExternalConflict(msg);
+                    }
+                }
+            };
+        } catch {
+            this._syncChannel = null;
+        }
+    }
+
+    set onExternalConflict(callback) {
+        this._onExternalConflict = callback;
     }
 
     setFileHandle(handle) {
         this.fileHandle = handle;
+        this.hasExternalConflict = false;
+        if (!handle) {
+            this.lastKnownDiskMeta = null;
+        }
+    }
+
+    async recordHandleDiskMeta(handle = this.fileHandle) {
+        if (!handle || typeof handle.getFile !== 'function') return null;
+        const file = await handle.getFile();
+        this.lastKnownDiskMeta = {
+            lastModified: file.lastModified,
+            size: file.size
+        };
+        this.hasExternalConflict = false;
+        return this.lastKnownDiskMeta;
+    }
+
+    getUserVersion() {
+        if (!this.driver) return 0;
+        const rows = this.driver.queryAll('PRAGMA user_version');
+        return rows.length > 0 ? Number(rows[0].user_version || 0) : 0;
+    }
+
+    getApplicationId() {
+        if (!this.driver) return 0;
+        const rows = this.driver.queryAll('PRAGMA application_id');
+        return rows.length > 0 ? Number(rows[0].application_id || 0) : 0;
     }
 
     /**
-     * Writes the database to disk. Defaults to the handle the database was
-     * opened with; pass a handle to save a database that has none yet.
+     * Runs SQLite's built-in integrity and foreign-key checks.
      */
-    async saveToDisk(handle = this.fileHandle) {
-        if (!this.db) return false;
-        if (!handle) {
-            console.warn('Cannot save to disk: No file handle available.');
-            return false;
+    verifyIntegrity({ full = false } = {}) {
+        if (!this.driver) throw new Error('Database not connected');
+        const pragma = full ? 'integrity_check' : 'quick_check';
+        const rows = this.driver.queryAll(`PRAGMA ${pragma}`);
+        const col = full ? 'integrity_check' : 'quick_check';
+        const ok = rows.length === 1 && rows[0][col] === 'ok';
+        if (!ok) {
+            throw new Error(`Database integrity check failed: ${JSON.stringify(rows)}`);
         }
+        const fkViolations = this.driver.queryAll('PRAGMA foreign_key_check');
+        if (fkViolations.length > 0) {
+            throw new Error(`Foreign key check failed (${fkViolations.length} violations): ${JSON.stringify(fkViolations.slice(0, 5))}`);
+        }
+        return true;
+    }
 
-        try {
-            console.log('Exporting database for save...');
+    /**
+     * Reclaims unused pages and updates query planner statistics for multi-decade performance.
+     */
+    optimize() {
+        if (!this.driver) throw new Error('Database not connected');
+        if (this.isReadOnlyNewerSchema) {
+            throw new Error('Cannot optimize a read-only newer-schema database.');
+        }
+        this.driver.run('PRAGMA optimize');
+        this.driver.run('ANALYZE');
+        this.driver.run('VACUUM');
+        this.notifyModification();
+    }
+
+    /**
+     * Serializes writes to disk through a single promise queue (and cross-tab Web Lock),
+     * checks that another tab/process has not modified the underlying file since it was
+     * opened, and verifies SQLite integrity before writing.
+     */
+    saveToDisk(handle = this.fileHandle, { forceOverwrite = false } = {}) {
+        const writeTask = async () => {
+            if (!this.driver) return false;
+            if (this.isReadOnlyNewerSchema) {
+                throw new Error(
+                    `Refusing to overwrite database with newer schema version (${this.schemaVersion} > ${APP_SCHEMA_VERSION}).`
+                );
+            }
+            if (!handle) {
+                console.warn('Cannot save to disk: No file handle available.');
+                return false;
+            }
+
+            if (!forceOverwrite && handle === this.fileHandle && this.lastKnownDiskMeta && typeof handle.getFile === 'function') {
+                const currentFile = await handle.getFile();
+                if (currentFile.lastModified !== this.lastKnownDiskMeta.lastModified ||
+                    currentFile.size !== this.lastKnownDiskMeta.size) {
+                    this.hasExternalConflict = true;
+                    if (this._onExternalConflict) {
+                        this._onExternalConflict({
+                            fileName: handle.name,
+                            lastModified: currentFile.lastModified,
+                            size: currentFile.size
+                        });
+                    }
+                    throw new DiskConflictError(
+                        `File "${handle.name}" changed on disk since this tab opened it. Reload or use Save As to avoid overwriting newer changes.`
+                    );
+                }
+            }
+
+            this.verifyIntegrity();
             const data = this.export();
 
-            console.log('Writing to file...');
             const writable = await handle.createWritable();
             await writable.write(data);
             await writable.close();
-            console.log('Database saved successfully.');
+
+            const meta = await this.recordHandleDiskMeta(handle);
+            if (this._syncChannel && meta && handle.name) {
+                try {
+                    this._syncChannel.postMessage({
+                        type: 'db-saved',
+                        instanceId: this.instanceId,
+                        fileName: handle.name,
+                        lastModified: meta.lastModified,
+                        size: meta.size
+                    });
+                } catch {
+                    // Ignore BroadcastChannel errors
+                }
+            }
             return true;
-        } catch (error) {
-            console.error('Failed to save database to disk:', error);
-            throw error;
-        }
+        };
+
+        const runWithLock = () => {
+            if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+                return navigator.locks.request('life-dashboard-file-save', writeTask);
+            }
+            return writeTask();
+        };
+
+        const op = this._saveChain.then(runWithLock);
+        this._saveChain = op.catch(() => {});
+        return op;
     }
 
     async connect(file) {
-        try {
-            const SQL = await initSqlJs({
-                locateFile: filename => `vendor/${filename}`
-            });
-
-            const arrayBuffer = await file.arrayBuffer();
-            const uint8Array = new Uint8Array(arrayBuffer);
-
-            this.db = new SQL.Database(uint8Array);
-            this.ensureSchema();
-
-            return true;
-        } catch (error) {
-            console.error('Database connection error:', error);
-            throw error;
-        }
+        const arrayBuffer = await file.arrayBuffer();
+        const uint8Array = new Uint8Array(arrayBuffer);
+        await this.connectBytes(uint8Array);
+        this.lastKnownDiskMeta = (typeof file.lastModified === 'number' && typeof file.size === 'number')
+            ? { lastModified: file.lastModified, size: file.size }
+            : null;
+        return true;
     }
 
-    async connectNode(dbPath) {
-        try {
-            const { DatabaseSync } = await import('node:sqlite');
-            this.db = new DatabaseSync(dbPath);
-            this.isNode = true;
-            this.ensureSchema();
-            return true;
-        } catch (error) {
-            console.error('Database connection error (Node):', error);
-            throw error;
+    /**
+     * Opens an in-memory WebAssembly SQLite database from standard `Uint8Array` bytes
+     * (or creates a blank database when `uint8Array` is null/empty).
+     */
+    async connectBytes(uint8Array = null, { skipSchemaInit = false } = {}) {
+        const SQL = await loadSqlJs();
+        if (this.driver) {
+            this.driver.close();
         }
+        const bytes = uint8Array && uint8Array.byteLength > 0 ? uint8Array : undefined;
+        this.db = new SQL.Database(bytes);
+        this.driver = new SqlJsDriver(this.db);
+        this.lastKnownDiskMeta = null;
+        this.hasExternalConflict = false;
+
+        if (skipSchemaInit) {
+            this.driver.run('PRAGMA foreign_keys = ON');
+            this.schemaVersion = this.getUserVersion();
+            this.isReadOnlyNewerSchema = this.schemaVersion > APP_SCHEMA_VERSION;
+            this.suppressModificationEvents = true;
+            try {
+                this.refreshTables();
+            } finally {
+                this.suppressModificationEvents = false;
+            }
+        } else {
+            this._initializeOpenedDatabase();
+        }
+        return true;
+    }
+
+    /**
+     * Portable file loader using WebAssembly SQLite (`Uint8Array` in -> WASM SQLite).
+     */
+    async connectFile(dbPath, options = {}) {
+        const { cliHost } = await import('./utils/cli-host.js');
+        const bytes = (await cliHost.exists(dbPath)) ? await cliHost.readBytes(dbPath) : null;
+        return this.connectBytes(bytes, options);
+    }
+
+    async connectNode(dbPath, options = {}) {
+        return this.connectFile(dbPath, options);
     }
 
     async ensureInitialized() {
-        if (this.db) {
-            this.ensureSchema();
+        if (this.driver) {
+            if (!this.isReadOnlyNewerSchema) {
+                this.ensureSchema();
+            }
             return;
         }
-        try {
-            const SQL = await initSqlJs({
-                locateFile: filename => `vendor/${filename}`
-            });
-            this.db = new SQL.Database();
-            this.ensureSchema();
-        } catch (error) {
-            console.error('Failed to initialize empty database:', error);
-            throw error;
+        await this.connectBytes(null);
+    }
+
+    _initializeOpenedDatabase() {
+        this.driver.run('PRAGMA foreign_keys = ON');
+        this.schemaVersion = this.getUserVersion();
+        if (this.schemaVersion > APP_SCHEMA_VERSION) {
+            this.isReadOnlyNewerSchema = true;
+            this.suppressModificationEvents = true;
+            try {
+                this.refreshTables();
+            } finally {
+                this.suppressModificationEvents = false;
+            }
+            console.warn(
+                `Database schema version (${this.schemaVersion}) is newer than supported (${APP_SCHEMA_VERSION}). Opened in read-only mode.`
+            );
+            return;
         }
+
+        this.isReadOnlyNewerSchema = false;
+        this.ensureSchema();
     }
 
     ensureSchema() {
-        if (!this.db) return;
+        if (!this.driver || this.isReadOnlyNewerSchema) return;
 
-        // Creating the schema is not a change the user made, so it
-        // must not mark the database as having unsaved changes.
         this.suppressModificationEvents = true;
         try {
             this.createSchema();
@@ -109,25 +412,38 @@ class DatabaseService {
             this.refreshTables();
         }
 
+        // Note: keep column definitions free of commas inside CHECK(...) expressions so
+        // schema-doc and demo-db column parsers split cleanly on column commas.
         const schemas = [
-            `CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, timestamp INTEGER, lat REAL, lng REAL, altitude_meters REAL, accuracy_meters REAL, activity_type TEXT, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS place_visits (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, lat REAL, lng REAL, place_id TEXT, name TEXT, address TEXT, semantic_type TEXT, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS weight (id INTEGER PRIMARY KEY, timestamp INTEGER, weight_kg REAL, fat_mass_kg REAL, bone_mass_kg REAL, muscle_mass_kg REAL, hydration_kg REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS sleep (id INTEGER PRIMARY KEY, timestamp INTEGER, start_timestamp INTEGER, duration_hours REAL, light_seconds INTEGER, deep_seconds INTEGER, rem_seconds INTEGER, awake_seconds INTEGER, wake_up_seconds INTEGER, duration_to_sleep_seconds INTEGER, duration_to_wake_up_seconds INTEGER, snoring_seconds INTEGER, snoring_episodes INTEGER, average_heart_rate_bpm INTEGER, heart_rate_min_bpm INTEGER, heart_rate_max_bpm INTEGER, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, date TEXT, count INTEGER, type TEXT, distance_meters REAL, calories_kcal REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS activities (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, type TEXT, calories_kcal REAL, distance_meters REAL, steps INTEGER, elevation_meters REAL, hr_average_bpm INTEGER, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, account_number TEXT, type TEXT, currency TEXT, balance_cents INTEGER, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS account_balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER, balance_cents INTEGER, currency TEXT, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, balance_cents INTEGER, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT, usage_therms REAL, cost_usd REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS height (id INTEGER PRIMARY KEY, timestamp INTEGER, height_m REAL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT, usage_liters REAL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS import_batches (
+                id INTEGER PRIMARY KEY,
+                timestamp INTEGER,
+                filename TEXT,
+                sha256 TEXT,
+                provider TEXT,
+                rows_processed INTEGER,
+                errors_count INTEGER,
+                source TEXT,
+                note TEXT
+            )`,
+            `CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), altitude_meters REAL, accuracy_meters REAL, activity_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS place_visits (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), place_id TEXT, name TEXT, address TEXT, semantic_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS weight (id INTEGER PRIMARY KEY, timestamp INTEGER, weight_kg REAL CHECK(weight_kg IS NULL OR weight_kg > 0), fat_mass_kg REAL, bone_mass_kg REAL, muscle_mass_kg REAL, hydration_kg REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS sleep (id INTEGER PRIMARY KEY, timestamp INTEGER, start_timestamp INTEGER, duration_hours REAL CHECK(duration_hours IS NULL OR duration_hours >= 0), light_seconds INTEGER, deep_seconds INTEGER, rem_seconds INTEGER, awake_seconds INTEGER, wake_up_seconds INTEGER, duration_to_sleep_seconds INTEGER, duration_to_wake_up_seconds INTEGER, snoring_seconds INTEGER, snoring_episodes INTEGER, average_heart_rate_bpm INTEGER, heart_rate_min_bpm INTEGER, heart_rate_max_bpm INTEGER, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), count INTEGER CHECK(count IS NULL OR count >= 0), type TEXT, distance_meters REAL, calories_kcal REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS activities (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, type TEXT, calories_kcal REAL, distance_meters REAL, steps INTEGER, elevation_meters REAL, hr_average_bpm INTEGER, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, account_number TEXT, type TEXT, currency TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS account_balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS height (id INTEGER PRIMARY KEY, timestamp INTEGER, height_m REAL CHECK(height_m IS NULL OR height_m > 0), import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), usage_liters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS nutrition_daily (
                 id INTEGER PRIMARY KEY,
-                date TEXT,
+                date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
                 energy_kcal REAL,
                 alcohol_g REAL,
                 caffeine_mg REAL,
@@ -182,6 +498,7 @@ class DatabaseService {
                 valine_g REAL,
                 completed INTEGER,
                 extra_nutrients_json TEXT,
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
                 source TEXT,
                 note TEXT
             )`,
@@ -245,24 +562,26 @@ class DatabaseService {
                 tyrosine_g REAL,
                 valine_g REAL,
                 extra_nutrients_json TEXT,
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
                 source TEXT,
                 note TEXT
             )`,
             `CREATE TABLE IF NOT EXISTS music (
                 id INTEGER PRIMARY KEY,
                 timestamp INTEGER,
-                content_type TEXT,
+                content_type TEXT CHECK(content_type IS NULL OR content_type = 'track' OR content_type = 'podcast' OR content_type = 'audiobook'),
                 track_name TEXT,
                 artist_name TEXT,
                 album_name TEXT,
                 media_uri TEXT,
-                duration_ms INTEGER,
+                duration_ms INTEGER CHECK(duration_ms IS NULL OR duration_ms >= 0),
                 platform TEXT,
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
                 source TEXT,
                 note TEXT
             )`,
-            `CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, timestamp INTEGER, text TEXT, post_id TEXT, likes INTEGER, reposts INTEGER, reply_to TEXT, lang TEXT, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS calendar_events (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, uid TEXT, title TEXT, description TEXT, location TEXT, all_day INTEGER, status TEXT, rrule TEXT, tzid TEXT, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS posts (id INTEGER PRIMARY KEY, timestamp INTEGER, text TEXT, post_id TEXT, likes INTEGER, reposts INTEGER, reply_to TEXT, lang TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS calendar_events (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, uid TEXT, recurrence_id INTEGER, title TEXT, description TEXT, location TEXT, all_day INTEGER, status TEXT, rrule TEXT, exdates_json TEXT, tzid TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS dives (
                 id INTEGER PRIMARY KEY,
                 timestamp INTEGER,
@@ -271,16 +590,19 @@ class DatabaseService {
                 city TEXT,
                 region TEXT,
                 country TEXT,
-                lat REAL,
-                lng REAL,
-                max_depth_meters REAL,
-                duration_minutes REAL,
+                lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)),
+                lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)),
+                max_depth_meters REAL CHECK(max_depth_meters IS NULL OR max_depth_meters >= 0),
+                duration_minutes REAL CHECK(duration_minutes IS NULL OR duration_minutes >= 0),
                 bottom_temp_c REAL,
                 surface_temp_c REAL,
                 dive_type TEXT,
                 center TEXT,
                 divers TEXT,
                 total_divers INTEGER,
+                tz_offset_minutes INTEGER,
+                extra_json TEXT,
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
                 source TEXT,
                 note TEXT
             )`
@@ -288,7 +610,16 @@ class DatabaseService {
 
         schemas.forEach(sql => this.query(sql));
 
-        // Indexes for range queries, deduplication lookups, and uniqueness enforcement
+        // Ensure legacy tables created before import_batch_id existed have the column
+        this.refreshTables();
+        for (const table of this.tables) {
+            if (table === 'import_batches') continue;
+            const cols = this.driver.queryAll(`PRAGMA table_info("${table}")`).map(c => c.name);
+            if (!cols.includes('import_batch_id')) {
+                this.query(`ALTER TABLE "${table}" ADD COLUMN import_batch_id INTEGER`);
+            }
+        }
+
         const indexes = [
             `CREATE INDEX IF NOT EXISTS idx_location_timestamp ON location (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_location_unique ON location (timestamp, lat, lng, IFNULL(source, ''))`,
@@ -331,97 +662,68 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_posts_timestamp ON posts (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_posts_id_source ON posts (post_id, IFNULL(source, '')) WHERE post_id IS NOT NULL`,
             `CREATE INDEX IF NOT EXISTS idx_calendar_events_timestamp ON calendar_events (timestamp)`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_events_uid_ts_source ON calendar_events (uid, timestamp, IFNULL(source, '')) WHERE uid IS NOT NULL`
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_events_uid_ts_source ON calendar_events (uid, timestamp, IFNULL(source, '')) WHERE uid IS NOT NULL`,
+            `CREATE INDEX IF NOT EXISTS idx_import_batches_timestamp ON import_batches (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_import_batches_sha256 ON import_batches (sha256)`
         ];
 
         indexes.forEach(sql => this.query(sql));
+
+        if (this.getApplicationId() !== APP_APPLICATION_ID) {
+            this.driver.run(`PRAGMA application_id = ${APP_APPLICATION_ID}`);
+        }
+        if (this.getUserVersion() !== APP_SCHEMA_VERSION) {
+            this.driver.run(`PRAGMA user_version = ${APP_SCHEMA_VERSION}`);
+        }
+        this.schemaVersion = APP_SCHEMA_VERSION;
 
         this.refreshTables();
     }
 
     query(sql, params = []) {
-        if (!this.db) throw new Error("Database not connected");
+        if (!this.driver) throw new Error('Database not connected');
 
         const upperSql = sql.trim().toUpperCase();
         const isSchemaChange = upperSql.startsWith('CREATE') || upperSql.startsWith('DROP') || upperSql.startsWith('ALTER');
+        const isMutating = upperSql.startsWith('INSERT') || upperSql.startsWith('UPDATE') ||
+            upperSql.startsWith('DELETE') || isSchemaChange;
+        const isReadQuery = upperSql.startsWith('SELECT') || upperSql.startsWith('PRAGMA');
 
-        if (upperSql.startsWith('INSERT') || upperSql.startsWith('UPDATE') ||
-            upperSql.startsWith('DELETE') || isSchemaChange) {
-            this.notifyModification();
+        if (this.isReadOnlyNewerSchema && isMutating) {
+            throw new Error(
+                `Database schema version (${this.schemaVersion}) is newer than this app supports (${APP_SCHEMA_VERSION}). Opened in read-only mode to prevent data loss.`
+            );
         }
 
         try {
-            if (this.isNode) {
-                if (params.length === 0) {
-                    if (upperSql.startsWith('SELECT') || upperSql.startsWith('PRAGMA')) {
-                        const results = this.db.prepare(sql).all();
-                        if (isSchemaChange) {
-                            this.refreshTables();
-                        }
-                        return results;
-                    } else {
-                        this.db.exec(sql);
-                        if (isSchemaChange) {
-                            this.refreshTables();
-                        }
-                        return [];
-                    }
-                } else {
-                    const stmt = this.db.prepare(sql);
-                    if (upperSql.startsWith('SELECT') || upperSql.startsWith('PRAGMA')) {
-                        const results = stmt.all(...params);
-                        return results;
-                    } else {
-                        stmt.run(...params);
-                        return [];
-                    }
-                }
-            }
-
-            let results;
-            if (params.length > 0) {
-                const stmt = this.db.prepare(sql);
-                stmt.bind(params);
-                results = [];
-                while (stmt.step()) {
-                    results.push(stmt.getAsObject());
-                }
-                stmt.free();
+            let results = [];
+            if (isReadQuery) {
+                results = this.driver.queryAll(sql, params);
             } else {
-                const result = this.db.exec(sql);
-                if (!result || result.length === 0) {
-                    results = [];
-                } else {
-                    const columns = result[0].columns;
-                    const values = result[0].values;
-
-                    results = values.map(row => {
-                        const obj = {};
-                        columns.forEach((col, index) => {
-                            obj[col] = row[index];
-                        });
-                        return obj;
-                    });
-                }
+                this.driver.run(sql, params);
             }
 
             if (isSchemaChange) {
                 this.refreshTables();
             }
 
+            if (isMutating) {
+                this.notifyModification();
+            }
+
             return results;
         } catch (error) {
             console.error('Query error:', error);
-            return [];
+            throw error;
         }
     }
 
     refreshTables() {
-        if (!this.db) {
+        if (!this.driver) {
             this.tables = [];
             return [];
         }
-        const result = this.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+        const result = this.driver.queryAll("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
         this.tables = result.map(row => row.name);
         return this.tables;
     }
@@ -435,8 +737,29 @@ class DatabaseService {
     }
 
     export() {
-        if (!this.db) throw new Error("Database not connected");
-        return this.db.export();
+        if (!this.driver) throw new Error('Database not connected');
+        return this.driver.export();
+    }
+
+    /**
+     * Replaces the live in-memory WASM database from a binary Uint8Array snapshot
+     * (e.g. when restoring an OPFS checkpoint).
+     */
+    async restoreFromBytes(uint8Array) {
+        await this.connectBytes(uint8Array);
+        this.notifyModification();
+    }
+
+    close() {
+        if (this.driver) {
+            this.driver.close();
+        }
+        this.driver = null;
+        this.db = null;
+        this.tables = [];
+        this.isReadOnlyNewerSchema = false;
+        this.hasExternalConflict = false;
+        this.lastKnownDiskMeta = null;
     }
 
     set onModification(callback) {

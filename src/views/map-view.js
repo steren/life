@@ -2,6 +2,8 @@ import * as dataRepository from '../services/data-repository.js';
 import L from 'leaflet';
 import { DataView } from '../components/data-view/data-view.js';
 import { getThemeColor } from '../utils/style.js';
+import { escapeHtml } from '../utils/html.js';
+import { createMapTileLayer } from '../utils/map-tiles.js';
 
 export class MapView extends DataView {
     constructor() {
@@ -10,18 +12,22 @@ export class MapView extends DataView {
         this.currentTable = 'location';
         this.markersLayer = null;
         this.tileLayer = null;
+        this._onTilesChanged = () => this.refreshTileLayer();
     }
 
     connectedCallback() {
         super.connectedCallback();
+        window.addEventListener('map-tiles-changed', this._onTilesChanged);
         this.render();
     }
 
     disconnectedCallback() {
+        window.removeEventListener('map-tiles-changed', this._onTilesChanged);
         if (this.map) {
             this.map.remove();
             this.map = null;
         }
+        super.disconnectedCallback();
     }
 
     async render() {
@@ -43,15 +49,19 @@ export class MapView extends DataView {
         this.updateTheme(document.documentElement.getAttribute('data-theme') || 'light');
     }
 
+    refreshTileLayer() {
+        if (!this.map) return;
+        if (this.tileLayer) {
+            this.map.removeLayer(this.tileLayer);
+        }
+        this.tileLayer = createMapTileLayer(L, { withAttribution: true }).addTo(this.map);
+    }
+
     updateTheme() {
         if (!this.map) return;
 
         if (!this.tileLayer) {
-            this.tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-                maxZoom: 19
-            });
-            this.tileLayer.addTo(this.map);
+            this.tileLayer = createMapTileLayer(L, { withAttribution: true }).addTo(this.map);
         }
 
         if (this.markersLayer) {
@@ -106,9 +116,9 @@ export class MapView extends DataView {
                         fillOpacity: 0.8
                     });
                     const lines = [];
-                    if (row.timestamp) lines.push(`Time: ${new Date(row.timestamp).toLocaleString()}`);
-                    if (row.activity_type) lines.push(`Activity: ${row.activity_type}`);
-                    if (row.note) lines.push(`Note: ${row.note}`);
+                    if (row.timestamp) lines.push(`Time: ${escapeHtml(new Date(row.timestamp).toLocaleString())}`);
+                    if (row.activity_type) lines.push(`Activity: ${escapeHtml(row.activity_type)}`);
+                    if (row.note) lines.push(`Note: ${escapeHtml(row.note)}`);
                     if (lines.length > 0) marker.bindPopup(lines.join('<br>'));
 
                     this.markersLayer.addLayer(marker);
@@ -133,10 +143,10 @@ export class MapView extends DataView {
                     const startStr = visit.timestamp ? new Date(visit.timestamp).toLocaleString() : '';
                     const endStr = visit.end_timestamp ? new Date(visit.end_timestamp).toLocaleString() : '';
                     const spanStr = endStr && endStr !== startStr ? `${startStr} – ${endStr}` : startStr;
-                    const lines = [`<strong>${title}</strong>`];
-                    if (visit.address && visit.name) lines.push(visit.address);
-                    if (spanStr) lines.push(spanStr);
-                    if (visit.note) lines.push(`Note: ${visit.note}`);
+                    const lines = [`<strong>${escapeHtml(title)}</strong>`];
+                    if (visit.address && visit.name) lines.push(escapeHtml(visit.address));
+                    if (spanStr) lines.push(escapeHtml(spanStr));
+                    if (visit.note) lines.push(`Note: ${escapeHtml(visit.note)}`);
                     marker.bindPopup(lines.join('<br>'));
 
                     this.markersLayer.addLayer(marker);

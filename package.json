@@ -1,0 +1,14 @@
+{
+  "name": "life-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Personal life data dashboard and CLI backed by a local SQLite file (zero build, zero npm dependencies).",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "demo": "node create-demo-db/index.js"
+  }
+}

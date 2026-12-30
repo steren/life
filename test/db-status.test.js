@@ -7,7 +7,6 @@ import path from 'node:path';
 import { dbService } from '../src/db.js';
 import { describeDbStatus } from '../src/utils/db-status.js';
 
-// Work on a copy: connecting runs schema migrations that would modify demo.sqlite.
 function connectToDemoCopy() {
     const source = path.resolve(import.meta.dirname, '../demo.sqlite');
     const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'life-dashboard-')), 'demo.sqlite');
@@ -29,11 +28,31 @@ test('a database created without a file offers a save button once modified', () 
     assert.strictEqual(status.showSaveButton, true);
 });
 
-test('a database backed by a file shows where it is saved', () => {
-    const status = describeDbStatus({ hasDatabase: true, fileName: 'life.sqlite', isDirty: true });
-    assert.strictEqual(status.state, 'saved');
-    assert.strictEqual(status.fileName, 'life.sqlite');
-    assert.strictEqual(status.showSaveButton, false);
+test('a database backed by a file shows saved when clean and unsaved while dirty', () => {
+    const clean = describeDbStatus({ hasDatabase: true, fileName: 'life.sqlite', isDirty: false });
+    assert.strictEqual(clean.state, 'saved');
+    assert.strictEqual(clean.fileName, 'life.sqlite');
+    assert.strictEqual(clean.showSaveButton, false);
+
+    const dirty = describeDbStatus({ hasDatabase: true, fileName: 'life.sqlite', isDirty: true });
+    assert.strictEqual(dirty.state, 'unsaved');
+    assert.strictEqual(dirty.fileName, 'life.sqlite');
+    assert.strictEqual(dirty.showSaveButton, true);
+
+    const saving = describeDbStatus({ hasDatabase: true, fileName: 'life.sqlite', isDirty: true, isSaving: true });
+    assert.strictEqual(saving.state, 'saving');
+    assert.strictEqual(saving.showSaveButton, false);
+
+    const readonly = describeDbStatus({ hasDatabase: true, fileName: 'future.sqlite', isReadOnlyNewer: true });
+    assert.strictEqual(readonly.state, 'readonly');
+    assert.strictEqual(readonly.showSaveButton, false);
+
+    const conflict = describeDbStatus({ hasDatabase: true, fileName: 'life.sqlite', isDirty: true, hasConflict: true });
+    assert.deepStrictEqual(conflict, {
+        state: 'conflict',
+        showSaveButton: true,
+        fileName: 'life.sqlite'
+    });
 });
 
 test('an unmodified database without a file shows nothing', () => {

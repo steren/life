@@ -135,11 +135,13 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
     });
 
     await t.test('supports multi-day place_visits and recurring RRULE calendar expansion', async () => {
+        const startIso = new Date(2025, 6, 10, 15, 0, 0).toISOString();
+        const endIso = new Date(2025, 6, 12, 10, 0, 0).toISOString();
         const timelineJson = JSON.stringify({
             semanticSegments: [
                 {
-                    startTime: '2025-07-10T15:00:00Z',
-                    endTime: '2025-07-12T10:00:00Z',
+                    startTime: startIso,
+                    endTime: endIso,
                     visit: {
                         topCandidate: {
                             name: 'Mountain Lodge',
@@ -151,13 +153,17 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         });
         await DataImporter.import('timeline.json', timelineJson);
 
-        const midDayStart = Date.parse('2025-07-11T00:00:00Z');
-        const midDayEnd = Date.parse('2025-07-11T23:59:59Z');
+        const midDayStart = new Date(2025, 6, 11, 0, 0, 0).getTime();
+        const midDayEnd = new Date(2025, 6, 11, 23, 59, 59).getTime();
         const visits = getPlaceVisitsInRange(midDayStart, midDayEnd);
         assert.strictEqual(visits.length, 1, 'Multi-day visit should appear on intermediate day');
         assert.strictEqual(visits[0].name, 'Mountain Lodge');
 
-        const days = getDaysWithData([{ table: 'place_visits' }], Date.parse('2025-07-09T00:00:00Z'), Date.parse('2025-07-13T23:59:59Z'));
+        const days = getDaysWithData(
+            [{ table: 'place_visits' }],
+            new Date(2025, 6, 9, 0, 0, 0).getTime(),
+            new Date(2025, 6, 13, 23, 59, 59).getTime()
+        );
         assert.deepStrictEqual(days, ['2025-07-12', '2025-07-11', '2025-07-10']);
 
         const ics = [

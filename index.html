@@ -4,7 +4,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Gcx4f9JLnoQ2tDGzeqa+YOzNyiWbmvyuVloNIhGwIEo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
     <title>Life Dashboard</title>
+    <link rel="manifest" href="manifest.webmanifest">
     <link rel="stylesheet" href="app.css">
     <link rel="stylesheet" id="theme-stylesheet" href="themes/cozy.css">
     <link rel="stylesheet" href="vendor/leaflet.css" />
@@ -58,6 +61,14 @@
                     <option value="light">Light</option>
                     <option value="dark">Dark</option>
                 </select>
+                <label for="map-tile-select">Map Tiles</label>
+                <select id="map-tile-select" class="select-input">
+                    <option value="osm">OpenStreetMap</option>
+                    <option value="offline">Offline (No remote tiles)</option>
+                    <option value="custom">Custom URL</option>
+                </select>
+                <input type="url" id="map-tile-custom-url" class="select-input"
+                    placeholder="https://.../{z}/{x}/{y}.png" aria-label="Custom map tile URL template" hidden>
             </div>
         </div>
     </header>
@@ -158,6 +169,11 @@
                 <tbody id="transaction-body">
                 </tbody>
             </table>
+            <nav id="finance-pagination" class="table-pagination" aria-label="Transaction pages" hidden>
+                <button id="finance-page-prev" class="pagination-btn" type="button" aria-label="Previous transactions page">&lt;</button>
+                <span id="finance-page-label"></span>
+                <button id="finance-page-next" class="pagination-btn" type="button" aria-label="Next transactions page">&gt;</button>
+            </nav>
         </div>
     </template>
 
@@ -199,6 +215,9 @@
                     <button id="open-db-btn" class="secondary-btn">Open Database</button>
                     <button id="load-demo-btn" class="secondary-btn">Load Demo Database</button>
                     <button id="download-db-btn" class="secondary-btn">Download Database</button>
+                    <button id="optimize-db-btn" class="secondary-btn">Optimize DB</button>
+                    <select id="restore-snapshot-select" class="select-input" aria-label="Select snapshot to restore" hidden></select>
+                    <button id="restore-snapshot-btn" class="secondary-btn" hidden>Restore Snapshot</button>
                     <input type="file" id="start-db-input" class="file-input" accept=".sqlite,.db,.sqlite3"
                         style="display: none;">
                 </div>

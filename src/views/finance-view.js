@@ -2,12 +2,24 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
 import { parseLocalDate, shiftLocalDays } from '../utils/day-range.js';
+import { escapeHtml } from '../utils/html.js';
+
+const TX_PAGE_SIZE = 50;
+const CURRENCY_PALETTE = [
+    ChartColors.Green,
+    ChartColors.Cyan,
+    ChartColors.Blue,
+    ChartColors.Orange,
+    ChartColors.Magenta
+];
 
 export class FinanceView extends DataView {
     constructor() {
         super();
         this.accounts = [];
         this.currentAccount = null;
+        this.txPage = 1;
+        this.txPageCount = 1;
     }
 
     connectedCallback() {
@@ -21,13 +33,25 @@ export class FinanceView extends DataView {
         const content = template.content.cloneNode(true);
         this.appendChild(content);
 
+        const prevBtn = this.querySelector('#finance-page-prev');
+        const nextBtn = this.querySelector('#finance-page-next');
+        if (prevBtn) prevBtn.addEventListener('click', () => this.goToTxPage(this.txPage - 1));
+        if (nextBtn) nextBtn.addEventListener('click', () => this.goToTxPage(this.txPage + 1));
+
         this.loadSummary();
         this.loadBalanceChart();
         this.loadTransactions();
     }
 
     onDateRangeChanged() {
+        this.txPage = 1;
         this.loadBalanceChart();
+        this.loadTransactions();
+    }
+
+    goToTxPage(page) {
+        if (page < 1 || page > this.txPageCount) return;
+        this.txPage = page;
         this.loadTransactions();
     }
 
@@ -38,30 +62,36 @@ export class FinanceView extends DataView {
             const accounts = dataRepository.getAccounts();
             this.accounts = accounts;
 
-            let totalCents = 0;
-            let retirementCents = 0;
-            let sellCents = 0;
+            // Group balances by ISO currency code so mixed currencies are never erroneously summed
+            const totalByCurrency = new Map();
+            const retirementByCurrency = new Map();
+            const sellByCurrency = new Map();
+
+            const addCents = (map, currency, cents) => {
+                map.set(currency, (map.get(currency) || 0) + cents);
+            };
 
             accounts.forEach(acc => {
                 const cents = acc.balance_cents !== undefined && acc.balance_cents !== null
                     ? Number(acc.balance_cents)
                     : 0;
+                const currency = (acc.currency || 'USD').toUpperCase();
                 const type = (acc.type || '').toLowerCase();
                 const name = (acc.name || '').toLowerCase();
 
                 if (type.includes('retirement') || name.includes('pension')) {
-                    retirementCents += cents;
+                    addCents(retirementByCurrency, currency, cents);
                 } else if (type.includes('sell') || name.includes('stock') || name.includes('crypto')) {
-                    sellCents += cents;
-                    totalCents += cents;
+                    addCents(sellByCurrency, currency, cents);
+                    addCents(totalByCurrency, currency, cents);
                 } else {
-                    totalCents += cents;
+                    addCents(totalByCurrency, currency, cents);
                 }
             });
 
-            this.updateAmount('total-money', totalCents / 100);
-            this.updateAmount('retirement-money', retirementCents / 100);
-            this.updateAmount('sell-money', sellCents / 100);
+            this.updateMultiCurrencyAmount('total-money', totalByCurrency);
+            this.updateMultiCurrencyAmount('retirement-money', retirementByCurrency);
+            this.updateMultiCurrencyAmount('sell-money', sellByCurrency);
 
             const select = this.querySelector('#finance-account-select');
             accounts.forEach(acc => {
@@ -73,6 +103,7 @@ export class FinanceView extends DataView {
 
             select.addEventListener('change', (e) => {
                 this.currentAccount = e.target.value ? Number(e.target.value) : null;
+                this.txPage = 1;
                 this.loadBalanceChart();
                 this.loadTransactions();
             });
@@ -88,8 +119,6 @@ export class FinanceView extends DataView {
         const chartCard = this.querySelector('chart-card[chart-id="finance-balance-chart"]');
         if (!chartRow || !chartCard) return;
 
-        // Fetch all snapshots for the selected account(s) up through endDate so
-        // opening balances prior to startDate carry forward across non-transaction days.
         const allSnapshots = dataRepository.getAccountBalances({
             accountId: this.currentAccount
         });
@@ -109,44 +138,54 @@ export class FinanceView extends DataView {
         const lastSnapDayTs = new Date(allSnapshots[allSnapshots.length - 1].timestamp).setHours(0, 0, 0, 0);
         const effectiveEndDayTs = Math.min(rangeEndDate.getTime(), lastSnapDayTs);
 
-        // Group snapshots by account_id sorted chronologically
+        const accountCurrencyMap = new Map();
+        this.accounts.forEach(a => accountCurrencyMap.set(a.id, (a.currency || 'USD').toUpperCase()));
+
         const byAccount = new Map();
+        const currencies = new Set();
         for (const snap of allSnapshots) {
-            if (!byAccount.has(snap.account_id)) byAccount.set(snap.account_id, []);
-            byAccount.get(snap.account_id).push(snap);
+            const cur = (snap.currency || accountCurrencyMap.get(snap.account_id) || 'USD').toUpperCase();
+            currencies.add(cur);
+            if (!byAccount.has(snap.account_id)) byAccount.set(snap.account_id, { currency: cur, list: [] });
+            byAccount.get(snap.account_id).list.push(snap);
         }
 
         const pointers = new Map();
-        const currentBalances = new Map();
-        for (const [accId, list] of byAccount.entries()) {
+        const currentBalances = new Map(); // account_id -> { currency, cents }
+        for (const [accId, entry] of byAccount.entries()) {
             pointers.set(accId, 0);
-            list.sort((a, b) => a.timestamp - b.timestamp);
+            entry.list.sort((a, b) => a.timestamp - b.timestamp);
         }
 
+        const currencyList = Array.from(currencies).sort();
         const chartData = [];
         const firstSnapDayTs = new Date(allSnapshots[0].timestamp).setHours(0, 0, 0, 0);
         const walkStartTs = Math.min(rangeStartTs, firstSnapDayTs);
 
         for (let dayTs = walkStartTs; dayTs <= effectiveEndDayTs; dayTs = shiftLocalDays(dayTs, 1)) {
             const nextDayTs = shiftLocalDays(dayTs, 1);
-            for (const [accId, list] of byAccount.entries()) {
+            for (const [accId, entry] of byAccount.entries()) {
                 let idx = pointers.get(accId);
-                while (idx < list.length && list[idx].timestamp < nextDayTs) {
-                    currentBalances.set(accId, Number(list[idx].balance_cents || 0));
+                while (idx < entry.list.length && entry.list[idx].timestamp < nextDayTs) {
+                    currentBalances.set(accId, {
+                        currency: entry.currency,
+                        cents: Number(entry.list[idx].balance_cents || 0)
+                    });
                     idx++;
                 }
                 pointers.set(accId, idx);
             }
 
             if (dayTs >= rangeStartTs && currentBalances.size > 0) {
-                let totalCents = 0;
-                for (const cents of currentBalances.values()) {
-                    totalCents += cents;
+                const sumsByCur = {};
+                for (const { currency, cents } of currentBalances.values()) {
+                    sumsByCur[currency] = (sumsByCur[currency] || 0) + cents;
                 }
-                chartData.push({
-                    timestamp: dayTs,
-                    balance_dollars: Math.round(totalCents) / 100
-                });
+                const point = { timestamp: dayTs };
+                for (const cur of currencyList) {
+                    point[`bal_${cur}`] = sumsByCur[cur] !== undefined ? Math.round(sumsByCur[cur]) / 100 : null;
+                }
+                chartData.push(point);
             }
         }
 
@@ -158,11 +197,15 @@ export class FinanceView extends DataView {
         chartRow.hidden = false;
         chartCard.setDateRange(this.startDate, this.endDate);
         chartCard.setTimeSeriesData(chartData, {
-            series: [{ label: 'Balance ($)', key: 'balance_dollars', color: ChartColors.Green }],
+            series: currencyList.map((cur, idx) => ({
+                label: currencyList.length === 1 && cur === 'USD' ? 'Balance ($)' : `Balance (${cur})`,
+                key: `bal_${cur}`,
+                color: CURRENCY_PALETTE[idx % CURRENCY_PALETTE.length]
+            })),
             startDate: this.startDate,
             endDate: this.endDate,
             interval: 'daily',
-            fill: true
+            fill: currencyList.length === 1
         });
     }
 
@@ -175,15 +218,21 @@ export class FinanceView extends DataView {
             const tables = dataRepository.getTables();
             if (!tables.includes('transactions')) {
                 tbody.innerHTML = '<tr><td colspan="3" class="text-center p-1">No transactions table found</td></tr>';
+                this.renderPagination(1);
                 return;
             }
 
-            const transactions = dataRepository.getTransactions({
+            const { rows: transactions, page, pageCount } = dataRepository.getTransactionsPage({
                 accountId: this.currentAccount,
                 startDate: this.startDate,
                 endDate: this.endDate,
-                limit: 50
+                page: this.txPage,
+                pageSize: TX_PAGE_SIZE
             });
+
+            this.txPage = page;
+            this.txPageCount = pageCount;
+            this.renderPagination(pageCount);
 
             if (transactions.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="3" class="text-center p-1">No transactions found</td></tr>';
@@ -191,18 +240,18 @@ export class FinanceView extends DataView {
             }
 
             tbody.innerHTML = transactions.map(t => {
-                const date = new Date(t.timestamp).toLocaleDateString();
-                const desc = t.description || 'Unknown';
-                const amount = (Number(t.amount_cents || 0)) / 100;
+                const date = escapeHtml(new Date(t.timestamp).toLocaleDateString());
+                const desc = escapeHtml(t.description || 'Unknown');
+                const amount = Number(t.amount_cents || 0) / 100;
                 const amountClass = amount >= 0 ? '' : 'accent-color';
-                const currency = t.currency || 'USD';
+                const currency = (t.currency || 'USD').toUpperCase();
 
                 return `
                     <tr>
                         <td>${date}</td>
                         <td>${desc}</td>
                         <td class="align-right ${amountClass}">
-                            ${this.formatCurrency(amount, currency)}
+                            ${escapeHtml(this.formatCurrency(amount, currency))}
                         </td>
                     </tr>
                 `;
@@ -212,13 +261,38 @@ export class FinanceView extends DataView {
         }
     }
 
-    updateAmount(id, amount, currency = 'USD') {
+    renderPagination(pageCount) {
+        const pagination = this.querySelector('#finance-pagination');
+        const prevBtn = this.querySelector('#finance-page-prev');
+        const nextBtn = this.querySelector('#finance-page-next');
+        const label = this.querySelector('#finance-page-label');
+        if (!pagination || !prevBtn || !nextBtn || !label) return;
+
+        pagination.hidden = pageCount <= 1;
+        label.textContent = `Page ${this.txPage} of ${pageCount}`;
+        prevBtn.disabled = this.txPage <= 1;
+        nextBtn.disabled = this.txPage >= pageCount;
+    }
+
+    updateMultiCurrencyAmount(id, currencyMap) {
         const el = this.querySelector(`#${id}`);
-        if (el) el.textContent = this.formatCurrency(amount, currency);
+        if (!el) return;
+        if (!currencyMap || currencyMap.size === 0) {
+            el.textContent = this.formatCurrency(0, 'USD');
+            return;
+        }
+        const ordered = Array.from(currencyMap.keys()).sort((a, b) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)));
+        el.textContent = ordered
+            .map(cur => this.formatCurrency((currencyMap.get(cur) || 0) / 100, cur))
+            .join(' + ');
     }
 
     formatCurrency(amount, currency = 'USD') {
-        return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);
+        try {
+            return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);
+        } catch {
+            return `${amount.toFixed(2)} ${currency}`;
+        }
     }
 }
 

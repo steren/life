@@ -1,0 +1,14 @@
+{
+  "name": "Life Dashboard",
+  "short_name": "Life",
+  "description": "Local-first personal life data dashboard backed by SQLite.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "icons": [
+    {
+      "src": "icons/calendar.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

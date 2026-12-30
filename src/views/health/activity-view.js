@@ -2,6 +2,7 @@ import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
 import { shiftLocalDays } from '../../utils/day-range.js';
+import { escapeHtml } from '../../utils/html.js';
 
 export class HealthActivityView extends DataView {
     constructor() {
@@ -107,7 +108,7 @@ export class HealthActivityView extends DataView {
             select.className = 'select-input';
             select.setAttribute('aria-label', 'Filter activities by type');
             select.innerHTML = `<option value="All">All Types</option>` +
-                types.map(t => `<option value="${t}" ${this.selectedType === t ? 'selected' : ''}>${t}</option>`).join('');
+                types.map(t => `<option value="${escapeHtml(t)}" ${this.selectedType === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
 
             select.addEventListener('change', (e) => {
                 this.selectedType = e.target.value;
@@ -137,13 +138,13 @@ export class HealthActivityView extends DataView {
             return `
                 <li class="activity-item">
                     <div class="activity-header">
-                        <span class="activity-type">${type}</span>
-                        <span class="activity-date">${date}</span>
+                        <span class="activity-type">${escapeHtml(type)}</span>
+                        <span class="activity-date">${escapeHtml(date)}</span>
                     </div>
                     <div class="activity-details">
-                        <span>${item.count.toLocaleString()} steps</span>
-                        ${distance ? `<span>${distance}</span>` : ''}
-                        ${calories ? `<span>${calories}</span>` : ''}
+                        <span>${escapeHtml(item.count.toLocaleString())} steps</span>
+                        ${distance ? `<span>${escapeHtml(distance)}</span>` : ''}
+                        ${calories ? `<span>${escapeHtml(calories)}</span>` : ''}
                     </div>
                 </li>
             `;

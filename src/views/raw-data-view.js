@@ -1,14 +1,28 @@
+import { dbService } from '../db.js';
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
+import { escapeHtml } from '../utils/html.js';
+import { listOpfsCheckpoints, loadOpfsCheckpoint, saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 
 const ROWS_PER_PAGE = 100;
 
-/** Enables or disables a control, greying it out when disabled. */
 function setEnabled(element, enabled) {
     if (!element) return;
     element.disabled = !enabled;
     element.style.opacity = enabled ? '1' : '0.5';
     element.style.cursor = enabled ? 'pointer' : 'not-allowed';
+}
+
+function formatDatetimeLocalValue(ts) {
+    if (ts === null || ts === undefined || Number.isNaN(Number(ts))) return '';
+    const d = new Date(Number(ts));
+    if (Number.isNaN(d.getTime())) return '';
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}T${hh}:${mi}`;
 }
 
 export class RawDataView extends DataView {
@@ -29,18 +43,18 @@ export class RawDataView extends DataView {
         const template = document.getElementById('raw-data-view-template');
         const content = template.content.cloneNode(true);
         this.appendChild(content);
-        
-        // Embed Import View
+
         const importContainer = this.querySelector('#import-view-container');
         if (importContainer) {
             const importView = document.createElement('import-view');
-            // An import can create the tables of a brand new database, so the
-            // controls that depend on them need to pick the new ones up.
-            importView.addEventListener('data-imported', () => this.refreshTableOptions());
+            importView.addEventListener('data-imported', () => {
+                this.refreshTableOptions();
+                this.refreshSnapshotOptions();
+                if (this.currentTable) this.loadTableData();
+            });
             importContainer.appendChild(importView);
         }
 
-        // Add styles for layout
         const style = document.createElement('style');
         style.textContent = `
             .data-view-layout {
@@ -62,10 +76,10 @@ export class RawDataView extends DataView {
             }
             .section-controls {
                 display: flex;
-                gap: 1rem;
+                gap: 0.75rem;
                 flex-wrap: wrap;
+                align-items: center;
             }
-            /* Hide redundant headers in embedded import view */
             import-view h1, import-view .card > h2 {
                 display: none;
             }
@@ -125,8 +139,9 @@ export class RawDataView extends DataView {
             .note-cell-container:hover .edit-note-btn {
                 opacity: 1;
             }
-            .note-edit-input {
+            .note-edit-input, .row-inline-input {
                 width: 100%;
+                min-width: 90px;
                 padding: 4px;
                 font-family: inherit;
                 font-size: inherit;
@@ -134,11 +149,16 @@ export class RawDataView extends DataView {
                 background: var(--bg-color);
                 color: var(--text-color);
             }
+            .row-actions-cell {
+                display: flex;
+                gap: 0.35rem;
+                white-space: nowrap;
+            }
         `;
         this.appendChild(style);
 
         this.loadTableOptions();
-        // If we have a default table or restored state, load it.
+        await this.refreshSnapshotOptions();
         if (this.currentTable) {
             await this.loadTableData();
         }
@@ -154,7 +174,17 @@ export class RawDataView extends DataView {
         if (downloadBtn) {
             downloadBtn.addEventListener('click', () => this.downloadDatabase());
         }
-        
+
+        const optimizeBtn = this.querySelector('#optimize-db-btn');
+        if (optimizeBtn) {
+            optimizeBtn.addEventListener('click', () => this.handleOptimizeDatabase());
+        }
+
+        const restoreBtn = this.querySelector('#restore-snapshot-btn');
+        if (restoreBtn) {
+            restoreBtn.addEventListener('click', () => this.handleRestoreSnapshot());
+        }
+
         const select = this.querySelector('#data-table-select');
         select.addEventListener('change', (e) => {
             this.currentTable = e.target.value;
@@ -181,17 +211,66 @@ export class RawDataView extends DataView {
         this.refreshTableOptions();
     }
 
-    /**
-     * Syncs the table picker and the database buttons with the tables that
-     * currently exist. Safe to call again whenever the database changes.
-     */
+    async refreshSnapshotOptions() {
+        const select = this.querySelector('#restore-snapshot-select');
+        const btn = this.querySelector('#restore-snapshot-btn');
+        if (!select || !btn) return;
+
+        const checkpoints = await listOpfsCheckpoints();
+        if (checkpoints.length === 0) {
+            select.hidden = true;
+            btn.hidden = true;
+            return;
+        }
+
+        select.innerHTML = checkpoints.map(cp => {
+            const when = new Date(cp.timestamp).toLocaleString();
+            const sizeKb = Math.max(1, Math.round((cp.sizeBytes || 0) / 1024));
+            return `<option value="${escapeHtml(cp.fileName)}">${escapeHtml(cp.label)} (${escapeHtml(when)} · ${sizeKb} KB)</option>`;
+        }).join('');
+        select.hidden = false;
+        btn.hidden = false;
+    }
+
+    async handleOptimizeDatabase() {
+        try {
+            dataRepository.optimizeDatabase();
+            this.setAddRowStatus('success', 'Database optimized (VACUUM + ANALYZE completed).');
+        } catch (err) {
+            this.setAddRowStatus('error', `Optimize failed: ${err.message}`);
+        }
+    }
+
+    async handleRestoreSnapshot() {
+        const select = this.querySelector('#restore-snapshot-select');
+        if (!select || !select.value) return;
+
+        try {
+            const bytes = await loadOpfsCheckpoint(select.value);
+            if (!bytes) {
+                this.setAddRowStatus('error', 'Selected snapshot could not be read.');
+                return;
+            }
+            await dbService.restoreFromBytes(bytes);
+            this.refreshTableOptions();
+            if (this.currentTable) {
+                await this.loadTableData();
+            }
+            this.setAddRowStatus('success', 'Snapshot restored into memory.');
+        } catch (err) {
+            this.setAddRowStatus('error', `Restore failed: ${err.message}`);
+        }
+    }
+
     refreshTableOptions() {
         const tables = dataRepository.getTables();
         const select = this.querySelector('#data-table-select');
         const downloadBtn = this.querySelector('#download-db-btn');
+        const optimizeBtn = this.querySelector('#optimize-db-btn');
         const demoBtn = this.querySelector('#load-demo-btn');
 
         setEnabled(downloadBtn, tables.length > 0);
+        setEnabled(optimizeBtn, tables.length > 0 && !dbService.isReadOnlyNewerSchema);
         setEnabled(demoBtn, tables.length === 0);
         setEnabled(select, tables.length > 0);
 
@@ -202,21 +281,17 @@ export class RawDataView extends DataView {
 
         const selected = this.currentTable;
         select.innerHTML = '<option value="" disabled selected>Select Table</option>' +
-            tables.map(t => `<option value="${t}">${t}</option>`).join('');
+            tables.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
         if (selected && tables.includes(selected)) select.value = selected;
     }
 
-    /**
-     * Hides the add-row form and its status. Called when the selected table
-     * changes, so a half-filled form never carries over to another table.
-     */
     resetAddRow() {
         const btn = this.querySelector('#add-row-btn');
         const form = this.querySelector('#add-row-form');
         const status = this.querySelector('#add-row-status');
 
         if (btn) {
-            btn.hidden = !this.currentTable;
+            btn.hidden = !this.currentTable || dbService.isReadOnlyNewerSchema;
             btn.textContent = 'Add Row';
         }
         if (form) {
@@ -226,11 +301,6 @@ export class RawDataView extends DataView {
         if (status) status.hidden = true;
     }
 
-    /**
-     * Shows or hides a form with one field per column of the selected table.
-     * 'id' is auto-assigned and 'source' is stamped as 'manual', so neither
-     * gets a field.
-     */
     toggleAddRowForm() {
         const form = this.querySelector('#add-row-form');
         if (!form || !this.currentTable) return;
@@ -241,7 +311,7 @@ export class RawDataView extends DataView {
         }
 
         const columns = dataRepository.getTableColumns(this.currentTable)
-            .filter(col => col.name !== 'id' && col.name !== 'source');
+            .filter(col => col.name !== 'id' && col.name !== 'source' && col.name !== 'import_batch_id');
 
         form.innerHTML = columns.map(col => {
             const isNumeric = ['INTEGER', 'REAL', 'NUMERIC'].includes((col.type || '').toUpperCase());
@@ -250,17 +320,17 @@ export class RawDataView extends DataView {
 
             let input;
             if (isTimestamp) {
-                input = `<input type="datetime-local" id="add-row-field-${col.name}" name="${col.name}">`;
+                input = `<input type="datetime-local" id="add-row-field-${escapeHtml(col.name)}" name="${escapeHtml(col.name)}">`;
             } else if (isCalendarDate) {
-                input = `<input type="date" id="add-row-field-${col.name}" name="${col.name}">`;
+                input = `<input type="date" id="add-row-field-${escapeHtml(col.name)}" name="${escapeHtml(col.name)}">`;
             } else if (isNumeric) {
-                input = `<input type="number" step="any" id="add-row-field-${col.name}" name="${col.name}">`;
+                input = `<input type="number" step="any" id="add-row-field-${escapeHtml(col.name)}" name="${escapeHtml(col.name)}">`;
             } else {
-                input = `<input type="text" id="add-row-field-${col.name}" name="${col.name}">`;
+                input = `<input type="text" id="add-row-field-${escapeHtml(col.name)}" name="${escapeHtml(col.name)}">`;
             }
 
             return `
-                <label for="add-row-field-${col.name}">${col.name}</label>
+                <label for="add-row-field-${escapeHtml(col.name)}">${escapeHtml(col.name)}</label>
                 ${input}
             `;
         }).join('') + `
@@ -301,15 +371,8 @@ export class RawDataView extends DataView {
 
         try {
             dataRepository.insertRecord(this.currentTable, data);
-            let message = `Row added to ${this.currentTable}.`;
-
-            if (dataRepository.hasFileHandle()) {
-                await dataRepository.saveDatabase();
-                message += ' Changes saved to database file.';
-            }
-
             this.resetAddRow();
-            this.setAddRowStatus('success', message);
+            this.setAddRowStatus('success', `Row added to ${this.currentTable}.`);
             await this.loadTableData();
         } catch (err) {
             console.error('Add row failed', err);
@@ -317,11 +380,6 @@ export class RawDataView extends DataView {
         }
     }
 
-    /**
-     * Shows the add-row status element with the given text. The element lives
-     * in the template; only its text and visibility change.
-     * @param {'success'|'warning'|'error'} kind
-     */
     setAddRowStatus(kind, text) {
         const status = this.querySelector('#add-row-status');
         if (!status) return;
@@ -350,14 +408,116 @@ export class RawDataView extends DataView {
         }
     }
 
-    /**
-     * Shows another page of the current table. Out of range pages are ignored,
-     * so the buttons stay harmless at the first and last page.
-     */
     goToPage(page) {
         if (page < 1 || page > this.pageCount) return;
         this.page = page;
         this.loadTableData();
+    }
+
+    async handleDeleteRow(row) {
+        try {
+            dataRepository.deleteRecord(this.currentTable, row.id);
+            this.setAddRowStatus('success', `Deleted row #${row.id} from ${this.currentTable}.`);
+            await this.loadTableData();
+        } catch (err) {
+            this.setAddRowStatus('error', `Delete failed: ${err.message}`);
+        }
+    }
+
+    async handleRollbackBatch(row) {
+        try {
+            if (dbService.driver && !dbService.isNode) {
+                await saveOpfsCheckpoint(dataRepository.exportDatabase(), `Before rollback #${row.id}`);
+                await this.refreshSnapshotOptions();
+            }
+            const res = dataRepository.rollbackImportBatch(row.id);
+            this.setAddRowStatus('success', `Rolled back batch #${res.batchId} (${res.filename}): removed ${res.deletedRows} rows.`);
+            await this.loadTableData();
+        } catch (err) {
+            this.setAddRowStatus('error', `Rollback failed: ${err.message}`);
+        }
+    }
+
+    startInlineRowEdit(tr, row, columns, colMetaMap) {
+        tr.innerHTML = '';
+        const inputsByCol = new Map();
+
+        columns.forEach(col => {
+            const td = document.createElement('td');
+            if (col === 'id') {
+                td.textContent = row[col];
+            } else {
+                const colMeta = colMetaMap.get(col);
+                const isNumeric = ['INTEGER', 'REAL', 'NUMERIC'].includes((colMeta?.type || '').toUpperCase());
+                const isTimestamp = col === 'timestamp' || col.endsWith('_timestamp');
+                const isCalendarDate = col === 'date';
+
+                const input = document.createElement('input');
+                input.className = 'row-inline-input';
+                input.name = col;
+                if (isTimestamp) {
+                    input.type = 'datetime-local';
+                    input.value = formatDatetimeLocalValue(row[col]);
+                } else if (isCalendarDate) {
+                    input.type = 'date';
+                    input.value = row[col] || '';
+                } else if (isNumeric) {
+                    input.type = 'number';
+                    input.step = 'any';
+                    input.value = row[col] ?? '';
+                } else {
+                    input.type = 'text';
+                    input.value = row[col] ?? '';
+                }
+                inputsByCol.set(col, { input, isTimestamp, isNumeric });
+                td.appendChild(input);
+            }
+            tr.appendChild(td);
+        });
+
+        const actionTd = document.createElement('td');
+        actionTd.className = 'row-actions-cell';
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'btn-small';
+        saveBtn.textContent = 'Save';
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn-small';
+        cancelBtn.textContent = 'Cancel';
+
+        saveBtn.addEventListener('click', async () => {
+            const updates = {};
+            for (const [col, { input, isTimestamp, isNumeric }] of inputsByCol.entries()) {
+                const raw = input.value.trim();
+                if (raw === '') {
+                    updates[col] = null;
+                } else if (isTimestamp) {
+                    const ts = new Date(raw).getTime();
+                    if (Number.isNaN(ts)) continue;
+                    updates[col] = ts;
+                } else if (isNumeric) {
+                    updates[col] = Number(raw);
+                } else {
+                    updates[col] = raw;
+                }
+            }
+            try {
+                dataRepository.updateRecord(this.currentTable, row.id, updates);
+                this.setAddRowStatus('success', `Updated row #${row.id}.`);
+                await this.loadTableData();
+            } catch (err) {
+                this.setAddRowStatus('error', `Update failed: ${err.message}`);
+            }
+        });
+
+        cancelBtn.addEventListener('click', () => {
+            this.loadTableData();
+        });
+
+        actionTd.append(saveBtn, cancelBtn);
+        tr.appendChild(actionTd);
     }
 
     async loadTableData() {
@@ -366,6 +526,10 @@ export class RawDataView extends DataView {
         await this.showLoading();
 
         try {
+            const colMetaList = dataRepository.getTableColumns(this.currentTable);
+            const colMetaMap = new Map(colMetaList.map(c => [c.name, c]));
+            const hasIdPk = colMetaMap.has('id') && !dbService.isReadOnlyNewerSchema;
+
             const { rows: data, dateColumn, totalRows, page, pageCount, offset } = dataRepository.getTablePage(
                 this.currentTable,
                 {
@@ -400,7 +564,6 @@ export class RawDataView extends DataView {
                 (dateColumn ? ` (sorted by ${dateColumn})` : '');
             this.renderPagination(pageCount);
 
-            // Headers
             const columns = Object.keys(data[0]);
             const headerRow = document.createElement('tr');
             columns.forEach(col => {
@@ -408,26 +571,30 @@ export class RawDataView extends DataView {
                 th.textContent = col;
                 headerRow.appendChild(th);
             });
+            if (hasIdPk) {
+                const actionTh = document.createElement('th');
+                actionTh.textContent = 'actions';
+                headerRow.appendChild(actionTh);
+            }
             thead.appendChild(headerRow);
 
-            // Body
             data.forEach(row => {
                 const tr = document.createElement('tr');
                 columns.forEach(col => {
                     const td = document.createElement('td');
-                    if (col === 'note') {
+                    if (col === 'note' && !dbService.isReadOnlyNewerSchema) {
                         let noteVal = row[col] || '';
                         const renderStatic = () => {
                             td.innerHTML = `
                                 <div class="note-cell-container ${!noteVal ? 'empty' : ''}">
-                                    <span class="note-text ${!noteVal ? 'placeholder-note' : ''}">${noteVal || 'Add note...'}</span>
+                                    <span class="note-text ${!noteVal ? 'placeholder-note' : ''}">${noteVal ? escapeHtml(noteVal) : 'Add note...'}</span>
                                     <button class="edit-note-btn" aria-label="Edit note">✏️</button>
                                 </div>
                             `;
-                            
+
                             const editBtn = td.querySelector('.edit-note-btn');
                             const noteText = td.querySelector('.note-text');
-                            
+
                             const startEdit = (e) => {
                                 e.stopPropagation();
                                 const input = document.createElement('input');
@@ -437,7 +604,7 @@ export class RawDataView extends DataView {
                                 td.innerHTML = '';
                                 td.appendChild(input);
                                 input.focus();
-                                
+
                                 let saved = false;
                                 const saveNote = async () => {
                                     if (saved) return;
@@ -448,7 +615,6 @@ export class RawDataView extends DataView {
                                             `UPDATE "${this.currentTable}" SET note = ? WHERE id = ?`,
                                             [newVal || null, row.id]
                                         );
-                                        await dataRepository.saveDatabase();
                                         row[col] = newVal;
                                         noteVal = newVal;
                                         renderStatic();
@@ -457,7 +623,7 @@ export class RawDataView extends DataView {
                                         renderStatic();
                                     }
                                 };
-                                
+
                                 input.addEventListener('blur', saveNote);
                                 input.addEventListener('keydown', (e) => {
                                     if (e.key === 'Enter') {
@@ -468,7 +634,7 @@ export class RawDataView extends DataView {
                                     }
                                 });
                             };
-                            
+
                             editBtn.addEventListener('click', startEdit);
                             noteText.addEventListener('click', startEdit);
                         };
@@ -480,6 +646,37 @@ export class RawDataView extends DataView {
                     }
                     tr.appendChild(td);
                 });
+
+                if (hasIdPk) {
+                    const actionTd = document.createElement('td');
+                    actionTd.className = 'row-actions-cell';
+
+                    if (this.currentTable === 'import_batches') {
+                        const rollbackBtn = document.createElement('button');
+                        rollbackBtn.type = 'button';
+                        rollbackBtn.className = 'btn-small';
+                        rollbackBtn.textContent = 'Rollback';
+                        rollbackBtn.addEventListener('click', () => this.handleRollbackBatch(row));
+                        actionTd.appendChild(rollbackBtn);
+                    } else {
+                        const editBtn = document.createElement('button');
+                        editBtn.type = 'button';
+                        editBtn.className = 'btn-small';
+                        editBtn.textContent = 'Edit';
+                        editBtn.addEventListener('click', () => this.startInlineRowEdit(tr, row, columns, colMetaMap));
+                        actionTd.appendChild(editBtn);
+                    }
+
+                    const delBtn = document.createElement('button');
+                    delBtn.type = 'button';
+                    delBtn.className = 'btn-small';
+                    delBtn.textContent = 'Delete';
+                    delBtn.addEventListener('click', () => this.handleDeleteRow(row));
+                    actionTd.appendChild(delBtn);
+
+                    tr.appendChild(actionTd);
+                }
+
                 tbody.appendChild(tr);
             });
         } finally {
@@ -487,10 +684,6 @@ export class RawDataView extends DataView {
         }
     }
 
-    /**
-     * Updates the page controls below the table. They stay hidden as long as
-     * the whole result fits on a single page.
-     */
     renderPagination(pageCount) {
         const pagination = this.querySelector('#data-pagination');
         const prevBtn = this.querySelector('#data-page-prev');
@@ -506,4 +699,3 @@ export class RawDataView extends DataView {
 }
 
 customElements.define('raw-data-view', RawDataView);
-

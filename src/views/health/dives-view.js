@@ -2,6 +2,8 @@ import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
 import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
+import { escapeHtml } from '../../utils/html.js';
+import { createMapTileLayer } from '../../utils/map-tiles.js';
 import Chart from 'chart.js';
 import L from 'leaflet';
 
@@ -79,12 +81,7 @@ export class HealthDivesView extends DataView {
     }
 
     _createTileLayer(withAttribution = true) {
-        return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: withAttribution
-                ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                : ''
-        });
+        return createMapTileLayer(L, { withAttribution });
     }
 
     getCoordinates(d) {
@@ -566,8 +563,8 @@ export class HealthDivesView extends DataView {
         const populateSelect = (id, values, allLabel) => {
             const select = this.querySelector(`#${id}`);
             if (!select) return;
-            select.innerHTML = `<option value="">${allLabel}</option>` +
-                values.map(v => `<option value="${v}">${v}</option>`).join('');
+            select.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>` +
+                values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
                 
             select.addEventListener('change', (e) => {
                 const key = id.replace('filter-', '');
@@ -669,7 +666,7 @@ export class HealthDivesView extends DataView {
                 fillOpacity: 0.6
             });
             
-            marker.bindPopup(`<strong>${loc.name}</strong><br/>${loc.count} dive${loc.count > 1 ? 's' : ''}`);
+            marker.bindPopup(`<strong>${escapeHtml(loc.name)}</strong><br/>${loc.count} dive${loc.count > 1 ? 's' : ''}`);
             marker.addTo(this.dashboardMarkersGroup);
             markers.push(marker);
         });
@@ -732,21 +729,21 @@ export class HealthDivesView extends DataView {
             return `
                 <div class="dive-card-item">
                     <div style="display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 0.4rem; font-size: 0.85rem; opacity: 0.8;">
-                        <span>Dive #${item.dive_number || ''}</span>
-                        <span>${date}</span>
+                        <span>Dive #${escapeHtml(item.dive_number || '')}</span>
+                        <span>${escapeHtml(date)}</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: bold; color: var(--secondary-color); margin-bottom: 0.5rem;">
-                        ${location || 'Unknown site'}
+                        ${escapeHtml(location || 'Unknown site')}
                     </div>
                     <div style="display: flex; gap: 1rem; font-size: 0.85rem; margin-bottom: 0.5rem;">
-                        <span>📏 Depth: <strong>${depth}</strong></span>
-                        <span>⏱️ Time: <strong>${duration}</strong></span>
-                        <span>🌡️ Temp: <strong>${temp}</strong></span>
+                        <span>📏 Depth: <strong>${escapeHtml(depth)}</strong></span>
+                        <span>⏱️ Time: <strong>${escapeHtml(duration)}</strong></span>
+                        <span>🌡️ Temp: <strong>${escapeHtml(temp)}</strong></span>
                     </div>
-                    ${diversStr ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">👥 Divers: ${diversStr}${totalDiversStr}</div>` : ''}
-                    ${center ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">⚓ Center: ${center}</div>` : ''}
-                    ${note ? `<div style="font-style: italic; font-size: 0.8rem; opacity: 0.85; margin-top: 0.5rem; border-top: 1px solid var(--border-color); padding-top: 0.4rem; line-height: 1.3;">${note}</div>` : ''}
-                    <div class="dive-minimap" data-dive-num="${item.dive_number}"></div>
+                    ${diversStr ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">👥 Divers: ${escapeHtml(diversStr)}${escapeHtml(totalDiversStr)}</div>` : ''}
+                    ${center ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">⚓ Center: ${escapeHtml(center)}</div>` : ''}
+                    ${note ? `<div style="font-style: italic; font-size: 0.8rem; opacity: 0.85; margin-top: 0.5rem; border-top: 1px solid var(--border-color); padding-top: 0.4rem; line-height: 1.3;">${escapeHtml(note)}</div>` : ''}
+                    <div class="dive-minimap" data-dive-num="${escapeHtml(item.dive_number)}"></div>
                 </div>
             `;
         }).join('');
@@ -1152,8 +1149,8 @@ export class HealthDivesView extends DataView {
 
         tbody.innerHTML = pageItems.map(item => `
             <tr>
-                <td>${item.name}</td>
-                <td class="align-right" style="font-family: var(--font-mono); font-weight: bold;">${item.avgTime}</td>
+                <td>${escapeHtml(item.name)}</td>
+                <td class="align-right" style="font-family: var(--font-mono); font-weight: bold;">${escapeHtml(item.avgTime)}</td>
             </tr>
         `).join('');
 
