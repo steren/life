@@ -620,7 +620,7 @@ export class HealthDivesView extends DataView {
         const totalHours = Math.round(totalMinutes / 60);
 
         const depths = data.map(d => d.max_depth_meters).filter(v => v !== null && !isNaN(v));
-        const maxDepth = depths.length > 0 ? Math.max(...depths) : 0;
+        const maxDepth = depths.reduce((max, d) => (d > max ? d : max), 0);
 
         const averageTime = totalDives > 0 ? Math.round(totalMinutes / totalDives) : 0;
         const averageDepth = depths.length > 0 ? Math.round(depths.reduce((sum, v) => sum + v, 0) / depths.length) : 0;

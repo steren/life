@@ -396,7 +396,9 @@ export function getCalendarEventsInRange(startTs, endTs, orderBy = 'DESC') {
     const expanded = [...singleEvents];
     for (const tmpl of recurringTemplates) {
         const overriddenSet = tmpl.uid ? overridesByUid.get(tmpl.uid) : null;
-        expanded.push(...expandRecurringEvent(tmpl, startTs, endTs, overriddenSet));
+        for (const occ of expandRecurringEvent(tmpl, startTs, endTs, overriddenSet)) {
+            expanded.push(occ);
+        }
     }
 
     expanded.sort((a, b) => orderBy.toUpperCase() === 'DESC' ? b.timestamp - a.timestamp : a.timestamp - b.timestamp);

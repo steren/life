@@ -192,4 +192,17 @@ describe('GoogleTimelineImporter', () => {
         assert.strictEqual(rawMapped.data.accuracy_meters, 8.45);
         assert.strictEqual(rawMapped.data.altitude_meters, 18.5);
     });
+
+    it('should extract 200,000+ timeline points without exceeding the JS call stack', () => {
+        const pointCount = 200000;
+        const timelinePath = new Array(pointCount);
+        for (let i = 0; i < pointCount; i++) {
+            timelinePath[i] = { point: '37.38,-122.08', time: '2025-05-01T08:15:00Z' };
+        }
+        const items = GoogleTimelineImporter.extractItems({
+            semanticSegments: [{ timelinePath }],
+            rawSignals: [{ position: { LatLng: '37.38,-122.08', timestamp: '2025-05-01T08:16:00Z' } }]
+        });
+        assert.strictEqual(items.length, pointCount + 1);
+    });
 });

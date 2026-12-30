@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v2';
+const CACHE_NAME = 'life-dashboard-shell-v3';
 
 const PRECACHE_URLS = [
     './',
@@ -107,7 +107,7 @@ if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' &
         }
 
         event.respondWith(
-            fetch(req)
+            fetch(req, { cache: 'no-cache' })
                 .then(res => {
                     if (res && res.ok) {
                         const copy = res.clone();

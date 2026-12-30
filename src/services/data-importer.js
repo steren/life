@@ -260,6 +260,8 @@ export class DataImporter {
             }
         }
 
+        const prevSuppress = dbService.suppressModificationEvents;
+        dbService.suppressModificationEvents = true;
         dbService.query('BEGIN TRANSACTION');
 
         let batchId = null;
@@ -446,7 +448,10 @@ export class DataImporter {
             dbService.query('ROLLBACK');
             console.error('Import transaction failed', e);
             throw e;
+        } finally {
+            dbService.suppressModificationEvents = prevSuppress;
         }
+        dbService.notifyModification();
 
         return {
             batchId,

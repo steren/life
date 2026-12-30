@@ -36,13 +36,13 @@ export class GoogleTimelineImporter extends BaseImporter {
     static extractItems(data) {
         const items = [];
         if (Array.isArray(data.semanticSegments)) {
-            items.push(...this.extractSemanticSegments(data.semanticSegments));
+            this.extractSemanticSegments(data.semanticSegments, items);
         }
         if (Array.isArray(data.timelineObjects)) {
-            items.push(...this.extractTimelineObjects(data.timelineObjects));
+            this.extractTimelineObjects(data.timelineObjects, items);
         }
         if (Array.isArray(data.rawSignals)) {
-            items.push(...this.extractRawSignals(data.rawSignals));
+            this.extractRawSignals(data.rawSignals, items);
         }
         return items;
     }
@@ -50,9 +50,7 @@ export class GoogleTimelineImporter extends BaseImporter {
     /**
      * Modern "semantic segments" export format (handles combined timelinePath + activity segments).
      */
-    static extractSemanticSegments(segments) {
-        const items = [];
-
+    static extractSemanticSegments(segments, items = []) {
         for (const segment of segments) {
             const activityType = (segment.activity && segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
             const pathTimes = new Set();
@@ -111,8 +109,7 @@ export class GoogleTimelineImporter extends BaseImporter {
     /**
      * Newer on-device Android/iOS rawSignals array (GPS fixes with accuracyMm & altitudeMeters).
      */
-    static extractRawSignals(rawSignals) {
-        const items = [];
+    static extractRawSignals(rawSignals, items = []) {
         for (const sig of rawSignals) {
             const pos = sig && sig.position;
             if (!pos) continue;
@@ -138,8 +135,7 @@ export class GoogleTimelineImporter extends BaseImporter {
      * Legacy "Semantic Location History" export format (timelineObjects with
      * placeVisit / activitySegment and E7 integer coordinates).
      */
-    static extractTimelineObjects(objects) {
-        const items = [];
+    static extractTimelineObjects(objects, items = []) {
         const e7Point = (loc) => {
             if (!loc || loc.latitudeE7 === undefined || loc.longitudeE7 === undefined) return null;
             return `${loc.latitudeE7 / 1e7},${loc.longitudeE7 / 1e7}`;

@@ -100,7 +100,9 @@ function resolveByDayInYear(year, byDayTokens) {
         if (!parsed) continue;
         const list = byDow[parsed.dow];
         if (parsed.ordinal === null) {
-            results.push(...list);
+            for (const d of list) {
+                results.push(d);
+            }
         } else if (parsed.ordinal > 0) {
             if (parsed.ordinal <= list.length) results.push(list[parsed.ordinal - 1]);
         } else {

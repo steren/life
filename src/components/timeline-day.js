@@ -273,7 +273,7 @@ export class TimelineDay extends HTMLElement {
         // Scuba Diving Logs
         if (diveEvents.length > 0) {
             const totalDuration = diveEvents.reduce((acc, e) => acc + (e.duration_minutes || 0), 0);
-            const maxDepth = Math.max(...diveEvents.map(e => e.max_depth_meters || 0));
+            const maxDepth = diveEvents.reduce((max, e) => Math.max(max, e.max_depth_meters || 0), 0);
 
             stats.push({
                 icon: 'dive',
