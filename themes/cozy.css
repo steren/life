@@ -66,6 +66,17 @@
     --note-text: #5b4327;
     --note-inline-color: #8a6733;
 
+    /* Semantic statuses (WCAG AA >= 5.5:1 on tinted & card surfaces) */
+    --status-error: #a62622;
+    --status-error-bg: #fdf2f2;
+    --status-error-border: #d97773;
+    --status-warning: #8f4e10;
+    --status-warning-bg: #fdf7ee;
+    --status-warning-border: #d6a46c;
+    --status-success: #256845;
+    --status-success-bg: #f0f8f4;
+    --status-success-border: #7cb697;
+
     /* Type */
     --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter,
         'Helvetica Neue', Arial, sans-serif;
@@ -138,6 +149,16 @@
     --note-bg: #33291d;
     --note-text: #f0e2cd;
     --note-inline-color: #c9a577;
+
+    --status-error: #f59894;
+    --status-error-bg: #342022;
+    --status-error-border: #a84d49;
+    --status-warning: #f0be78;
+    --status-warning-bg: #33291b;
+    --status-warning-border: #9e7133;
+    --status-success: #8ed6ad;
+    --status-success-bg: #1e3128;
+    --status-success-border: #478062;
 
     --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);

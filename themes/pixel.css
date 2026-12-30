@@ -50,6 +50,17 @@
     --note-text: #78350F;
     --note-inline-color: #b45309;
 
+    /* Semantic statuses */
+    --status-error: #c40000;
+    --status-error-bg: #fff0f0;
+    --status-error-border: #cc0000;
+    --status-warning: #8a4b00;
+    --status-warning-bg: #fff8e6;
+    --status-warning-border: #b45309;
+    --status-success: #006b00;
+    --status-success-bg: #eefcee;
+    --status-success-border: #008000;
+
     /* Type */
     --font-ui: 'Courier New', Courier, monospace;
     --font-display: 'Courier New', Courier, monospace;
@@ -107,6 +118,16 @@
     --note-bg: #78350F;
     --note-text: #FDE68A;
     --note-inline-color: #f59e0b;
+
+    --status-error: #ff6b6b;
+    --status-error-bg: #260000;
+    --status-error-border: #ff3333;
+    --status-warning: #ffd166;
+    --status-warning-bg: #241800;
+    --status-warning-border: #ff9800;
+    --status-success: #52ff52;
+    --status-success-bg: #002200;
+    --status-success-border: #00cc00;
 }
 
 /* STRICT PIXEL RULE: nothing rounds, everything is monospace — including

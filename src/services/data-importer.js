@@ -97,11 +97,27 @@ export class DataImporter {
                 isJson = false;
             }
         } catch (e) {
-            return { abortedResult: { success: 0, skipped: 0, errors: 0, message: 'Failed to parse file: ' + e.message } };
+            return {
+                abortedResult: {
+                    success: 0,
+                    skipped: 0,
+                    errors: 1,
+                    reason: 'parse_error',
+                    message: 'Failed to parse file: ' + e.message
+                }
+            };
         }
 
         if ((!isJson && (!rows || rows.length === 0)) || (isJson && !jsonData)) {
-            return { abortedResult: { success: 0, skipped: 0, errors: 0, message: 'File is empty or could not be parsed.' } };
+            return {
+                abortedResult: {
+                    success: 0,
+                    skipped: 0,
+                    errors: 0,
+                    reason: 'empty',
+                    message: 'File is empty or could not be parsed.'
+                }
+            };
         }
 
         const detectContext = { filename, isJson, isIcs };
@@ -123,7 +139,15 @@ export class DataImporter {
         }
 
         if (!ImporterClass) {
-            return { abortedResult: { success: 0, skipped: 0, errors: 0, message: 'Unknown file format.' } };
+            return {
+                abortedResult: {
+                    success: 0,
+                    skipped: 0,
+                    errors: 0,
+                    reason: 'unknown_format',
+                    message: 'Unknown file format.'
+                }
+            };
         }
 
         const defaultTable = ImporterClass.getTable();
@@ -171,6 +195,9 @@ export class DataImporter {
                     success: 0,
                     skipped: 0,
                     errors: errorCount,
+                    reason: 'no_items',
+                    importerName: ImporterClass.name,
+                    importerSource: ImporterClass.source || source || null,
                     message: `Type: ${ImporterClass.name}. No valid items found.`
                 }
             };
@@ -455,6 +482,8 @@ export class DataImporter {
 
         return {
             batchId,
+            importerName,
+            importerSource,
             success: successCount,
             skipped: skippedCount,
             errors: errorCount,
