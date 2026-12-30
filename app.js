@@ -50,7 +50,7 @@ const initialStoredScheme = readStoredScheme();
 const state = {
     // db is now managed by dbService, but we might keep track of loaded status here
     isDbLoaded: false,
-    currentView: 'map',
+    currentView: null,
     storedScheme: initialStoredScheme,
     theme: resolveActiveScheme({ storedScheme: initialStoredScheme, systemScheme: systemTheme() }),
     skin: SKINS.includes(localStorage.getItem('skin')) ? localStorage.getItem('skin') : SKINS[0],
@@ -131,6 +131,7 @@ async function init() {
     if (elements.datePicker) {
         elements.datePicker.startDate = state.startDate;
         elements.datePicker.endDate = state.endDate;
+        elements.datePicker.hidden = !state.isDbLoaded;
     }
 
     setupEventListeners();
@@ -162,6 +163,9 @@ async function init() {
 }
 
 function updateStatus() {
+    if (elements.datePicker) {
+        elements.datePicker.hidden = !state.isDbLoaded;
+    }
     const statusEl = elements.statusIndicator;
     const status = describeDbStatus({
         hasDatabase: !!dbService.db,
@@ -689,12 +693,14 @@ async function renderView(viewName) {
             ` : '';
 
             elements.viewContainer.innerHTML = `
-                <div class="placeholder-message">
-                    <h2>Welcome to Life Dashboard</h2>
-                    <p>Please select a database file to get started.</p>
-                    <div class="welcome-controls">
-                        ${draftBanner}
-                        ${actionButtons}
+                <div class="welcome-screen">
+                    <div class="placeholder-message">
+                        <h2>Welcome to Life Dashboard</h2>
+                        <p>Select a local SQLite database file or load the demo dataset to explore.</p>
+                        <div class="welcome-controls">
+                            ${draftBanner}
+                            ${actionButtons}
+                        </div>
                     </div>
                 </div>
             `;

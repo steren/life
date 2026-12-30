@@ -73,11 +73,12 @@ export class DateRangePicker extends HTMLElement {
                     <button type="button" class="date-preset-btn" data-preset="all" title="All data">All</button>
                 </div>
                 <label class="date-input-label">
-                    Start:
+                    <span class="date-label-text">Start:</span>
                     <input type="date" class="start-date date-input" aria-label="Start date">
                 </label>
+                <span class="date-range-sep" aria-hidden="true">–</span>
                 <label class="date-input-label">
-                    End:
+                    <span class="date-label-text">End:</span>
                     <input type="date" class="end-date date-input" aria-label="End date">
                 </label>
             </div>
