@@ -56,7 +56,7 @@ This guide outlines the end-to-end process and long-term robustness requirements
 *   **Base Class**: Extend `BaseImporter` (`../base-importer.js`).
 *   **Required Methods**:
     *   `static get source()`: Return a lowercase provider slug (e.g. `'my_device'`).
-    *   `static detect(rows)` (or raw JSON/ICS object): Return `true` only when headers/structure unambiguously match this format.
+    *   `static detect(rows, context)` (or raw JSON/ICS object): Return `true` only when headers/structure match this format. Optionally override `static detectConfidence(rows, context)` (`0..100`, default `50` when `detect` is true) so specific multi-column formats outrank generic 2-column shapes.
     *   `static mapRow(row)` (and/or `static extractItems(rawData)` for nested JSON): Return `{ table: 'your_table', data: { ... } }` or `null` for invalid rows. Use `parseFlexibleTimestamp`, `extractDateKey`, or `parseMinorUnits`.
     *   `static postProcess(itemsByTable)` *(optional)*: Cross-row aggregation before DB commit.
 *   **Unit Test**: Create `<importer>.test.js` next to the importer using `node:test` and `node:assert`, testing `detect`, `mapRow`, edge cases, and invalid dates.

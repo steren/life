@@ -97,3 +97,23 @@ test('mapRow returns null for rows without a start or summary', () => {
     assert.strictEqual(GoogleCalendarImporter.mapRow({}), null);
     assert.strictEqual(GoogleCalendarImporter.mapRow({ DTSTART: { value: 'garbage' }, SUMMARY: { value: 'x' } }), null);
 });
+
+test('uses calendar X-WR-TIMEZONE for floating DTSTART, computes DURATION, and titles private/busy blocks', () => {
+    const icsText = [
+        'BEGIN:VCALENDAR',
+        'X-WR-TIMEZONE:Europe/Paris',
+        'BEGIN:VEVENT',
+        'UID:floating-paris@example.com',
+        'DTSTART:20250602T090000',
+        'DURATION:PT1H30M',
+        'END:VEVENT',
+        'END:VCALENDAR'
+    ].join('\r\n');
+    const parsed = ICSParser.parse(icsText);
+    const mapped = GoogleCalendarImporter.mapRow(parsed[0]);
+    // 09:00 Europe/Paris CEST (UTC+2) -> 07:00 UTC, +1h30m -> 08:30 UTC
+    assert.strictEqual(mapped.timestamp, Date.UTC(2025, 5, 2, 7, 0, 0));
+    assert.strictEqual(mapped.end_timestamp, Date.UTC(2025, 5, 2, 8, 30, 0));
+    assert.strictEqual(mapped.tzid, 'Europe/Paris');
+    assert.strictEqual(mapped.title, '(Busy)');
+});

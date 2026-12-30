@@ -1,7 +1,9 @@
 import { BaseImporter } from '../base-importer.js';
 import { extractDateKey } from '../../utils/day-range.js';
-import { extractIsoOffsetMinutes } from '../../utils/timezone.js';
+import { extractIsoOffsetMinutes, resolveOffsetMinutesFromTzid } from '../../utils/timezone.js';
 import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
+
+const LB_TO_KG = 0.45359237;
 
 const KNOWN_ACTIVITY_DATA_KEYS = new Set([
     'calories', 'manual_calories', 'distance', 'manual_distance',
@@ -9,24 +11,58 @@ const KNOWN_ACTIVITY_DATA_KEYS = new Set([
 ]);
 
 const KNOWN_SLEEP_COLUMNS = new Set([
-    'from', 'to', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
+    'from', 'to', 'Timezone', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
     'wake up (s)', 'duration to sleep (s)', 'duration to wake up (s)',
     'snoring (s)', 'snoring episodes', 'average heart rate',
     'heart rate (min)', 'heart rate (max)'
 ]);
 
 const KNOWN_BP_COLUMNS = new Set([
-    'Date', 'Heart rate', 'Systolic', 'Diastolic', 'Comments'
+    'Date', 'date', 'Heart rate', 'Systolic', 'Diastolic', 'Comments'
 ]);
 
-function buildExtraJson(sourceObj, knownSet) {
+function buildExtraObj(sourceObj, knownSet) {
     const extra = {};
     for (const [k, v] of Object.entries(sourceObj)) {
         if (knownSet.has(k)) continue;
         if (v === undefined || v === null || v === '') continue;
         extra[k] = v;
     }
+    return extra;
+}
+
+function buildExtraJson(sourceObj, knownSet) {
+    const extra = buildExtraObj(sourceObj, knownSet);
     return Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+}
+
+function parseOptionalFloat(raw) {
+    if (raw === undefined || raw === null) return null;
+    const trimmed = String(raw).trim();
+    if (trimmed === '') return null;
+    const num = parseFloat(trimmed);
+    return Number.isNaN(num) ? null : num;
+}
+
+function isStepsCsvShape(rows) {
+    const first = rows[0];
+    if (!first || typeof first !== 'object') return false;
+    if (!('date' in first) || !('value' in first)) return false;
+    if ('Activity type' in first || 'value (°C)' in first || 'value (°F)' in first) return false;
+
+    const checkLimit = Math.min(rows.length, 5);
+    let validChecked = 0;
+    for (let i = 0; i < checkLimit; i++) {
+        const r = rows[i];
+        if (!r || (r.date === '' && r.value === '')) continue;
+        const dateKey = extractDateKey(r.date);
+        const valStr = String(r.value ?? '').trim();
+        if (!dateKey || !/^\d+$/.test(valStr)) {
+            return false;
+        }
+        validChecked++;
+    }
+    return validChecked > 0;
 }
 
 export class WithingsImporter extends BaseImporter {
@@ -37,16 +73,34 @@ export class WithingsImporter extends BaseImporter {
     static detect(rows) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const first = rows[0];
+        if (!first || typeof first !== 'object') return false;
 
         const isActivity = 'Activity type' in first && 'Data' in first;
         const isBP = 'Systolic' in first && 'Diastolic' in first;
         const isHeight = 'Height (m)' in first;
-        const isWeight = 'Weight (kg)' in first;
+        const isWeight = 'Weight (kg)' in first || ('Weight (lb)' in first && ('Fat mass (lb)' in first || 'Comments' in first));
         const isSleep = 'light (s)' in first && 'deep (s)' in first;
-        const isTemp = 'value (°C)' in first;
-        const isSteps = 'date' in first && 'value' in first && !('Activity type' in first);
+        const isTemp = 'value (°C)' in first || 'value (°F)' in first;
+        const isSteps = isStepsCsvShape(rows);
 
         return isActivity || isBP || isHeight || isWeight || isSleep || isTemp || isSteps;
+    }
+
+    static detectConfidence(rows, context = {}) {
+        if (!this.detect(rows, context)) return 0;
+        const first = rows[0];
+        const isSpecific =
+            ('Activity type' in first && 'Data' in first) ||
+            ('Systolic' in first && 'Diastolic' in first) ||
+            ('Height (m)' in first) ||
+            ('Weight (kg)' in first || 'Weight (lb)' in first) ||
+            ('light (s)' in first && 'deep (s)' in first) ||
+            ('value (°C)' in first || 'value (°F)' in first);
+        if (isSpecific) return 92;
+        // Generic 2-column 'date,value' steps CSV: boost when filename mentions steps/withings,
+        // keep low otherwise so provider-specific importers always take precedence.
+        const fname = context.filename || '';
+        return /step|withings/i.test(fname) ? 82 : 35;
     }
 
     static getTable() {
@@ -57,13 +111,54 @@ export class WithingsImporter extends BaseImporter {
         // 1. Activities (Sessions)
         if ('Activity type' in row && 'Data' in row) {
             try {
-                const data = JSON.parse(row.Data);
-                const activityType = row['Activity type'];
+                const data = row.Data && String(row.Data).trim() !== '' ? JSON.parse(row.Data) : {};
+                let gps = null;
+                if (row.GPS && typeof row.GPS === 'string' && row.GPS.trim().startsWith('{')) {
+                    try {
+                        const parsedGps = JSON.parse(row.GPS);
+                        if (parsedGps && typeof parsedGps === 'object' && Object.keys(parsedGps).length > 0) {
+                            gps = parsedGps;
+                        }
+                    } catch {
+                        gps = null;
+                    }
+                }
 
-                if (activityType && activityType !== 'Multi Sport') {
-                    const startTs = parseFlexibleTimestamp(row.from);
-                    const endTs = parseFlexibleTimestamp(row.to);
+                const activityType = row['Activity type'];
+                const isEmptyMultiSport = activityType === 'Multi Sport' && Object.keys(data).length === 0 && !gps;
+
+                if (activityType && !isEmptyMultiSport) {
+                    const fromStr = row.from || row['from (manual)'];
+                    const toStr = row.to || row['to (manual)'];
+                    const startTs = parseFlexibleTimestamp(fromStr);
+                    const endTs = parseFlexibleTimestamp(toStr);
                     if (Number.isNaN(startTs)) return null;
+
+                    const pedometerDist = parseFloat(data.distance || data.manual_distance || 0) || 0;
+                    const gpsDist = gps && Number(gps.distance) > 0
+                        ? Math.round(Number(gps.distance) * 100) / 100
+                        : 0;
+                    const distanceMeters = gpsDist > 0 ? gpsDist : pedometerDist;
+
+                    const parsedHr = parseInt(data.hr_average, 10);
+                    const hrAverageBpm = (!Number.isNaN(parsedHr) && parsedHr > 0) ? parsedHr : null;
+
+                    const tzOffset =
+                        extractIsoOffsetMinutes(fromStr) ??
+                        extractIsoOffsetMinutes(toStr) ??
+                        resolveOffsetMinutesFromTzid(startTs, row.Timezone);
+
+                    const extra = buildExtraObj(data, KNOWN_ACTIVITY_DATA_KEYS);
+                    if (gps) {
+                        extra.gps = gps;
+                        if (pedometerDist > 0 && pedometerDist !== distanceMeters) {
+                            extra.pedometer_distance_meters = pedometerDist;
+                        }
+                    }
+                    if (row.Timezone && String(row.Timezone).trim() !== '') {
+                        extra.timezone = String(row.Timezone).trim();
+                    }
+
                     return {
                         table: 'activities',
                         data: {
@@ -71,12 +166,12 @@ export class WithingsImporter extends BaseImporter {
                             end_timestamp: Number.isNaN(endTs) ? null : endTs,
                             type: activityType,
                             calories_kcal: parseFloat(data.calories || data.manual_calories || 0),
-                            distance_meters: parseFloat(data.distance || data.manual_distance || 0),
+                            distance_meters: distanceMeters,
                             steps: parseInt(data.steps || 0, 10),
                             elevation_meters: parseFloat(data.elevation || 0),
-                            hr_average_bpm: parseInt(data.hr_average || 0, 10),
-                            tz_offset_minutes: extractIsoOffsetMinutes(row.from) ?? extractIsoOffsetMinutes(row.to),
-                            extra_json: buildExtraJson(data, KNOWN_ACTIVITY_DATA_KEYS)
+                            hr_average_bpm: hrAverageBpm,
+                            tz_offset_minutes: tzOffset,
+                            extra_json: Object.keys(extra).length > 0 ? JSON.stringify(extra) : null
                         }
                     };
                 }
@@ -87,10 +182,11 @@ export class WithingsImporter extends BaseImporter {
         }
 
         // 2. Steps (Daily Aggregates)
-        if ('date' in row && 'value' in row && !('Activity type' in row)) {
+        if ('date' in row && 'value' in row && !('Activity type' in row) && !('value (°C)' in row) && !('value (°F)' in row)) {
             const date = extractDateKey(row.date);
-            const count = parseInt(row.value, 10);
-            if (!date || isNaN(count)) return null;
+            const valStr = String(row.value ?? '').trim();
+            if (!date || !/^\d+$/.test(valStr)) return null;
+            const count = parseInt(valStr, 10);
 
             return {
                 table: 'steps',
@@ -98,15 +194,15 @@ export class WithingsImporter extends BaseImporter {
                     date,
                     count,
                     type: 'Daily Aggregate',
-                    distance_meters: row.distance ? parseFloat(row.distance) : null,
-                    calories_kcal: row.calories ? parseFloat(row.calories) : null
+                    distance_meters: parseOptionalFloat(row.distance),
+                    calories_kcal: parseOptionalFloat(row.calories)
                 }
             };
         }
 
         // 3. Blood Pressure & Heart Rate
         if ('Systolic' in row && 'Diastolic' in row && (row.Systolic || row.Diastolic || row['Heart rate'])) {
-            const ts = parseFlexibleTimestamp(row.Date);
+            const ts = parseFlexibleTimestamp(row.Date ?? row.date);
             if (Number.isNaN(ts)) return null;
             return {
                 table: 'heart',
@@ -123,31 +219,44 @@ export class WithingsImporter extends BaseImporter {
 
         // 4. Height
         if ('Height (m)' in row && row['Height (m)']) {
-            const ts = parseFlexibleTimestamp(row.Date);
+            const ts = parseFlexibleTimestamp(row.Date ?? row.date);
             if (Number.isNaN(ts)) return null;
+            const heightM = parseOptionalFloat(row['Height (m)']);
+            if (heightM === null || heightM <= 0) return null;
             return {
                 table: 'height',
                 data: {
                     timestamp: ts,
-                    height_m: parseFloat(row['Height (m)']),
+                    height_m: heightM,
                     note: row.Comments ? row.Comments.trim() : null
                 }
             };
         }
 
-        // 5. Weight
-        if ('Weight (kg)' in row && row['Weight (kg)']) {
-            const ts = parseFlexibleTimestamp(row.Date);
+        // 5. Weight (kg or lb)
+        if (('Weight (kg)' in row && row['Weight (kg)']) || ('Weight (lb)' in row && row['Weight (lb)'])) {
+            const ts = parseFlexibleTimestamp(row.Date ?? row.date);
             if (Number.isNaN(ts)) return null;
+            const isLb = !('Weight (kg)' in row && row['Weight (kg)']) && ('Weight (lb)' in row);
+            const scale = (val) => val === null ? null : Math.round(val * LB_TO_KG * 100) / 100;
+
+            const weightKg = isLb ? scale(parseOptionalFloat(row['Weight (lb)'])) : parseOptionalFloat(row['Weight (kg)']);
+            if (weightKg === null || weightKg <= 0) return null;
+
+            const fatMass = isLb ? scale(parseOptionalFloat(row['Fat mass (lb)'])) : parseOptionalFloat(row['Fat mass (kg)']);
+            const boneMass = isLb ? scale(parseOptionalFloat(row['Bone mass (lb)'])) : parseOptionalFloat(row['Bone mass (kg)']);
+            const muscleMass = isLb ? scale(parseOptionalFloat(row['Muscle mass (lb)'])) : parseOptionalFloat(row['Muscle mass (kg)']);
+            const hydration = isLb ? scale(parseOptionalFloat(row['Hydration (lb)'])) : parseOptionalFloat(row['Hydration (kg)']);
+
             return {
                 table: 'weight',
                 data: {
                     timestamp: ts,
-                    weight_kg: parseFloat(row['Weight (kg)']),
-                    fat_mass_kg: parseFloat(row['Fat mass (kg)'] || 0),
-                    bone_mass_kg: parseFloat(row['Bone mass (kg)'] || 0),
-                    muscle_mass_kg: parseFloat(row['Muscle mass (kg)'] || 0),
-                    hydration_kg: parseFloat(row['Hydration (kg)'] || 0),
+                    weight_kg: weightKg,
+                    fat_mass_kg: fatMass,
+                    bone_mass_kg: boneMass,
+                    muscle_mass_kg: muscleMass,
+                    hydration_kg: hydration,
                     note: row.Comments ? row.Comments.trim() : null
                 }
             };
@@ -173,6 +282,11 @@ export class WithingsImporter extends BaseImporter {
             }
 
             if (totalSeconds > 0) {
+                const tzOffset =
+                    extractIsoOffsetMinutes(row.to) ??
+                    extractIsoOffsetMinutes(row.from) ??
+                    resolveOffsetMinutesFromTzid(endTs, row.Timezone);
+
                 return {
                     table: 'sleep',
                     data: {
@@ -191,7 +305,7 @@ export class WithingsImporter extends BaseImporter {
                         average_heart_rate_bpm: parseInt(row['average heart rate'], 10) || null,
                         heart_rate_min_bpm: parseInt(row['heart rate (min)'], 10) || null,
                         heart_rate_max_bpm: parseInt(row['heart rate (max)'], 10) || null,
-                        tz_offset_minutes: extractIsoOffsetMinutes(row.to) ?? extractIsoOffsetMinutes(row.from),
+                        tz_offset_minutes: tzOffset,
                         extra_json: buildExtraJson(row, KNOWN_SLEEP_COLUMNS)
                     }
                 };
@@ -199,15 +313,23 @@ export class WithingsImporter extends BaseImporter {
             return null;
         }
 
-        // 7. Body Temperature
-        if ('value (°C)' in row && row['value (°C)']) {
-            const ts = parseFlexibleTimestamp(row.date);
+        // 7. Body Temperature (°C or °F)
+        if (('value (°C)' in row && row['value (°C)']) || ('value (°F)' in row && row['value (°F)'])) {
+            const ts = parseFlexibleTimestamp(row.date ?? row.Date);
             if (Number.isNaN(ts)) return null;
+            let tempC = parseOptionalFloat(row['value (°C)']);
+            if (tempC === null && 'value (°F)' in row) {
+                const tempF = parseOptionalFloat(row['value (°F)']);
+                if (tempF !== null) {
+                    tempC = Math.round(((tempF - 32) * 5 / 9) * 100) / 100;
+                }
+            }
+            if (tempC === null) return null;
             return {
                 table: 'body_temperature',
                 data: {
                     timestamp: ts,
-                    temperature_c: parseFloat(row['value (°C)'])
+                    temperature_c: tempC
                 }
             };
         }

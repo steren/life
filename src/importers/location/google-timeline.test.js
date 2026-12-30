@@ -153,4 +153,43 @@ describe('GoogleTimelineImporter', () => {
         assert.strictEqual(mapped.data.lat, 37.7749);
         assert.strictEqual(mapped.data.lng, -122.4194);
     });
+
+    it('should extract combined timelinePath + activity segments and on-device rawSignals', () => {
+        const data = {
+            semanticSegments: [
+                {
+                    startTime: '2025-05-01T08:00:00Z',
+                    endTime: '2025-05-01T08:30:00Z',
+                    timelinePath: [
+                        { point: '37.38,-122.08', time: '2025-05-01T08:15:00Z' }
+                    ],
+                    activity: {
+                        topCandidate: { type: 'CYCLING' },
+                        start: { latLng: '37.37,-122.09' },
+                        end: { latLng: '37.40,-122.05' }
+                    }
+                }
+            ],
+            rawSignals: [
+                {
+                    position: {
+                        LatLng: '37.401°, -122.049°',
+                        accuracyMm: 8450,
+                        altitudeMeters: 18.5,
+                        timestamp: '2025-05-01T08:35:00Z'
+                    }
+                }
+            ]
+        };
+
+        assert.strictEqual(GoogleTimelineImporter.detect({ rawSignals: data.rawSignals }), true);
+        const items = GoogleTimelineImporter.extractItems(data);
+        assert.strictEqual(items.length, 4, '1 intermediate path point + start + end + 1 rawSignal');
+        assert.strictEqual(items[0].activity_type, 'CYCLING');
+
+        const rawMapped = GoogleTimelineImporter.mapRow(items[3]);
+        assert.strictEqual(rawMapped.table, 'location');
+        assert.strictEqual(rawMapped.data.accuracy_meters, 8.45);
+        assert.strictEqual(rawMapped.data.altitude_meters, 18.5);
+    });
 });

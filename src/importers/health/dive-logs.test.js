@@ -1,6 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import fs from 'node:fs';
+import path from 'node:path';
 import { DiveLogImporter } from './dive-logs.js';
+import { CSVParser } from '../../utils/csv-parser.js';
 
 describe('DiveLogImporter', () => {
     describe('detect', () => {
@@ -107,6 +110,25 @@ describe('DiveLogImporter', () => {
                 'Time (min)': '50'
             };
             assert.strictEqual(DiveLogImporter.mapRow(row), null);
+        });
+
+        it('should parse data-samples/health/dive-logs.csv with aligned surface/bottom temperatures and Special', () => {
+            const samplePath = path.resolve(import.meta.dirname, '../../../data-samples/health/dive-logs.csv');
+            const rows = CSVParser.parse(fs.readFileSync(samplePath, 'utf-8'));
+            assert.strictEqual(rows.length, 4);
+
+            const dive106 = DiveLogImporter.mapRow(rows[0]);
+            assert.strictEqual(dive106.data.surface_temp_c, null);
+            assert.strictEqual(dive106.data.bottom_temp_c, 19);
+
+            const dive107 = DiveLogImporter.mapRow(rows[1]);
+            assert.strictEqual(dive107.data.surface_temp_c, 12.5);
+            assert.strictEqual(dive107.data.bottom_temp_c, 11.0);
+
+            const dive109 = DiveLogImporter.mapRow(rows[3]);
+            assert.strictEqual(dive109.data.surface_temp_c, 26);
+            assert.strictEqual(dive109.data.bottom_temp_c, 24);
+            assert.strictEqual(JSON.parse(dive109.data.extra_json).Special, 'Nuit');
         });
     });
 

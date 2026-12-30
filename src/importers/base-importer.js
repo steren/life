@@ -3,11 +3,25 @@
  */
 export class BaseImporter {
     /**
-     * @param {Array<Object>} rows - Parsed CSV rows
+     * @param {Array<Object>|Object} rows - Parsed CSV/ICS rows or JSON payload
+     * @param {{filename?: string, isJson?: boolean, isIcs?: boolean}} [context]
      * @returns {boolean} - True if this importer can handle the data
      */
-    static detect(rows) {
+    static detect(rows, context = {}) {
+        void rows;
+        void context;
         throw new Error("method 'detect' must be implemented");
+    }
+
+    /**
+     * Specificity score (0..100) used to disambiguate overlapping file shapes.
+     * Higher scores win when multiple importers match.
+     * @param {Array<Object>|Object} rows
+     * @param {{filename?: string, isJson?: boolean, isIcs?: boolean}} [context]
+     * @returns {number}
+     */
+    static detectConfidence(rows, context = {}) {
+        return this.detect(rows, context) ? 50 : 0;
     }
 
     /**

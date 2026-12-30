@@ -548,9 +548,11 @@ export function getMusicAggregates(startDate, endDate, topLimit = 10) {
     }
     const dailyMinutes = Array.from(dailyMap.entries(), ([timestamp, duration]) => ({ timestamp, duration }));
 
+    const minPlayCond = 'COALESCE(duration_ms, 30000) >= 5000';
+
     const topArtists = dbService.query(
         `SELECT artist_name AS name, COUNT(*) AS count
-         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'artist_name IS NOT NULL', "artist_name != ''")}
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", minPlayCond, 'artist_name IS NOT NULL', "artist_name != ''")}
          GROUP BY artist_name
          ORDER BY count DESC, name ASC
          LIMIT ?`,
@@ -559,7 +561,7 @@ export function getMusicAggregates(startDate, endDate, topLimit = 10) {
 
     const topAlbums = dbService.query(
         `SELECT album_name AS name, COUNT(*) AS count
-         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'album_name IS NOT NULL', "album_name != ''")}
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", minPlayCond, 'album_name IS NOT NULL', "album_name != ''")}
          GROUP BY album_name
          ORDER BY count DESC, name ASC
          LIMIT ?`,
@@ -568,7 +570,7 @@ export function getMusicAggregates(startDate, endDate, topLimit = 10) {
 
     const topTracks = dbService.query(
         `SELECT track_name AS name, COALESCE(artist_name, '') AS artist, COUNT(*) AS count
-         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'track_name IS NOT NULL', "track_name != ''")}
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", minPlayCond, 'track_name IS NOT NULL', "track_name != ''")}
          GROUP BY track_name, COALESCE(artist_name, '')
          ORDER BY count DESC, name ASC
          LIMIT ?`,
@@ -577,7 +579,7 @@ export function getMusicAggregates(startDate, endDate, topLimit = 10) {
 
     const topPodcasts = dbService.query(
         `SELECT COALESCE(NULLIF(artist_name, ''), track_name) AS name, COUNT(*) AS count
-         FROM music${buildWhere("content_type = 'podcast'", "COALESCE(NULLIF(artist_name, ''), track_name) IS NOT NULL", "COALESCE(NULLIF(artist_name, ''), track_name) != ''")}
+         FROM music${buildWhere("content_type = 'podcast'", minPlayCond, "COALESCE(NULLIF(artist_name, ''), track_name) IS NOT NULL", "COALESCE(NULLIF(artist_name, ''), track_name) != ''")}
          GROUP BY COALESCE(NULLIF(artist_name, ''), track_name)
          ORDER BY count DESC, name ASC
          LIMIT ?`,

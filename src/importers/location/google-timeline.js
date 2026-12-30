@@ -1,4 +1,5 @@
 import { BaseImporter } from '../base-importer.js';
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 function parsePoint(pointStr) {
     if (!pointStr || typeof pointStr !== 'string') return null;
@@ -16,7 +17,16 @@ export class GoogleTimelineImporter extends BaseImporter {
     }
 
     static detect(data) {
-        return !!(data && (Array.isArray(data.semanticSegments) || Array.isArray(data.timelineObjects)));
+        return !!(
+            data &&
+            typeof data === 'object' &&
+            !Array.isArray(data) &&
+            (Array.isArray(data.semanticSegments) || Array.isArray(data.timelineObjects) || Array.isArray(data.rawSignals))
+        );
+    }
+
+    static detectConfidence(data, context = {}) {
+        return this.detect(data, context) ? 96 : 0;
     }
 
     static getTable() {
@@ -24,25 +34,32 @@ export class GoogleTimelineImporter extends BaseImporter {
     }
 
     static extractItems(data) {
+        const items = [];
         if (Array.isArray(data.semanticSegments)) {
-            return this.extractSemanticSegments(data.semanticSegments);
+            items.push(...this.extractSemanticSegments(data.semanticSegments));
         }
         if (Array.isArray(data.timelineObjects)) {
-            return this.extractTimelineObjects(data.timelineObjects);
+            items.push(...this.extractTimelineObjects(data.timelineObjects));
         }
-        return [];
+        if (Array.isArray(data.rawSignals)) {
+            items.push(...this.extractRawSignals(data.rawSignals));
+        }
+        return items;
     }
 
     /**
-     * Modern "semantic segments" export format.
+     * Modern "semantic segments" export format (handles combined timelinePath + activity segments).
      */
     static extractSemanticSegments(segments) {
         const items = [];
 
         for (const segment of segments) {
+            const activityType = (segment.activity && segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
+            const pathTimes = new Set();
+
             if (segment.timelinePath && Array.isArray(segment.timelinePath)) {
-                const activityType = (segment.activity && segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
                 for (const p of segment.timelinePath) {
+                    if (p.time) pathTimes.add(p.time);
                     items.push({
                         kind: 'point',
                         point: p.point,
@@ -50,7 +67,9 @@ export class GoogleTimelineImporter extends BaseImporter {
                         activity_type: activityType
                     });
                 }
-            } else if (segment.visit && segment.visit.topCandidate && segment.visit.topCandidate.placeLocation) {
+            }
+
+            if (segment.visit && segment.visit.topCandidate && segment.visit.topCandidate.placeLocation) {
                 const top = segment.visit.topCandidate;
                 const latLng = top.placeLocation.latLng;
                 if (latLng && segment.startTime) {
@@ -65,9 +84,10 @@ export class GoogleTimelineImporter extends BaseImporter {
                         semantic_type: top.semanticType || null
                     });
                 }
-            } else if (segment.activity) {
-                const activityType = (segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
-                if (segment.activity.start && segment.activity.start.latLng && segment.startTime) {
+            }
+
+            if (segment.activity) {
+                if (segment.activity.start && segment.activity.start.latLng && segment.startTime && !pathTimes.has(segment.startTime)) {
                     items.push({
                         kind: 'point',
                         point: segment.activity.start.latLng,
@@ -75,7 +95,7 @@ export class GoogleTimelineImporter extends BaseImporter {
                         activity_type: activityType
                     });
                 }
-                if (segment.activity.end && segment.activity.end.latLng && segment.endTime) {
+                if (segment.activity.end && segment.activity.end.latLng && segment.endTime && !pathTimes.has(segment.endTime)) {
                     items.push({
                         kind: 'point',
                         point: segment.activity.end.latLng,
@@ -84,6 +104,32 @@ export class GoogleTimelineImporter extends BaseImporter {
                     });
                 }
             }
+        }
+        return items;
+    }
+
+    /**
+     * Newer on-device Android/iOS rawSignals array (GPS fixes with accuracyMm & altitudeMeters).
+     */
+    static extractRawSignals(rawSignals) {
+        const items = [];
+        for (const sig of rawSignals) {
+            const pos = sig && sig.position;
+            if (!pos) continue;
+            const point = pos.LatLng || pos.latLng || pos.point;
+            const time = pos.timestamp;
+            if (!point || !time) continue;
+            const accuracyMeters = pos.accuracyMm != null
+                ? Math.round((Number(pos.accuracyMm) / 1000) * 100) / 100
+                : (pos.accuracyMeters ?? null);
+            items.push({
+                kind: 'point',
+                point,
+                time,
+                altitude_meters: pos.altitudeMeters ?? null,
+                accuracy_meters: Number.isFinite(accuracyMeters) ? accuracyMeters : null,
+                activity_type: null
+            });
         }
         return items;
     }
@@ -174,9 +220,9 @@ export class GoogleTimelineImporter extends BaseImporter {
 
         if (item.kind === 'visit') {
             if (!item.startTime) return null;
-            const timestamp = new Date(item.startTime).getTime();
+            const timestamp = parseFlexibleTimestamp(item.startTime);
             if (Number.isNaN(timestamp)) return null;
-            const endTs = item.endTime ? new Date(item.endTime).getTime() : null;
+            const endTs = item.endTime ? parseFlexibleTimestamp(item.endTime) : null;
 
             return {
                 table: 'place_visits',
@@ -194,7 +240,7 @@ export class GoogleTimelineImporter extends BaseImporter {
         }
 
         if (!item.time) return null;
-        const timestamp = new Date(item.time).getTime();
+        const timestamp = parseFlexibleTimestamp(item.time);
         if (Number.isNaN(timestamp)) return null;
 
         return {

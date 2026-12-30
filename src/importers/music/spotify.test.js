@@ -97,4 +97,27 @@ describe('SpotifyImporter', () => {
         assert.strictEqual(mapped.album_name, 'A Great Book');
         assert.strictEqual(mapped.media_uri, 'spotify:episode:chap3');
     });
+
+    it('supports standard 1-year Spotify account exports (StreamingHistory_music / podcast) and skips 0ms rows', () => {
+        const standardMusic = [
+            { endTime: '2025-05-14 18:22', artistName: 'Parcels', trackName: 'Tieduprightnow', msPlayed: 250078 }
+        ];
+        assert.strictEqual(SpotifyImporter.detect(standardMusic), true);
+        const mappedMusic = SpotifyImporter.mapRow(standardMusic[0]);
+        assert.strictEqual(mappedMusic.content_type, 'track');
+        assert.strictEqual(mappedMusic.track_name, 'Tieduprightnow');
+        assert.strictEqual(mappedMusic.artist_name, 'Parcels');
+        assert.strictEqual(mappedMusic.duration_ms, 250078);
+
+        const standardPodcast = [
+            { endTime: '2025-05-14 19:00', podcastName: 'Syntax', episodeName: 'Local-First Web', msPlayed: 1800000 }
+        ];
+        assert.strictEqual(SpotifyImporter.detect(standardPodcast), true);
+        const mappedPod = SpotifyImporter.mapRow(standardPodcast[0]);
+        assert.strictEqual(mappedPod.content_type, 'podcast');
+        assert.strictEqual(mappedPod.track_name, 'Local-First Web');
+        assert.strictEqual(mappedPod.artist_name, 'Syntax');
+
+        assert.strictEqual(SpotifyImporter.mapRow({ ...sampleData[0], ms_played: 0 }), null);
+    });
 });

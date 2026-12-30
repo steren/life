@@ -9,18 +9,47 @@ export class ICSParser {
         const lines = this.unfoldLines(content);
         const events = [];
         let current = null;
+        let inVTimezone = false;
+        let calendarTzid = null;
 
         for (const line of lines) {
+            if (line === 'BEGIN:VTIMEZONE') {
+                inVTimezone = true;
+                continue;
+            }
+            if (line === 'END:VTIMEZONE') {
+                inVTimezone = false;
+                continue;
+            }
             if (line === 'BEGIN:VEVENT') {
                 current = {};
                 continue;
             }
             if (line === 'END:VEVENT') {
-                if (current) events.push(current);
+                if (current) {
+                    if (calendarTzid) {
+                        Object.defineProperty(current, '_calendarTzid', {
+                            value: calendarTzid,
+                            enumerable: false,
+                            configurable: true
+                        });
+                    }
+                    events.push(current);
+                }
                 current = null;
                 continue;
             }
-            if (!current) continue;
+            if (!current) {
+                const headerProp = this.parseProperty(line);
+                if (headerProp) {
+                    if (headerProp.name === 'X-WR-TIMEZONE' && headerProp.value) {
+                        calendarTzid = headerProp.value.trim();
+                    } else if (inVTimezone && headerProp.name === 'TZID' && headerProp.value && !calendarTzid) {
+                        calendarTzid = headerProp.value.trim();
+                    }
+                }
+                continue;
+            }
 
             const prop = this.parseProperty(line);
             if (!prop) continue;
@@ -131,5 +160,26 @@ export class ICSParser {
         }
 
         return Number.isNaN(ts) ? null : { timestamp: ts, allDay: false };
+    }
+
+    /**
+     * Parses an RFC 5545 DURATION value (e.g. 'PT1H30M', 'P2D', 'P1W') into milliseconds.
+     * @param {string} value
+     * @returns {number|null}
+     */
+    static parseDurationMs(value) {
+        if (!value || typeof value !== 'string') return null;
+        const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/i.exec(value.trim());
+        if (!m) return null;
+        const [, signChar, weeks, days, hours, minutes, seconds] = m;
+        if (!weeks && !days && !hours && !minutes && !seconds) return null;
+        const sign = signChar === '-' ? -1 : 1;
+        const totalSeconds =
+            (Number(weeks || 0) * 7 * 86400) +
+            (Number(days || 0) * 86400) +
+            (Number(hours || 0) * 3600) +
+            (Number(minutes || 0) * 60) +
+            Number(seconds || 0);
+        return sign * totalSeconds * 1000;
     }
 }

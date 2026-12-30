@@ -165,6 +165,13 @@ export class CSVParser {
             for (let c = 0; c < limit; c++) {
                 obj[headerNames[c]] = row[c];
             }
+            if (row.length > headerLen) {
+                for (let c = headerLen; c < row.length; c++) {
+                    if (row[c] !== undefined && row[c].trim() !== '') {
+                        obj[`_overflow_${c - headerLen + 1}`] = row[c];
+                    }
+                }
+            }
             result[r - headerRowIdx - 1] = obj;
         }
 
@@ -189,7 +196,7 @@ export class CSVParser {
         for (let i = 1; i < scanLimit; i++) {
             const width = countNonEmpty(rows[i]);
             const nextWidth = countNonEmpty(rows[i + 1]);
-            if (width >= Math.max(4, firstWidth + 2) && nextWidth >= width - 1) {
+            if (width >= Math.max(4, firstWidth + 2) && nextWidth >= Math.max(3, firstWidth + 1, width - 3)) {
                 const candidate = rows[i].slice(0, width);
                 const looksLikeHeader = candidate.every(cell => {
                     const s = cell.trim();

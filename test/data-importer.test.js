@@ -215,4 +215,63 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         const spotifyRes = await DataImporter.import('spotify.json', spotifyJson, { provider: 'spotify' });
         assert.strictEqual(spotifyRes.success, 1);
     });
+
+    await t.test('sniffs extensionless JSON files, preserves PG&E hourly grid flows against daily Tesla exports, and orders same-day balances', async () => {
+        // 1. Extensionless JSON file (no .json suffix)
+        const extensionlessTimeline = JSON.stringify({
+            rawSignals: [
+                {
+                    position: {
+                        LatLng: '37.3861,-122.0839',
+                        accuracyMm: 6200,
+                        altitudeMeters: 24,
+                        timestamp: '2025-04-10T18:00:00Z'
+                    }
+                }
+            ]
+        });
+        const tlRes = await DataImporter.import('TimelineExport', extensionlessTimeline);
+        assert.strictEqual(tlRes.success, 1, 'Extensionless JSON should auto-detect and import');
+
+        // 2. PG&E hourly grid metering must not be clobbered by a 24-hour Tesla daily summary row
+        const pgeDayCsv = [
+            'Name,JANE DOE',
+            'Account Number,12345',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-04-15,07:00,07:59,0.50,0.00,$0.18,',
+            'Electric usage,2025-04-15,08:00,08:59,0.40,0.00,$0.15,Morning read',
+            'Electric usage,2025-04-16,08:00,08:59,0.42,0.00,$0.16,'
+        ].join('\n');
+        const teslaDailyCsv = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh),From Grid (kWh),To Grid (kWh)',
+            '2025-04-15 08:00:00,24.5,0.0,0.0,38.0,2.0,15.5',
+            '2025-04-16 08:00:00,22.0,0.0,0.0,35.0,1.5,14.5'
+        ].join('\n');
+
+        await DataImporter.import('pge_april.csv', pgeDayCsv);
+        await DataImporter.import('tesla_daily_data', teslaDailyCsv);
+
+        const apr15Eight = new Date('2025-04-15T08:00:00').getTime();
+        const mergedElec = dbService.query('SELECT * FROM electricity_hourly WHERE timestamp = ?', [apr15Eight]);
+        assert.strictEqual(mergedElec.length, 1);
+        assert.strictEqual(mergedElec[0].solar_kwh, 38.0, 'Tesla daily solar should merge in');
+        assert.strictEqual(mergedElec[0].grid_import_kwh, 0.40, 'PG&E hourly grid_import_kwh must not be overwritten by 24h Tesla total');
+        assert.strictEqual(mergedElec[0].grid_export_kwh, 0.00, 'PG&E hourly grid_export_kwh must not be overwritten by 24h Tesla total');
+        assert.strictEqual(mergedElec[0].note, 'Morning read', 'PG&E NOTES column should survive merge');
+        assert.strictEqual(mergedElec[0].source, 'pge,tesla');
+
+        // 3. Single-day newest-first bank CSV with Pending row on top: closing Posted balance wins
+        const singleDayBankCsv = [
+            'Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance',
+            '"******7777",12/01/2025,,"Card Hold",10.00,,Pending,490.00',
+            '"******7777",12/01/2025,,"Evening Dinner",50.00,,Posted,500.00',
+            '"******7777",12/01/2025,,"Morning Payroll",,300.00,Posted,550.00'
+        ].join('\n');
+        await DataImporter.import('SingleDay.csv', singleDayBankCsv);
+
+        const acct7777 = dbService.query("SELECT * FROM accounts WHERE account_number = '******7777'");
+        assert.strictEqual(acct7777.length, 1);
+        assert.strictEqual(acct7777[0].balance_cents, 50000, 'Posted closing balance ($500.00) should win over Pending ($490) and morning ($550)');
+    });
 });

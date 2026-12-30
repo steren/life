@@ -63,24 +63,38 @@ export class DataImporter {
 
         let rows;
         let jsonData;
-        let parseContent = content;
-        const isArchiveJs = filename.toLowerCase().endsWith('.js') && parseContent.trimStart().startsWith('window.YTD.');
-        const isJson = filename.toLowerCase().endsWith('.json') || isArchiveJs;
-        const isIcs = filename.toLowerCase().endsWith('.ics') || parseContent.trimStart().startsWith('BEGIN:VCALENDAR');
+        const parseContent = content;
+        const trimmedContent = parseContent.replace(/^\uFEFF/, '').trimStart();
+        const lowerName = filename.toLowerCase();
+        const isArchiveJs = trimmedContent.startsWith('window.YTD.');
+        const hasJsonExt = lowerName.endsWith('.json') || lowerName.endsWith('.geojson');
+        const looksLikeJson = trimmedContent.startsWith('{') || trimmedContent.startsWith('[');
+        const isIcs = lowerName.endsWith('.ics') || trimmedContent.startsWith('BEGIN:VCALENDAR');
+        let isJson = isArchiveJs || hasJsonExt;
 
         try {
             if (isArchiveJs) {
-                jsonData = JSON.parse(parseContent.slice(parseContent.indexOf('=') + 1));
-            } else if (isJson) {
-                jsonData = JSON.parse(parseContent);
+                const eqIdx = parseContent.indexOf('=');
+                const rawJson = parseContent.slice(eqIdx + 1).trim().replace(/;\s*$/, '');
+                jsonData = JSON.parse(rawJson);
+                isJson = true;
             } else if (isIcs) {
                 rows = ICSParser.parse(parseContent);
-            } else {
-                if (parseContent.indexOf('TYPE,DATE,START TIME') > 0) {
-                    const pgeHeaderIndex = parseContent.indexOf('TYPE,DATE,START TIME');
-                    parseContent = parseContent.substring(pgeHeaderIndex);
+                isJson = false;
+            } else if (hasJsonExt) {
+                jsonData = JSON.parse(parseContent);
+                isJson = true;
+            } else if (looksLikeJson) {
+                try {
+                    jsonData = JSON.parse(parseContent);
+                    isJson = true;
+                } catch {
+                    rows = CSVParser.parse(parseContent);
+                    isJson = false;
                 }
+            } else {
                 rows = CSVParser.parse(parseContent);
+                isJson = false;
             }
         } catch (e) {
             return { abortedResult: { success: 0, skipped: 0, errors: 0, message: 'Failed to parse file: ' + e.message } };
@@ -90,11 +104,22 @@ export class DataImporter {
             return { abortedResult: { success: 0, skipped: 0, errors: 0, message: 'File is empty or could not be parsed.' } };
         }
 
+        const detectContext = { filename, isJson, isIcs };
         let ImporterClass = null;
         if (options.provider) {
             ImporterClass = this.resolveProvider(options.provider);
         } else {
-            ImporterClass = this.importers.find(i => isJson ? i.detect(jsonData) : i.detect(rows));
+            const target = isJson ? jsonData : rows;
+            let bestScore = 0;
+            for (const candidate of this.importers) {
+                const score = typeof candidate.detectConfidence === 'function'
+                    ? candidate.detectConfidence(target, detectContext)
+                    : (candidate.detect(target, detectContext) ? 50 : 0);
+                if (score > bestScore) {
+                    bestScore = score;
+                    ImporterClass = candidate;
+                }
+            }
         }
 
         if (!ImporterClass) {
@@ -251,7 +276,6 @@ export class DataImporter {
             const touchedAccountIds = new Set();
             if (itemsByTable['transactions'] && itemsByTable['transactions'].length > 0) {
                 const txItems = itemsByTable['transactions'];
-                const isNewestFirst = txItems.length > 1 && txItems[0].timestamp > txItems[txItems.length - 1].timestamp;
                 const snapshotMap = new Map();
 
                 for (const tx of txItems) {
@@ -259,17 +283,27 @@ export class DataImporter {
                     tx.account_id = accountId;
                     delete tx.account_number;
                     touchedAccountIds.add(accountId);
+                }
 
+                const isNewestFirst = this._inferTransactionsNewestFirst(txItems);
+
+                for (const tx of txItems) {
+                    const isPending = typeof tx.status === 'string' && /^pending$/i.test(tx.status.trim());
                     if (tx.balance_cents !== null && tx.balance_cents !== undefined && tx.timestamp) {
-                        const snapKey = `${accountId}|${tx.timestamp}`;
-                        if (!snapshotMap.has(snapKey) || !isNewestFirst) {
+                        const snapKey = `${tx.account_id}|${tx.timestamp}`;
+                        const prior = snapshotMap.get(snapKey);
+                        const shouldReplace = !prior
+                            || (prior._isPending && !isPending)
+                            || (!isNewestFirst && !( !prior._isPending && isPending ));
+                        if (shouldReplace) {
                             snapshotMap.set(snapKey, {
                                 timestamp: tx.timestamp,
-                                account_id: accountId,
+                                account_id: tx.account_id,
                                 balance_cents: tx.balance_cents,
                                 currency: tx.currency || 'USD',
                                 import_batch_id: batchId,
-                                source: tx.source || importerSource
+                                source: tx.source || importerSource,
+                                _isPending: isPending
                             });
                         }
                     }
@@ -279,7 +313,10 @@ export class DataImporter {
                     if (!itemsByTable['account_balances']) {
                         itemsByTable['account_balances'] = [];
                     }
-                    itemsByTable['account_balances'].push(...snapshotMap.values());
+                    for (const snap of snapshotMap.values()) {
+                        delete snap._isPending;
+                        itemsByTable['account_balances'].push(snap);
+                    }
                 }
             }
 
@@ -418,6 +455,29 @@ export class DataImporter {
             errors: errorCount,
             message: `Type: ${importerName}. Processed: ${successCount}. Errors: ${errorCount}`
         };
+    }
+
+    static _inferTransactionsNewestFirst(txItems) {
+        if (!txItems || txItems.length < 2) return false;
+        const firstTs = txItems[0].timestamp;
+        const lastTs = txItems[txItems.length - 1].timestamp;
+        if (firstTs !== lastTs) {
+            return firstTs > lastTs;
+        }
+        // Single-day export where all timestamps match: check running balance progression
+        for (let i = 0; i < txItems.length - 1; i++) {
+            const a = txItems[i];
+            const b = txItems[i + 1];
+            if (a.account_id !== b.account_id) continue;
+            if (a.balance_cents == null || b.balance_cents == null || !a.amount_cents || !b.amount_cents) continue;
+            if (a.balance_cents - a.amount_cents === b.balance_cents && a.balance_cents + b.amount_cents !== b.balance_cents) {
+                return true;
+            }
+            if (a.balance_cents + b.amount_cents === b.balance_cents && a.balance_cents - a.amount_cents !== b.balance_cents) {
+                return false;
+            }
+        }
+        return false;
     }
 
     static resolveAccountForTransaction(tx, batchId = null) {
@@ -708,15 +768,23 @@ export class DataImporter {
         }
 
         if (table === 'electricity_hourly' && existing && existing.source && payload.source) {
-            const combined = new Set([
-                ...existing.source.split(',').map(s => s.trim()).filter(Boolean),
-                ...payload.source.split(',').map(s => s.trim()).filter(Boolean)
-            ]);
+            const existingSources = existing.source.split(',').map(s => s.trim()).filter(Boolean);
+            const incomingSources = payload.source.split(',').map(s => s.trim()).filter(Boolean);
+
+            // Prevent a 24-hour daily summary row (e.g. Tesla year export) from overwriting
+            // a single hour's utility-metered grid_import_kwh / grid_export_kwh (e.g. PG&E).
+            const hasOtherExistingSource = existingSources.some(s => !incomingSources.includes(s));
+            if (data._isDailyAggregate && hasOtherExistingSource) {
+                delete payload.grid_import_kwh;
+                delete payload.grid_export_kwh;
+            }
+
+            const combined = new Set([...existingSources, ...incomingSources]);
             payload.source = Array.from(combined).sort().join(',');
         }
 
         const keys = Object.keys(payload).filter(
-            k => k !== 'id' && payload[k] !== null && payload[k] !== undefined
+            k => k !== 'id' && !k.startsWith('_') && payload[k] !== null && payload[k] !== undefined
         );
         if (keys.length === 0) return;
 
@@ -731,12 +799,24 @@ export class DataImporter {
         const batchId = data.import_batch_id ?? null;
 
         if (table === 'electricity_hourly') {
+            let gridImport = data.grid_import_kwh ?? 0;
+            let gridExport = data.grid_export_kwh ?? 0;
+            if (data._isDailyAggregate && (gridImport !== 0 || gridExport !== 0)) {
+                const nearbyOther = dbService.query(
+                    "SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
+                    [data.timestamp - 12 * 3600000, data.timestamp + 12 * 3600000, data.source || '']
+                );
+                if (nearbyOther.length > 0 && Number(nearbyOther[0].cnt) > 1) {
+                    gridImport = 0;
+                    gridExport = 0;
+                }
+            }
             dbService.query(
                 'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, grid_export_kwh, solar_kwh, home_consumption_kwh, vehicle_kwh, battery_kwh, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
-                    data.grid_import_kwh ?? 0,
-                    data.grid_export_kwh ?? 0,
+                    gridImport,
+                    gridExport,
                     data.solar_kwh ?? 0,
                     data.home_consumption_kwh ?? 0,
                     data.vehicle_kwh ?? 0,
@@ -874,7 +954,7 @@ export class DataImporter {
                 [data.date, data.usage_liters, batchId, data.source, data.note || null]
             );
         } else if (table === 'nutrition_daily') {
-            const keys = Object.keys(data).filter(k => k !== 'date' && k !== 'source');
+            const keys = Object.keys(data).filter(k => k !== 'date' && k !== 'source' && !k.startsWith('_'));
             const columns = ['date', ...keys, 'source'];
             const placeholders = columns.map(() => '?').join(', ');
             const values = [data.date, ...keys.map(k => data[k]), data.source];
@@ -884,7 +964,7 @@ export class DataImporter {
                 values
             );
         } else if (table === 'nutrition_servings') {
-            const keys = Object.keys(data).filter(k => k !== 'timestamp' && k !== 'source');
+            const keys = Object.keys(data).filter(k => k !== 'timestamp' && k !== 'source' && !k.startsWith('_'));
             const columns = ['timestamp', ...keys, 'source'];
             const placeholders = columns.map(() => '?').join(', ');
             const values = [data.timestamp, ...keys.map(k => data[k]), data.source];

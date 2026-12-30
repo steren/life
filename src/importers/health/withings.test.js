@@ -34,8 +34,11 @@ test('WithingsImporter', async (t) => {
     await t.test('Steps Data', async (t) => {
         const rows = loadSample('aggregates_steps.csv');
 
-        await t.test('detects steps data', () => {
+        await t.test('detects steps data and rejects non-step generic date,value CSVs', () => {
             assert.ok(WithingsImporter.detect(rows));
+            assert.strictEqual(WithingsImporter.detect([{ date: '2025-01-01', value: '142.53' }]), false);
+            assert.strictEqual(WithingsImporter.detect([{ date: '2025-01-01', value: 'not-an-int' }]), false);
+            assert.ok(WithingsImporter.detectConfidence(rows, { filename: 'aggregates_steps.csv' }) > WithingsImporter.detectConfidence(rows, { filename: 'generic.csv' }));
         });
 
         await t.test('maps steps row to calendar date without UTC shifting', () => {
@@ -70,6 +73,7 @@ test('WithingsImporter', async (t) => {
 
             const expectedTime = new Date("2025-01-01T16:14:00.000Z").getTime();
             assert.strictEqual(result.data.timestamp, expectedTime);
+            assert.strictEqual(result.data.tz_offset_minutes, null, 'UTC Z timestamp should not fabricate London UTC+0 wall-clock offset');
         });
     });
 
@@ -90,13 +94,25 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(result.data.distance_meters, 277);
             assert.strictEqual(result.data.calories_kcal, 18);
             assert.strictEqual(result.data.elevation_meters, 5);
-            assert.strictEqual(result.data.hr_average_bpm, 0);
+            assert.strictEqual(result.data.hr_average_bpm, null, 'Unmeasured hr_average=0 should map to null');
 
             const expectedTime = new Date("2025-01-07T08:28:43-08:00").getTime();
             assert.strictEqual(result.data.timestamp, expectedTime);
 
             const expectedEndTime = new Date("2025-01-07T08:33:00-08:00").getTime();
             assert.strictEqual(result.data.end_timestamp, expectedEndTime);
+        });
+
+        await t.test('uses GPS column distance and preserves GPS coordinates on Cycling rides', () => {
+            const cyclingRow = rows.find(r => r['Activity type'] === 'Cycling' && r.GPS && r.GPS.includes('9403.13'));
+            assert.ok(cyclingRow, 'Should find GPS-tracked Cycling row in activities.csv');
+            const mapped = WithingsImporter.mapRow(cyclingRow);
+            assert.strictEqual(mapped.data.distance_meters, 9403.13);
+            assert.strictEqual(mapped.data.hr_average_bpm, 111);
+            const extra = JSON.parse(mapped.data.extra_json);
+            assert.ok(extra.gps);
+            assert.strictEqual(extra.pedometer_distance_meters, 388);
+            assert.strictEqual(extra.timezone, 'America/Los_Angeles');
         });
     });
 
@@ -172,14 +188,19 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(result.data.heart_rate_bpm, 65);
         });
 
-        await t.test('maps Comments column to note', () => {
+        await t.test('maps Comments column to note and keeps unmeasured body composition fields null', () => {
             const result = WithingsImporter.mapRow({
                 'Date': '2025-01-01 08:00:00',
                 'Weight (kg)': '74.98',
                 'Fat mass (kg)': '12.5',
+                'Bone mass (kg)': '',
                 'Comments': 'after morning run'
             });
             assert.strictEqual(result.data.note, 'after morning run');
+            assert.strictEqual(result.data.fat_mass_kg, 12.5);
+            assert.strictEqual(result.data.bone_mass_kg, null);
+            assert.strictEqual(result.data.muscle_mass_kg, null);
+            assert.strictEqual(result.data.hydration_kg, null);
         });
 
         await t.test('keeps manually logged sleep without stage breakdown', () => {

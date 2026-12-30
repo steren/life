@@ -9,14 +9,10 @@ test('PgeImporter with Real Data', async (t) => {
     const samplePath = path.resolve(import.meta.dirname, '../../../data-samples/energy/pge/pge_electric_usage.csv');
     const content = fs.readFileSync(samplePath, 'utf-8');
 
-    await t.test('detects PGE data from file content', () => {
-        const pgeHeaderIndex = content.indexOf('TYPE,DATE,START TIME');
-        const cleanContent = content.substring(pgeHeaderIndex);
-        const rows = CSVParser.parse(cleanContent);
-
+    await t.test('detects PGE data directly via CSVParser preamble skipping', () => {
+        const rows = CSVParser.parse(content);
         assert.ok(PgeImporter.detect(rows));
 
-        // Electric usage,2025-01-01,07:00,07:59,0.36,0.00,$0.13
         const firstRow = rows.find(r => r['TYPE'] === 'Electric usage' && r['DATE'] === '2025-01-01' && r['START TIME'] === '07:00');
         assert.ok(firstRow, 'Should find electricity row');
 
@@ -26,14 +22,12 @@ test('PgeImporter with Real Data', async (t) => {
         assert.strictEqual(mapped.data.cost_usd, 0.13);
     });
 
-    await t.test('detects and maps Gas data with calendar date key', () => {
+    await t.test('detects and maps Gas data (with or without START TIME) and preserves NOTES', () => {
         const gasSamplePath = path.resolve(import.meta.dirname, '../../../data-samples/energy/pge/pge_natural_gas_usage.csv');
         const gasContent = fs.readFileSync(gasSamplePath, 'utf-8');
+        const gasRows = CSVParser.parse(gasContent);
 
-        const pgeHeaderIndex = gasContent.indexOf('TYPE,DATE,START TIME');
-        const cleanGasContent = gasContent.substring(pgeHeaderIndex);
-        const gasRows = CSVParser.parse(cleanGasContent);
-
+        assert.ok(PgeImporter.detect(gasRows));
         const gasRow = gasRows.find(r => r['DATE'] === '2025-12-13');
         assert.ok(gasRow, 'Should find row with data');
 
@@ -42,5 +36,29 @@ test('PgeImporter with Real Data', async (t) => {
         assert.strictEqual(mapped.data.date, '2025-12-13');
         assert.strictEqual(mapped.data.usage_therms, 2.05);
         assert.ok(typeof mapped.data.cost_usd === 'number');
+
+        const dailyNoTime = [{ TYPE: 'Natural gas usage', DATE: '2025-12-14', 'USAGE (therms)': '1.80', COST: '$4.10', NOTES: 'Estimated read' }];
+        assert.strictEqual(PgeImporter.detect(dailyNoTime), true);
+        const mappedNoTime = PgeImporter.mapRow(dailyNoTime[0]);
+        assert.strictEqual(mappedNoTime.data.note, 'Estimated read');
+    });
+
+    await t.test('aggregates 15-minute PG&E electric intervals into hourly buckets', () => {
+        const rows15m = ['00:00', '00:15', '00:30', '00:45'].map(tStr =>
+            PgeImporter.mapRow({
+                TYPE: 'Electric usage',
+                DATE: '2025-04-01',
+                'START TIME': tStr,
+                'IMPORT (kWh)': '0.25',
+                'EXPORT (kWh)': '0.00',
+                COST: '$0.10',
+                NOTES: tStr === '00:15' ? 'Peak' : ''
+            }).data
+        );
+        const processed = PgeImporter.postProcess({ electricity_hourly: rows15m });
+        assert.strictEqual(processed.electricity_hourly.length, 1);
+        assert.strictEqual(processed.electricity_hourly[0].grid_import_kwh, 1);
+        assert.strictEqual(processed.electricity_hourly[0].cost_usd, 0.4);
+        assert.strictEqual(processed.electricity_hourly[0].note, 'Peak');
     });
 });

@@ -62,6 +62,14 @@ const METADATA_COLUMNS = new Set([
     'Date', 'Day', 'Time', 'Group', 'Food Name', 'Amount', 'Category', 'Completed', 'Note', 'Comments'
 ]);
 
+function parseNullableNutrient(raw) {
+    if (raw === undefined || raw === null) return null;
+    const str = String(raw).trim();
+    if (str === '') return null;
+    const num = parseFloat(str);
+    return Number.isNaN(num) ? null : num;
+}
+
 export class CronometerImporter extends BaseImporter {
     static get source() {
         return 'cronometer';
@@ -70,11 +78,16 @@ export class CronometerImporter extends BaseImporter {
     static detect(rows) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const first = rows[0];
+        if (!first || typeof first !== 'object') return false;
 
         const isDaily = 'Date' in first && 'Completed' in first && 'Energy (kcal)' in first;
         const isServings = 'Day' in first && 'Time' in first && 'Group' in first && 'Food Name' in first;
 
         return isDaily || isServings;
+    }
+
+    static detectConfidence(rows, context = {}) {
+        return this.detect(rows, context) ? 95 : 0;
     }
 
     static getTable() {
@@ -88,21 +101,13 @@ export class CronometerImporter extends BaseImporter {
 
             for (const [csvHeader, dbCol] of Object.entries(NUTRIENT_MAP)) {
                 if (!(csvHeader in sourceRow)) continue;
-
-                const value = sourceRow[csvHeader];
-                data[dbCol] = value === '' ? 0 : parseFloat(value);
-                if (isNaN(data[dbCol])) data[dbCol] = 0;
+                data[dbCol] = parseNullableNutrient(sourceRow[csvHeader]);
             }
 
             // Convert Vitamin D (IU) to µg (1 IU = 0.025 µg) when µg isn't directly supplied
             if (!('vitamin_d_ug' in data) && ('Vitamin D (IU)' in sourceRow)) {
-                const value = sourceRow['Vitamin D (IU)'];
-                if (value === '') {
-                    data.vitamin_d_ug = 0;
-                } else {
-                    const iu = parseFloat(value);
-                    data.vitamin_d_ug = isNaN(iu) ? 0 : Math.round(iu * 0.025 * 10000) / 10000;
-                }
+                const iu = parseNullableNutrient(sourceRow['Vitamin D (IU)']);
+                data.vitamin_d_ug = iu === null ? null : Math.round(iu * 0.025 * 10000) / 10000;
             }
 
             // Preserve any additional unmapped nutrient columns (e.g. Biotin, Chromium, Iodine)
@@ -110,13 +115,18 @@ export class CronometerImporter extends BaseImporter {
                 if (header in NUTRIENT_MAP || header === 'Vitamin D (IU)' || METADATA_COLUMNS.has(header)) {
                     continue;
                 }
-                if (rawVal === undefined || rawVal === null || rawVal === '') continue;
+                if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
                 const num = parseFloat(rawVal);
                 extra[header] = Number.isNaN(num) ? rawVal : num;
             }
 
             if (Object.keys(extra).length > 0) {
                 data.extra_nutrients_json = JSON.stringify(extra);
+            }
+
+            const rawNote = sourceRow.Note ?? sourceRow.Comments;
+            if (rawNote !== undefined && rawNote !== null && String(rawNote).trim() !== '') {
+                data.note = String(rawNote).trim();
             }
 
             return data;
@@ -129,7 +139,7 @@ export class CronometerImporter extends BaseImporter {
 
             const data = mapNutrients(row);
             data.date = date;
-            data.completed = row.Completed === 'true' ? 1 : 0;
+            data.completed = /^(true|1|yes)$/i.test(String(row.Completed ?? '').trim()) ? 1 : 0;
 
             return {
                 table: 'nutrition_daily',

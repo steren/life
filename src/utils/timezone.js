@@ -133,20 +133,36 @@ export function getZonedParts(utcMs, tzid) {
 }
 
 /**
- * Parses an explicit UTC offset (in minutes) from an ISO-8601 string if present:
- * - '...Z' -> 0
+ * Parses an explicit wall-clock UTC offset (in minutes) from an ISO-8601 string if present:
  * - '...-08:00' or '...-0800' -> -480
  * - '...+02:00' -> 120
- * Returns null for floating timestamps without an explicit offset.
+ * - '...+00:00' -> 0
+ * Returns null for floating timestamps AND for trailing 'Z' (which indicates UTC serialization
+ * without revealing the user's recorded wall-clock timezone).
  */
 export function extractIsoOffsetMinutes(input) {
     if (!input || typeof input !== 'string') return null;
     const trimmed = input.trim();
-    if (/Z$/i.test(trimmed)) return 0;
+    if (/Z$/i.test(trimmed)) return null;
     const m = trimmed.match(/([+-])(\d{2}):?(\d{2})$/);
     if (!m) return null;
     const sign = m[1] === '+' ? 1 : -1;
     return sign * (Number(m[2]) * 60 + Number(m[3]));
+}
+
+/**
+ * Resolves the UTC offset in minutes for `utcMs` in an IANA `tzid` (e.g. 'America/Los_Angeles' -> -480),
+ * or returns null when `tzid` is empty/unrecognized or `utcMs` is not finite.
+ */
+export function resolveOffsetMinutesFromTzid(utcMs, tzid) {
+    if (!tzid || typeof tzid !== 'string' || !Number.isFinite(utcMs)) return null;
+    const trimmed = tzid.trim();
+    if (!trimmed) return null;
+    try {
+        return Math.round(getTimeZoneOffsetMs(utcMs, trimmed) / 60000);
+    } catch {
+        return null;
+    }
 }
 
 /**

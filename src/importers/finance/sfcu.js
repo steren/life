@@ -9,12 +9,25 @@ export class SfcuImporter extends BaseImporter {
 
     static detect(rows) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
-        const keys = Object.keys(rows[0]);
-        return keys.includes('Account Number') && keys.includes('Post Date') && keys.includes('Description');
+        const first = rows[0];
+        if (!first || typeof first !== 'object') return false;
+        const keys = Object.keys(first);
+        if (keys.includes('Account Number') && keys.includes('Post Date') && keys.includes('Description')) {
+            return true;
+        }
+        const hasBankDate = 'Post Date' in first || 'Posting Date' in first || 'Transaction Date' in first;
+        const hasAmount = 'Debit' in first || 'Credit' in first || ('Amount' in first && ('Balance' in first || 'Account Number' in first || 'Status' in first));
+        return hasBankDate && 'Description' in first && hasAmount;
+    }
+
+    static detectConfidence(rows, context = {}) {
+        if (!this.detect(rows, context)) return 0;
+        const first = rows[0];
+        return ('Account Number' in first && 'Post Date' in first) ? 92 : 80;
     }
 
     static mapRow(row) {
-        const dateStr = row['Post Date'];
+        const dateStr = row['Post Date'] ?? row['Posting Date'] ?? row['Transaction Date'];
         if (!dateStr) return null;
 
         const isoDate = parseFlexibleTimestamp(dateStr);
@@ -40,23 +53,29 @@ export class SfcuImporter extends BaseImporter {
 
         const balanceCents = parseMinorUnits(row['Balance'], currency);
         const accountNumber = row['Account Number'] ? row['Account Number'].toString().trim() || null : null;
-        const checkId = row['Check'] ? row['Check'].toString().trim() || null : null;
+        const txRef = row['Transaction ID'] || row['Reference'] || row['Check'];
+        const transactionId = txRef ? txRef.toString().trim() || null : null;
         const status = row['Status'] ? row['Status'].toString().trim() || null : null;
         const category = row['Category'] ? row['Category'].toString().trim() || null : null;
+        const memo = row['Memo'] || row['Note'];
+        const note = memo ? memo.toString().trim() || undefined : undefined;
+
+        const data = {
+            timestamp: isoDate,
+            account_number: accountNumber,
+            description,
+            amount_cents: amountCents,
+            currency,
+            category,
+            status,
+            transaction_id: transactionId,
+            balance_cents: balanceCents
+        };
+        if (note) data.note = note;
 
         return {
             table: 'transactions',
-            data: {
-                timestamp: isoDate,
-                account_number: accountNumber,
-                description,
-                amount_cents: amountCents,
-                currency,
-                category,
-                status,
-                transaction_id: checkId,
-                balance_cents: balanceCents
-            }
+            data
         };
     }
 

@@ -50,3 +50,32 @@ test('mapRow returns null for invalid rows', () => {
     assert.strictEqual(TwitterImporter.mapRow({}), null);
     assert.strictEqual(TwitterImporter.mapRow({ full_text: 'x', created_at: 'not a date' }), null);
 });
+
+test('mapRow expands shortened t.co URLs, decodes HTML entities, and imports note_tweet items', () => {
+    const items = TwitterImporter.extractItems(jsonData);
+    const linkTweet = items.find(t => t.id_str === '1935000000000000007');
+    const mappedLink = TwitterImporter.mapRow(linkTweet);
+    assert.strictEqual(mappedLink.text, 'New blog post about data viz: https://example.com/blog');
+
+    const encoded = TwitterImporter.mapRow({
+        id_str: '999',
+        created_at: 'Wed Oct 10 20:19:24 +0000 2018',
+        full_text: 'A &amp; B &lt;3 &quot;quotes&quot;'
+    });
+    assert.strictEqual(encoded.text, 'A & B <3 "quotes"');
+
+    const noteArchive = [{
+        noteTweet: {
+            noteTweetId: 'nt-42',
+            createdAt: '2025-09-01T12:00:00.000Z',
+            core: {
+                text: 'Long note: https://t.co/xyz &amp; more',
+                urls: [{ url: 'https://t.co/xyz', expanded_url: 'https://example.org/deep-dive' }]
+            }
+        }
+    }];
+    assert.strictEqual(TwitterImporter.detect(noteArchive), true);
+    const mappedNote = TwitterImporter.mapRow(TwitterImporter.extractItems(noteArchive)[0]);
+    assert.strictEqual(mappedNote.post_id, 'nt-42');
+    assert.strictEqual(mappedNote.text, 'Long note: https://example.org/deep-dive & more');
+});

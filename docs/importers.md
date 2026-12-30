@@ -4,111 +4,111 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 
 ## Import Pipeline Capabilities
 
+*   **Content-Sniffed Routing & Confidence Scoring**: Format routing inspects file content (`BEGIN:VCALENDAR`, `window.YTD.`, `{...}` / `[...]`, or CSV) independently of file extensions, and selects importers by `detectConfidence(data, { filename, isJson, isIcs })` (`0..100`) so high-specificity multi-column schemas always win over generic 2-column shapes.
 *   **Provenance, Deduplication & Notes**: Every importer populates `source` (e.g., `pge`, `tesla`, `withings`). Database `UNIQUE` indexes scope records by `(key, source)` (or merge complementary hourly meter fields on `electricity_hourly` with combined provenance such as `pge,tesla`). Existing user-entered `note` annotations are preserved across re-imports.
 *   **Batch Tracking & Rollback**: Each file import creates an entry in `import_batches` recording `filename`, content `sha256`, `provider`, `rows_processed`, and `errors_count`, and stamps `import_batch_id` on newly inserted rows. Any batch can be undone from Data Explorer (`#/data` -> `import_batches` -> **Rollback**) or via `node life.js rollback <db_path> <batch_id>`. Re-importing with **Skip unchanged files** (`--skip-unchanged`) skips files whose SHA-256 hash is already recorded.
 *   **Archives, `.gz` Streams & Character Encodings**:
     *   `.zip` archives (browser UI) and directories (UI & `life.js`) automatically skip binary/media assets, hidden dotfiles, `__MACOSX/` metadata, and files larger than 100 MB.
     *   `.gz` files (`.csv.gz`, `.json.gz`, `.ics.gz`) are decompressed natively via `DecompressionStream('gzip')`.
     *   Text decoding automatically handles UTF-8 (with or without BOM), UTF-16LE, UTF-16BE, and legacy Windows-1252 exports so accented names and currency symbols are preserved.
-*   **CSV Preambles & Web Worker Parsing**: `CSVParser` automatically skips narrow key-value metadata preamble lines preceding wide tabular headers (common in utility and bank downloads). In the browser, parsing, SHA-256 hashing, and row mapping run off the main thread in `src/workers/import-worker.js`, after saving a rolling pre-import OPFS snapshot.
+*   **CSV Preambles, Overflow Rescue & Web Worker Parsing**: `CSVParser` automatically skips narrow key-value metadata preamble lines preceding wide tabular headers (common in utility and bank downloads) and captures non-empty trailing overflow cells (`_overflow_N`) rather than truncating misaligned rows. In the browser, parsing, SHA-256 hashing, and row mapping run off the main thread in `src/workers/import-worker.js`, after saving a rolling pre-import OPFS snapshot.
 
 ## Energy
 
 ### PG&E (Pacific Gas and Electric)
 *   **File Type**: CSV (including Green Button CSV exports with leading `Name`/`Address`/`Account Number` metadata preambles, or `.csv.gz`)
-*   **Detection**: Checks for columns `TYPE` and `START TIME` (or `Electric usage`).
+*   **Detection**: Checks case-insensitively for `TYPE` and `DATE` plus usage/time columns (`START TIME`, `IMPORT (kWh)`, `EXPORT (kWh)`, `USAGE (kWh)`, `USAGE (therms)`, or `USAGE`).
 *   **Data Processed**:
-    *   **Electric usage**: Imports into `electricity_hourly`. Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd`. Daily grid totals and costs are aggregated directly from `electricity_hourly`.
-    *   **Natural gas usage**: Imports into `gas_daily` keyed by calendar `date` (`YYYY-MM-DD`). Maps `USAGE (therms)` / `Usage` to `usage_therms` and `COST` / `Cost` to `cost_usd`.
+    *   **Electric usage**: Imports into `electricity_hourly` (automatically bucketing sub-hourly 15-minute intervals into 1-hour sums). Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd` and `NOTES` -> `note`.
+    *   **Natural gas usage**: Imports into `gas_daily` keyed by calendar `date` (`YYYY-MM-DD`, with or without `START TIME`). Maps `USAGE (therms)` / `Usage` / `USAGE` to `usage_therms`, `COST` / `Cost` to `cost_usd`, and `NOTES` -> `note`.
 
 ### Tesla
-*   **File Type**: CSV (Tesla App Export)
-*   **Detection**: Checks for `Solar Energy` related columns.
+*   **File Type**: CSV (Tesla App Export, including extensionless `data` files)
+*   **Detection**: Checks for `Solar Energy` columns or `Date time` paired with at least two Tesla energy columns (`Home (kWh)`, `From Powerwall (kWh)`, `Powerwall (kWh)`, `Vehicle (kWh)`, `From Grid (kWh)`, `To Grid (kWh)`, `Grid (kWh)`).
 *   **Data Processed**:
-    *   Imports into `electricity_hourly` (merging cleanly with PG&E cost/grid data for the same hour while recording combined `source`).
+    *   Imports into `electricity_hourly`: aggregates sub-hourly (5-min / 15-min) exports into 1-hour buckets, merges hourly exports with PG&E cost/grid rows (`source = 'pge,tesla'`), and prevents 24-hour daily summary exports from overwriting hourly utility-metered `grid_import_kwh` / `grid_export_kwh` values.
     *   `Solar Energy (kWh)` -> `solar_kwh`
     *   `Home (kWh)` -> `home_consumption_kwh`
     *   `Vehicle (kWh)` -> `vehicle_kwh`
-    *   `From Grid (kWh)` -> `grid_import_kwh`
-    *   `To Grid (kWh)` -> `grid_export_kwh`
-    *   `From Powerwall (kWh)` -> `battery_kwh`
+    *   `From Grid (kWh)` / `To Grid (kWh)` (or signed `Grid (kWh)`) -> `grid_import_kwh` / `grid_export_kwh`
+    *   `From Powerwall (kWh)` / `Powerwall (kWh)` -> `battery_kwh`
 
 ## Finance
 
 ### SFCU (Stanford Federal Credit Union & Compatible Bank CSVs)
 *   **File Type**: CSV
-*   **Detection**: Checks for columns `Account Number`, `Post Date`, and `Description`.
+*   **Detection**: Checks for `Account Number`, `Post Date`, and `Description`, or compatible bank headers (`Post Date` / `Posting Date` / `Transaction Date` + `Description` + `Debit`/`Credit` or `Amount` with `Balance`/`Account Number`/`Status`).
 *   **Data Processed**:
     *   Reads optional `Currency` (ISO 4217 code, defaulting to `'USD'`). Parses `Debit`, `Credit`, optional signed `Amount`, and `Balance` into exact integer minor units (`BigInt` arithmetic scaled by ISO 4217 currency decimals: `10^2` for `USD`/`EUR`, `10^0` for `JPY`, `10^3` for `KWD`), supporting US (`1,234.56`), European (`1.234,56`), accounting (`($1,234.56)`), and trailing-minus (`123.45-`) formats.
     *   Resolves or creates the matching account in `accounts` by `(account_number, source)` (or by matching `currency` when `Account Number` is blank) and updates `balance_cents`.
-    *   Records closing balance snapshots into `account_balances` (`timestamp`, `account_id`, `balance_cents`, `currency`).
-    *   Imports transactions into `transactions`: maps `Post Date` to `timestamp`, `Description` to `description`, `Category` to `category`, `Status` to `status`, and `Check` (when present) to `transaction_id`. Identical transactions on the same day within the same account are preserved and matched positionally on re-import.
+    *   Records closing balance snapshots into `account_balances` (`timestamp`, `account_id`, `balance_cents`, `currency`), inferring newest-first vs. oldest-first order even on single-day exports via running-balance progression and preferring `Posted` snapshots over `Pending` rows.
+    *   Imports transactions into `transactions`: maps `Post Date` / `Posting Date` / `Transaction Date` to `timestamp`, `Description` to `description`, `Category` to `category`, `Status` to `status`, `Transaction ID` / `Reference` / `Check` to `transaction_id`, and `Memo` / `Note` to `note`.
 
 ## Health
 
 ### Withings
 *   **File Type**: CSV (various exports)
-*   **Detection**: Checks for columns such as `Activity type`, `Weight (kg)`, `light (s)`, `Systolic`, `Height (m)`, `value (°C)`, or `date` + `value`.
+*   **Detection**: Checks for `Activity type` + `Data`, `Weight (kg)` / `Weight (lb)`, `light (s)` + `deep (s)`, `Systolic` + `Diastolic`, `Height (m)`, `value (°C)` / `value (°F)`, or integer-validated `date` + `value` daily step rows (boosted when filename mentions `step` or `withings`).
 *   **Data Processed**:
-    *   **Activities**: Maps records from `activities.csv` to `activities` (`calories_kcal`, `distance_meters`, `steps`, `elevation_meters`, `hr_average_bpm`, recorded `tz_offset_minutes`, and extra JSON metrics in `extra_json`).
+    *   **Activities**: Maps records from `activities.csv` (falling back to `from (manual)` / `to (manual)` and `Timezone`) to `activities` (`calories_kcal`, `distance_meters` preferring satellite `GPS.distance` over wrist pedometer steps when recorded, `steps`, `elevation_meters`, nullable `hr_average_bpm` when `> 0`, recorded `tz_offset_minutes`, and `GPS` coordinates/speeds + extra metrics in `extra_json`).
     *   **Steps**: Maps daily aggregates from `aggregates_steps.csv` to `steps` keyed by calendar `date` (`YYYY-MM-DD`).
-    *   **Weight**: Maps to `weight` (`weight_kg`, `fat_mass_kg`, `bone_mass_kg`, `muscle_mass_kg`, `hydration_kg`).
-    *   **Sleep**: Maps to `sleep` (duration, stages, heart rate min/avg/max, snoring, recorded `tz_offset_minutes`, and additional sensor columns in `extra_json`). Manually logged sleep without stage breakdown falls back to the `from`/`to` interval.
+    *   **Weight**: Maps to `weight` (`weight_kg`, converting `Weight (lb)` when needed, and nullable `fat_mass_kg`, `bone_mass_kg`, `muscle_mass_kg`, `hydration_kg` without fabricating `0`s for unmeasured body composition).
+    *   **Sleep**: Maps to `sleep` (duration, stages, heart rate min/avg/max, snoring, recorded `tz_offset_minutes` leaving UTC `'Z'` timestamps in local wall-clock time unless an explicit offset or `Timezone` column is supplied, and additional sensor columns in `extra_json`).
     *   **Blood Pressure / Heart Rate**: Maps to `heart` (`systolic_mmhg`, `diastolic_mmhg`, `heart_rate_bpm`, `extra_json`). Heart-rate-only rows keep `NULL` blood pressure values.
-    *   **Height & Temperature**: Maps to `height` (`height_m`) and `body_temperature` (`temperature_c`).
+    *   **Height & Temperature**: Maps to `height` (`height_m`) and `body_temperature` (`temperature_c`, converting `value (°F)` when needed).
     *   `Comments` columns are preserved in `note`.
 
 ### Cronometer
 *   **File Type**: CSV
-*   **Detection**: Checks for `Energy (kcal)` and `Completed` (Daily Summary) or `Day`, `Time`, `Group`, and `Food Name` (Servings).
+*   **Detection**: Checks for `Date`, `Energy (kcal)`, and `Completed` (Daily Summary) or `Day`, `Time`, `Group`, and `Food Name` (Servings).
 *   **Data Processed**:
-    *   **Daily Summary**: Maps to `nutrition_daily` keyed by calendar `date` (`YYYY-MM-DD`).
+    *   **Daily Summary**: Maps to `nutrition_daily` keyed by calendar `date` (`YYYY-MM-DD`, parsing `Completed` case-insensitively).
     *   **Servings**: Maps to `nutrition_servings` keyed by `timestamp` + `food_name`.
-    *   Converts `Vitamin D (IU)` to `vitamin_d_ug` (`1 IU = 0.025 µg`, or reads `Vitamin D (µg)` directly) and stores any additional unmapped nutrient columns in `extra_nutrients_json`.
-    *   Nutrient columns absent from an export remain `NULL` rather than `0`.
+    *   Converts `Vitamin D (IU)` to `vitamin_d_ug` (`1 IU = 0.025 µg`, or reads `Vitamin D (µg)` directly), preserves `Note` / `Comments` in `note`, and stores any additional unmapped nutrient columns in `extra_nutrients_json`.
+    *   Both absent columns and blank (`''`) nutrient cells remain `NULL` rather than fabricating `0`s (while explicit `0` cells stay `0`).
 
 ### Dive Log
 *   **File Type**: CSV (scuba diving log exports)
-*   **Detection**: Checks for columns `Spot`, `Depth (m)`, and `Time (min)`.
+*   **Detection**: Checks for `Spot` / `Dive Site`, `Depth (m)` / `Max Depth (m)`, and `Time (min)` / `Duration (min)`.
 *   **Data Processed**:
-    *   Imports into `dives`. Parses `Date` (`DD/MM/YYYY`) into `timestamp`, maps `Spot`, `City`, `Region`, `Country`, explicit `Latitude`/`Longitude` (falling back to built-in dive site coordinate lookup), `max_depth_meters`, `duration_minutes`, `bottom_temp_c` (`Température fond`), `surface_temp_c` (`Température surface`), `Observations` -> `note`, and preserves any extra columns (technique, instructor, gas, special) in `extra_json`.
+    *   Imports into `dives`. Parses `Date` (`DD/MM/YYYY` or `YYYY-MM-DD`) plus optional `Time` / `Heure` and `Timezone` into `timestamp` and `tz_offset_minutes`, maps `Spot`, `City`, `Region`, `Country`, explicit `Latitude`/`Longitude` (falling back to built-in dive site coordinate lookup), `max_depth_meters`, `duration_minutes`, `bottom_temp_c` (`Température fond` / `Bottom Temp (°C)`), `surface_temp_c` (`Température surface` / `Surface Temp (°C)`), `Observations` / `Notes` -> `note`, and preserves any extra columns in `extra_json`.
 
 ## Music & Audio
 
 ### Spotify
-*   **File Type**: JSON (Extended Streaming History)
-*   **Detection**: Checks for `spotify_track_uri`, `spotify_episode_uri`, `audiobook_uri`, or `master_metadata_track_name`.
+*   **File Type**: JSON (Extended Streaming History `Streaming_History_*.json` or standard 1-year GDPR account export `StreamingHistory_music_*.json` / `StreamingHistory_podcast_*.json`)
+*   **Detection**: Checks for Extended History keys (`ms_played` + `spotify_track_uri` / `spotify_episode_uri` / `audiobook_uri` / `master_metadata_track_name` / `episode_name`) or standard export keys (`endTime` + `msPlayed` + `trackName` / `episodeName` / `podcastName`).
 *   **Data Processed**:
-    *   Imports into `music` with `content_type` set to `'track'`, `'podcast'`, or `'audiobook'` and URI stored in `media_uri`.
-    *   Podcast episodes leave `album_name` as `NULL` (with show name in `artist_name`), keeping music album rankings clean while surfacing podcast rankings separately.
+    *   Imports positive-duration plays into `music` with `content_type` set to `'track'`, `'podcast'`, or `'audiobook'` and URI stored in `media_uri`.
+    *   Podcast episodes leave `album_name` as `NULL` (with show name in `artist_name`), and sub-5-second scrubbed skips are excluded from Top Artists/Albums/Tracks/Podcasts play counts while still contributing to total listening time.
 
 ## Social
 
 ### Twitter / X
-*   **File Type**: JavaScript (`tweets.js` starting with `window.YTD.`) or JSON
-*   **Detection**: Events holding `full_text` and `created_at`.
-*   **Data Processed**: Imports into `posts` (`timestamp`, `text`, `post_id`, `likes`, `reposts`, `reply_to`, `lang`), uniquely indexed by `(post_id, source)`.
+*   **File Type**: JavaScript (`tweets.js`, `tweets-part*.js`, `note-tweet.js` starting with `window.YTD.`) or JSON
+*   **Detection**: Items holding `full_text` + `created_at` or `noteTweet.core.text` + `noteTweet.createdAt`.
+*   **Data Processed**: Imports into `posts` (`timestamp`, `text`, `post_id`, `likes`, `reposts`, `reply_to`, `lang`), expanding shortened `t.co` links from `entities.urls` / `media` into their full destination URLs and unescaping HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`).
 
 ## Calendar
 
 ### Google Calendar (iCalendar)
 *   **File Type**: ICS (`.ics` / `BEGIN:VCALENDAR`)
-*   **Detection**: Events holding `DTSTART` and `SUMMARY`.
+*   **Detection**: `VEVENT` entries holding `DTSTART` alongside `SUMMARY`, `UID`, `DTEND`, or `DURATION`.
 *   **Data Processed**:
-    *   Imports each `VEVENT` into `calendar_events`, resolving historical IANA `TZID` wall-clock timestamps across DST transitions via `Intl.DateTimeFormat`, and storing `uid`, `recurrence_id` (`RECURRENCE-ID` single-instance overrides), `rrule`, `exdates_json` (`EXDATE` exclusions), and `tzid`.
+    *   Imports each `VEVENT` into `calendar_events`, resolving historical IANA `TZID` wall-clock timestamps across DST transitions via `Intl.DateTimeFormat` (falling back to calendar-level `X-WR-TIMEZONE` / `VTIMEZONE` `TZID` for floating `DATE-TIME` events), computing `end_timestamp` from `DURATION` when `DTEND` is omitted, titling untitled blocks `(Busy)`, and storing `uid`, `recurrence_id`, `rrule`, `exdates_json`, and `tzid`.
     *   Recurring `DAILY`, `WEEKLY`, `MONTHLY`, and `YEARLY` `RRULE`s (including positive and negative ordinal `BYDAY` rules such as `2TU`, `-1FR`, and `BYMONTH=11;BYDAY=4TH`) expand dynamically across any queried date range while suppressing excluded and overridden occurrences.
 
 ## Location
 
 ### Google Timeline
-*   **File Type**: JSON (`semanticSegments` or legacy `timelineObjects`)
+*   **File Type**: JSON (`semanticSegments`, legacy `timelineObjects`, and/or on-device `rawSignals`)
 *   **Data Processed**:
-    *   **Path & activity points**: Imported into `location` (`timestamp`, `lat`, `lng`, `altitude_meters`, `accuracy_meters`, `activity_type`).
+    *   **Path, activity & raw GPS points**: Imported into `location` (`timestamp`, `lat`, `lng`, `altitude_meters`, `accuracy_meters`, `activity_type`), handling combined `timelinePath` + `activity` segments and millimeter-accuracy `rawSignals` entries.
     *   **Place visits**: Imported into `place_visits` (`timestamp`, `end_timestamp`, `lat`, `lng`, `place_id`, `name`, `address`, `semantic_type`) so multi-day stays remain visible across every overlapped calendar day.
 
 ## Water
 
 ### Flume
 *   **File Type**: CSV
-*   **Detection**: Checks for columns `datetime` and `liters`.
-*   **Data Processed**: Imports into `water_daily` keyed by calendar `date` (`YYYY-MM-DD`) and `usage_liters`.
+*   **Detection**: Checks case-insensitively for `datetime` / `date_time` alongside `liters`, `gallons`, `water_usage_l`, or `water_usage_gal`.
+*   **Data Processed**: Imports into `water_daily` keyed by calendar `date` (`YYYY-MM-DD`) and `usage_liters` (converting US gallons via `1 gal = 3.785411784 L` and summing intraday hourly/minute buckets per calendar date).

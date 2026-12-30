@@ -53,4 +53,19 @@ test('SfcuImporter with Real Data', async (t) => {
         });
         assert.strictEqual(credit.data.amount_cents, 250000);
     });
+
+    await t.test('detects and maps standard bank CSV variants (Posting Date / Transaction Date + Amount + Balance)', () => {
+        const bankRows = [{
+            'Posting Date': '12/15/2025',
+            'Description': 'Coffee Roasters',
+            'Amount': '-6.75',
+            'Balance': '1420.25',
+            'Transaction ID': 'TX-991'
+        }];
+        assert.strictEqual(SfcuImporter.detect(bankRows), true);
+        const mapped = SfcuImporter.mapRow(bankRows[0]);
+        assert.strictEqual(mapped.data.amount_cents, -675);
+        assert.strictEqual(mapped.data.balance_cents, 142025);
+        assert.strictEqual(mapped.data.transaction_id, 'TX-991');
+    });
 });

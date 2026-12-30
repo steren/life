@@ -56,12 +56,14 @@ describe('CronometerImporter', () => {
         });
     });
 
-    it('should not fabricate zeros for nutrient columns absent from the export', () => {
-        const row = { 'Date': '2026-01-01', 'Completed': 'true', 'Energy (kcal)': '2000', 'Protein (g)': '' };
+    it('should preserve null for blank nutrient cells and omit absent columns without fabricating zeros', () => {
+        const row = { 'Date': '2026-01-01', 'Completed': 'TRUE', 'Energy (kcal)': '2000', 'Protein (g)': '', 'Alcohol (g)': '0' };
         const mapped = CronometerImporter.mapRow(row);
 
         assert.strictEqual(mapped.data.energy_kcal, 2000);
-        assert.strictEqual(mapped.data.protein_g, 0);
+        assert.strictEqual(mapped.data.completed, 1, 'Case-insensitive Completed=TRUE should map to 1');
+        assert.strictEqual(mapped.data.protein_g, null, 'Empty cell means unknown nutrient data, not 0 g');
+        assert.strictEqual(mapped.data.alcohol_g, 0, 'Explicit 0 remains 0');
         assert.ok(!('carbs_g' in mapped.data), 'Absent nutrient should be omitted, not set to 0');
     });
 
