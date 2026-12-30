@@ -1,4 +1,4 @@
-import { test, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { DiveLogImporter } from './dive-logs.js';
 
@@ -20,7 +20,7 @@ describe('DiveLogImporter', () => {
     });
 
     describe('mapRow', () => {
-        it('should map a valid row correctly', () => {
+        it('should map a valid row with resolved coordinates and separate bottom/surface temperatures', () => {
             const row = {
                 Number: '109',
                 Spot: 'Manta Heaven',
@@ -34,7 +34,8 @@ describe('DiveLogImporter', () => {
                 Center: 'Big Island Divers',
                 Divers: 'Steren + Anne + 5 plongeurs + mono',
                 '# divers': '8',
-                'Température fond': '24'
+                'Température fond': '24',
+                'Température surface': '26,5'
             };
 
             const result = DiveLogImporter.mapRow(row);
@@ -42,15 +43,18 @@ describe('DiveLogImporter', () => {
             assert.deepStrictEqual(result, {
                 table: 'dives',
                 data: {
-                    timestamp: new Date(2025, 7, 18).getTime(), // August is 7
+                    timestamp: new Date(2025, 7, 18).getTime(),
                     dive_number: 109,
                     spot: 'Manta Heaven',
                     city: 'Kona',
                     region: null,
                     country: 'USA',
+                    lat: 19.6399,
+                    lng: -155.9969,
                     max_depth_meters: 11.6,
                     duration_minutes: 50.0,
-                    water_temp_c: 24.0,
+                    bottom_temp_c: 24.0,
+                    surface_temp_c: 26.5,
                     dive_type: 'Exploration',
                     center: 'Big Island Divers',
                     divers: JSON.stringify(['Steren', 'Anne', '5 plongeurs', 'mono']),
@@ -58,6 +62,20 @@ describe('DiveLogImporter', () => {
                     note: 'Raies manta, cigale des mers'
                 }
             });
+        });
+
+        it('should prefer explicit Latitude and Longitude columns when present', () => {
+            const row = {
+                Date: '18/08/2025',
+                Spot: 'Custom Reef',
+                Latitude: '19,7123',
+                Longitude: '-156,0456',
+                'Depth (m)': '18',
+                'Time (min)': '45'
+            };
+            const result = DiveLogImporter.mapRow(row);
+            assert.strictEqual(result.data.lat, 19.7123);
+            assert.strictEqual(result.data.lng, -156.0456);
         });
 
         it('should handle missing city or country cleanly', () => {
@@ -73,6 +91,8 @@ describe('DiveLogImporter', () => {
             assert.strictEqual(result.data.spot, 'Blue Hole');
             assert.strictEqual(result.data.city, null);
             assert.strictEqual(result.data.country, 'Belize');
+            assert.strictEqual(result.data.lat, 17.316);
+            assert.strictEqual(result.data.lng, -87.5351);
         });
 
         it('should return null for invalid date', () => {

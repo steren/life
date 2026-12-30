@@ -7,7 +7,6 @@ import { CSVParser } from '../../utils/csv-parser.js';
 
 test('WithingsImporter', async (t) => {
 
-    // Helper to load and parse a sample file
     const loadSample = (filename) => {
         const samplePath = path.resolve(import.meta.dirname, `../../../data-samples/health/withings/${filename}`);
         const content = fs.readFileSync(samplePath, 'utf-8');
@@ -22,15 +21,31 @@ test('WithingsImporter', async (t) => {
         });
 
         await t.test('maps weight row correctly', () => {
-            // "2025-01-01 08:00:00",74.98,12.5,3.2,59.8,43.5,
             const row = rows[0];
             const result = WithingsImporter.mapRow(row);
 
             assert.strictEqual(result.table, 'weight');
             assert.strictEqual(result.data.weight_kg, 74.98);
-            // Verify timestamp is parsed correctly
             const expectedTime = new Date("2025-01-01 08:00:00").getTime();
             assert.strictEqual(result.data.timestamp, expectedTime);
+        });
+    });
+
+    await t.test('Steps Data', async (t) => {
+        const rows = loadSample('aggregates_steps.csv');
+
+        await t.test('detects steps data', () => {
+            assert.ok(WithingsImporter.detect(rows));
+        });
+
+        await t.test('maps steps row to calendar date without UTC shifting', () => {
+            const row = rows[0]; // 2026-01-11,272
+            const result = WithingsImporter.mapRow(row);
+
+            assert.strictEqual(result.table, 'steps');
+            assert.strictEqual(result.data.date, '2026-01-11');
+            assert.strictEqual(result.data.count, 272);
+            assert.strictEqual(result.data.type, 'Daily Aggregate');
         });
     });
 
@@ -42,17 +57,16 @@ test('WithingsImporter', async (t) => {
         });
 
         await t.test('maps sleep row correctly', () => {
-            // 2025-01-01T06:56:55.687Z,2025-01-01T16:14:00.000Z,15887,7944,7944,1650,...
             const row = rows[0];
             const result = WithingsImporter.mapRow(row);
 
             assert.strictEqual(result.table, 'sleep');
-            // total sleep = (15887 + 7944 + 7944) / 3600 = 8.83
             assert.strictEqual(result.data.duration_hours, 8.83);
             assert.strictEqual(result.data.light_seconds, 15887);
             assert.strictEqual(result.data.deep_seconds, 7944);
             assert.strictEqual(result.data.rem_seconds, 7944);
             assert.strictEqual(result.data.awake_seconds, 1650);
+            assert.ok('average_heart_rate_bpm' in result.data);
 
             const expectedTime = new Date("2025-01-01T16:14:00.000Z").getTime();
             assert.strictEqual(result.data.timestamp, expectedTime);
@@ -66,18 +80,17 @@ test('WithingsImporter', async (t) => {
             assert.ok(WithingsImporter.detect(rows));
         });
 
-        await t.test('maps activities row correctly', () => {
-            // 2025-01-07T08:28:43-08:00,Walking,...
+        await t.test('maps activities row with unit-suffixed columns', () => {
             const row = rows[0];
             const result = WithingsImporter.mapRow(row);
 
             assert.strictEqual(result.table, 'activities');
             assert.strictEqual(result.data.steps, 318);
             assert.strictEqual(result.data.type, 'Walking');
-            assert.strictEqual(result.data.distance, 277);
-            assert.strictEqual(result.data.calories, 18);
-            assert.strictEqual(result.data.elevation, 5);
-            assert.strictEqual(result.data.hr_average, 0);
+            assert.strictEqual(result.data.distance_meters, 277);
+            assert.strictEqual(result.data.calories_kcal, 18);
+            assert.strictEqual(result.data.elevation_meters, 5);
+            assert.strictEqual(result.data.hr_average_bpm, 0);
 
             const expectedTime = new Date("2025-01-07T08:28:43-08:00").getTime();
             assert.strictEqual(result.data.timestamp, expectedTime);
@@ -95,8 +108,7 @@ test('WithingsImporter', async (t) => {
         });
 
         await t.test('maps bp row correctly', () => {
-            // "2026-01-10 18:30:00",70,120,80,
-            const row = rows[1]; // Second row has valid BP data
+            const row = rows[1];
             const result = WithingsImporter.mapRow(row);
 
             assert.strictEqual(result.table, 'heart');
@@ -117,7 +129,6 @@ test('WithingsImporter', async (t) => {
         });
 
         await t.test('maps height row correctly', () => {
-            // "2026-01-01 12:00:00",1.75,
             const row = rows[0];
             const result = WithingsImporter.mapRow(row);
 
@@ -137,7 +148,6 @@ test('WithingsImporter', async (t) => {
         });
 
         await t.test('maps body temp row correctly', () => {
-            // "2026-01-10 08:05:00",36.6
             const row = rows[0];
             const result = WithingsImporter.mapRow(row);
 
@@ -152,7 +162,6 @@ test('WithingsImporter', async (t) => {
     await t.test('Data preservation', async (t) => {
         await t.test('keeps heart-rate-only measurements from bp.csv', () => {
             const rows = loadSample('bp.csv');
-            // "2026-01-10 08:30:00",65,,, -> heart rate only, no BP
             const hrOnlyRow = rows[0];
             const result = WithingsImporter.mapRow(hrOnlyRow);
 

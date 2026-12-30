@@ -61,7 +61,7 @@ export class EnergyView extends DataView {
 
     /**
      * Stacked chart of the daily cost of electricity and gas.
-     * Merges electricity_grid_daily.cost and gas_daily.cost by day.
+     * Aggregates electricity_hourly.cost_usd and gas_daily.cost_usd by local day.
      */
     async renderDailyCostChart(startDate, endDate) {
         const chartCard = this.querySelector('chart-card[chart-id="energy-cost-chart"]');
@@ -70,15 +70,15 @@ export class EnergyView extends DataView {
         const costByDay = new Map();
         const addCosts = (rows, key) => {
             rows.forEach(row => {
-                if (row.cost == null) return;
+                if (row.cost_usd == null) return;
                 const dayTs = new Date(row.timestamp).setHours(0, 0, 0, 0);
                 const entry = costByDay.get(dayTs) || { timestamp: dayTs, electricity_cost: null, gas_cost: null };
-                entry[key] = (entry[key] || 0) + row.cost;
+                entry[key] = (entry[key] || 0) + row.cost_usd;
                 costByDay.set(dayTs, entry);
             });
         };
 
-        addCosts(dataRepository.getTimeSeriesData('electricity_grid_daily', startDate, endDate, 'ASC'), 'electricity_cost');
+        addCosts(dataRepository.getTimeSeriesData('electricity_hourly', startDate, endDate, 'ASC'), 'electricity_cost');
         addCosts(dataRepository.getTimeSeriesData('gas_daily', startDate, endDate, 'ASC'), 'gas_cost');
 
         const data = Array.from(costByDay.values())

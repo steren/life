@@ -118,18 +118,24 @@ async function main() {
             if (demo) {
                 // Seed demo accounts using shared query helper
                 const accounts = [
-                    { id: 1, name: "SFCU Checking", balance: 5432.10, type: "checking", source: "demo" },
-                    { id: 2, name: "Savings", balance: 12000.50, type: "savings", source: "demo" },
-                    { id: 3, name: "401k", balance: 85000.00, type: "retirement", source: "demo" },
-                    { id: 4, name: "Crypto Wallet", balance: 3200.00, type: "sellable_asset", source: "demo" }
+                    { id: 1, name: "SFCU Checking", account_number: "******3444", type: "checking", currency: "USD", balance_cents: 543210, source: "demo" },
+                    { id: 2, name: "Savings", account_number: null, type: "savings", currency: "USD", balance_cents: 1200050, source: "demo" },
+                    { id: 3, name: "401k", account_number: null, type: "retirement", currency: "USD", balance_cents: 8500000, source: "demo" },
+                    { id: 4, name: "Crypto Wallet", account_number: null, type: "sellable_asset", currency: "USD", balance_cents: 320000, source: "demo" }
                 ];
                 dbService.query('BEGIN TRANSACTION');
                 for (const acc of accounts) {
                     const existing = dbService.query('SELECT id FROM accounts WHERE id = ?', [acc.id]);
                     if (existing.length > 0) {
-                        dbService.query('UPDATE accounts SET name = ?, balance = ?, type = ?, source = ? WHERE id = ?', [acc.name, acc.balance, acc.type, acc.source, acc.id]);
+                        dbService.query(
+                            'UPDATE accounts SET name = ?, account_number = ?, type = ?, currency = ?, balance_cents = ?, source = ? WHERE id = ?',
+                            [acc.name, acc.account_number, acc.type, acc.currency, acc.balance_cents, acc.source, acc.id]
+                        );
                     } else {
-                        dbService.query('INSERT INTO accounts (id, name, balance, type, source) VALUES (?, ?, ?, ?, ?)', [acc.id, acc.name, acc.balance, acc.type, acc.source]);
+                        dbService.query(
+                            'INSERT INTO accounts (id, name, account_number, type, currency, balance_cents, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                            [acc.id, acc.name, acc.account_number, acc.type, acc.currency, acc.balance_cents, acc.source]
+                        );
                     }
                 }
                 dbService.query('COMMIT');

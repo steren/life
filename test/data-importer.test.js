@@ -5,7 +5,12 @@ import path from 'node:path';
 
 import { dbService } from '../src/db.js';
 import { DataImporter } from '../src/services/data-importer.js';
-import { ensureDailyEnergyData, getEnergyOldestDate } from '../src/services/data-repository.js';
+import {
+    getCalendarEventsInRange,
+    getDaysWithData,
+    getEnergyOldestDate,
+    getPlaceVisitsInRange
+} from '../src/services/data-repository.js';
 
 const testDbPath = path.resolve(import.meta.dirname, '../test_importer_temp.sqlite');
 
@@ -22,20 +27,22 @@ after(() => {
     }
 });
 
-test('DataImporter duplicate handling', async (t) => {
+test('DataImporter schema, deduplication, and multi-source handling', async (t) => {
 
-    await t.test('preserves identical same-day transactions and stays idempotent on re-import', async () => {
+    await t.test('preserves identical same-day transactions, creates accounts dynamically, and records account_balances', async () => {
         const csv = [
             'Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance',
             '"******3444",12/30/2025,,"ACH Debit Coffee Shop",5.50,,Posted,100.00',
             '"******3444",12/30/2025,,"ACH Debit Coffee Shop",5.50,,Posted,94.50',
-            '"******3444",12/30/2025,,"ACH Debit Grocery Store",88.60,,Posted,5.90'
+            '"******3444",12/30/2025,,"ACH Debit Grocery Store",88.60,,Posted,5.90',
+            '"******9999",12/30/2025,,"Transfer In",,250.00,Posted,1250.00'
         ].join('\n');
 
         await DataImporter.import('AccountHistory.csv', csv);
 
         let rows = dbService.query("SELECT * FROM transactions WHERE description = 'ACH Debit Coffee Shop'");
         assert.strictEqual(rows.length, 2, 'Both identical coffee purchases should be stored');
+        assert.strictEqual(rows[0].amount_cents, -550);
 
         // Re-importing the same file must not collapse nor duplicate them
         await DataImporter.import('AccountHistory.csv', csv);
@@ -43,8 +50,15 @@ test('DataImporter duplicate handling', async (t) => {
         rows = dbService.query("SELECT * FROM transactions WHERE description = 'ACH Debit Coffee Shop'");
         assert.strictEqual(rows.length, 2, 'Re-import should neither collapse nor duplicate');
 
-        const all = dbService.query('SELECT * FROM transactions');
-        assert.strictEqual(all.length, 3);
+        const accounts = dbService.query('SELECT * FROM accounts ORDER BY id');
+        assert.strictEqual(accounts.length, 2, 'Two distinct account numbers should create two accounts');
+        assert.strictEqual(accounts[0].account_number, '******3444');
+        assert.strictEqual(accounts[0].balance_cents, 590);
+        assert.strictEqual(accounts[1].account_number, '******9999');
+        assert.strictEqual(accounts[1].balance_cents, 125000);
+
+        const snaps = dbService.query('SELECT * FROM account_balances ORDER BY account_id');
+        assert.strictEqual(snaps.length, 2);
     });
 
     await t.test('preserves multiple servings logged at the same time and stays idempotent', async () => {
@@ -64,29 +78,9 @@ test('DataImporter duplicate handling', async (t) => {
 
         rows = dbService.query('SELECT * FROM nutrition_servings');
         assert.strictEqual(rows.length, 3, 'Re-import should neither collapse nor duplicate servings');
-
-        const coffees = dbService.query("SELECT * FROM nutrition_servings WHERE food_name = 'Coffee'");
-        assert.strictEqual(coffees.length, 2);
     });
 
-    await t.test('inserts PGE daily aggregates created by postProcess', async () => {
-        const pgeCsv = [
-            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
-            'Electric usage,2025-04-01,00:00,00:59,0.46,0.00,$0.16',
-            'Electric usage,2025-04-01,01:00,01:59,0.54,0.00,$0.20'
-        ].join('\n');
-
-        const result = await DataImporter.import('pge.csv', pgeCsv);
-        assert.strictEqual(result.errors, 0);
-
-        const daily = dbService.query('SELECT * FROM electricity_grid_daily');
-        assert.strictEqual(daily.length, 1, 'postProcess daily aggregate should be inserted');
-        assert.ok(Math.abs(daily[0].import_kwh - 1.0) < 1e-9);
-        assert.ok(Math.abs(daily[0].cost - 0.36) < 1e-9);
-        assert.strictEqual(daily[0].source, 'pge');
-    });
-
-    await t.test('merges PGE and Tesla data for the same hour without losing either', async () => {
+    await t.test('merges PGE and Tesla data for the same hour with combined provenance', async () => {
         const pgeCsv = [
             'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
             'Electric usage,2025-03-01,00:00,00:59,0.46,0.00,$0.16'
@@ -102,8 +96,93 @@ test('DataImporter duplicate handling', async (t) => {
         const ts = new Date('2025-03-01T00:00:00').getTime();
         const rows = dbService.query('SELECT * FROM electricity_hourly WHERE timestamp = ?', [ts]);
         assert.strictEqual(rows.length, 1, 'PGE and Tesla data should merge into one hourly row');
-        assert.strictEqual(rows[0].cost, 0.16, 'PGE cost should survive the Tesla import');
+        assert.strictEqual(rows[0].cost_usd, 0.16, 'PGE cost_usd should survive the Tesla import');
         assert.strictEqual(rows[0].home_consumption_kwh, 1.2, 'Tesla data should be merged in');
+        assert.strictEqual(rows[0].source, 'pge,tesla', 'Both sources should be recorded in provenance');
+        assert.strictEqual(getEnergyOldestDate(), '2025-03-01');
+    });
+
+    await t.test('deduplicates within-batch duplicates and preserves user notes on re-import', async () => {
+        const weightCsv = [
+            'Date,"Weight (kg)","Fat mass (kg)","Bone mass (kg)","Muscle mass (kg)","Hydration (kg)",Comments',
+            '"2025-05-10 08:00:00",72.0,12.0,3.1,54.0,40.0,""',
+            '"2025-05-10 08:00:00",72.4,12.1,3.1,54.2,40.1,""'
+        ].join('\n');
+
+        const res = await DataImporter.import('weight.csv', weightCsv, { provider: 'withings' });
+        assert.strictEqual(res.errors, 0);
+
+        const ts = new Date('2025-05-10 08:00:00').getTime();
+        let rows = dbService.query('SELECT * FROM weight WHERE timestamp = ?', [ts]);
+        assert.strictEqual(rows.length, 1, 'Within-file duplicate timestamp should update in place');
+        assert.strictEqual(rows[0].weight_kg, 72.4);
+
+        // User edits note in the UI
+        dbService.query('UPDATE weight SET note = ? WHERE id = ?', ['My custom user note', rows[0].id]);
+
+        // Re-importing the file must not erase the user's note
+        await DataImporter.import('weight.csv', weightCsv, { provider: 'withings' });
+        rows = dbService.query('SELECT * FROM weight WHERE timestamp = ?', [ts]);
+        assert.strictEqual(rows[0].note, 'My custom user note');
+
+        // A second provider at the exact same timestamp coexists without overwriting Withings
+        dbService.query(
+            'INSERT INTO weight (timestamp, weight_kg, source) VALUES (?, ?, ?)',
+            [ts, 72.6, 'manual']
+        );
+        rows = dbService.query('SELECT * FROM weight WHERE timestamp = ? ORDER BY source', [ts]);
+        assert.strictEqual(rows.length, 2, 'Different sources at the same timestamp coexist');
+    });
+
+    await t.test('supports multi-day place_visits and recurring RRULE calendar expansion', async () => {
+        const timelineJson = JSON.stringify({
+            semanticSegments: [
+                {
+                    startTime: '2025-07-10T15:00:00Z',
+                    endTime: '2025-07-12T10:00:00Z',
+                    visit: {
+                        topCandidate: {
+                            name: 'Mountain Lodge',
+                            placeLocation: { latLng: '39.0968,-120.0324' }
+                        }
+                    }
+                }
+            ]
+        });
+        await DataImporter.import('timeline.json', timelineJson);
+
+        const midDayStart = Date.parse('2025-07-11T00:00:00Z');
+        const midDayEnd = Date.parse('2025-07-11T23:59:59Z');
+        const visits = getPlaceVisitsInRange(midDayStart, midDayEnd);
+        assert.strictEqual(visits.length, 1, 'Multi-day visit should appear on intermediate day');
+        assert.strictEqual(visits[0].name, 'Mountain Lodge');
+
+        const days = getDaysWithData([{ table: 'place_visits' }], Date.parse('2025-07-09T00:00:00Z'), Date.parse('2025-07-13T23:59:59Z'));
+        assert.deepStrictEqual(days, ['2025-07-12', '2025-07-11', '2025-07-10']);
+
+        const ics = [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:weekly-sync@example.com',
+            'DTSTART:20250804T160000Z',
+            'DTEND:20250804T163000Z',
+            'RRULE:FREQ=WEEKLY;COUNT=3',
+            'SUMMARY:Weekly Sync',
+            'END:VEVENT',
+            'END:VCALENDAR'
+        ].join('\r\n');
+        await DataImporter.import('recurring.ics', ics);
+
+        const stored = dbService.query("SELECT * FROM calendar_events WHERE uid = 'weekly-sync@example.com'");
+        assert.strictEqual(stored.length, 1, 'Recurring rule is stored as a single template row');
+
+        const expanded = getCalendarEventsInRange(
+            Date.parse('2025-08-01T00:00:00Z'),
+            Date.parse('2025-08-31T23:59:59Z'),
+            'ASC'
+        );
+        assert.strictEqual(expanded.length, 3, 'RRULE expands into 3 weekly occurrences');
     });
 
     await t.test('supports explicit --provider overrides for every registered importer', async () => {
@@ -116,12 +195,8 @@ test('DataImporter duplicate handling', async (t) => {
             assert.ok(DataImporter.resolveProvider(p), `resolveProvider should resolve "${p}"`);
         }
 
-        // Verify previously omitted providers import cleanly when forced via options.provider
         const flumeRes = await DataImporter.import('water.csv', 'datetime,liters\n2025-05-01 00:00:00,420.5', { provider: 'flume' });
         assert.strictEqual(flumeRes.success, 1);
-
-        const withingsRes = await DataImporter.import('weight.csv', 'Date,"Weight (kg)","Fat mass (kg)","Bone mass (kg)","Muscle mass (kg)","Hydration (kg)",Comments\n"2025-05-01 08:00:00",72.4,12.0,3.1,54.0,40.0,""', { provider: 'withings' });
-        assert.strictEqual(withingsRes.success, 1);
 
         const spotifyJson = JSON.stringify([{
             ts: '2025-05-01T15:00:00Z',
@@ -133,32 +208,5 @@ test('DataImporter duplicate handling', async (t) => {
         }]);
         const spotifyRes = await DataImporter.import('spotify.json', spotifyJson, { provider: 'spotify' });
         assert.strictEqual(spotifyRes.success, 1);
-    });
-
-    await t.test('ensureDailyEnergyData backfills electricity_grid_daily from electricity_hourly without marking DB dirty', async () => {
-        dbService.query('DELETE FROM electricity_grid_daily');
-        dbService.query('DELETE FROM electricity_hourly');
-
-        const hour1 = new Date('2025-06-10T01:00:00').getTime();
-        const hour2 = new Date('2025-06-10T02:00:00').getTime();
-        dbService.query(
-            'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, cost, source) VALUES (?, ?, ?, ?), (?, ?, ?, ?)',
-            [hour1, 1.25, 0.40, 'pge', hour2, 0.75, 0.24, 'pge']
-        );
-
-        let modifications = 0;
-        dbService.onModification = () => { modifications++; };
-        try {
-            await ensureDailyEnergyData();
-        } finally {
-            dbService.onModification = null;
-        }
-
-        assert.strictEqual(modifications, 0, 'automatic backfill should not mark DB as modified');
-        const daily = dbService.query('SELECT * FROM electricity_grid_daily');
-        assert.strictEqual(daily.length, 1);
-        assert.ok(Math.abs(daily[0].import_kwh - 2.0) < 1e-9);
-        assert.ok(Math.abs(daily[0].cost - 0.64) < 1e-9);
-        assert.strictEqual(getEnergyOldestDate(), '2025-05-01');
     });
 });

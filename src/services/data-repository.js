@@ -1,4 +1,6 @@
 import { dbService } from '../db.js';
+import { dayStartTs, formatLocalDate, parseLocalDate, toDayKey } from '../utils/day-range.js';
+import { expandRecurringEvent } from '../utils/rrule.js';
 
 export function getTables() {
     return dbService.getTables();
@@ -6,7 +8,6 @@ export function getTables() {
 
 /**
  * Generic query execution for raw data views or complex edge cases.
- * Try to avoid using this directly in views if a specific method can be created.
  */
 export function executeQuery(query, params = []) {
     return dbService.query(query, params);
@@ -36,6 +37,10 @@ export function getTableColumns(tableName) {
     return dbService.query(`PRAGMA table_info("${tableName}")`);
 }
 
+function tableHasColumn(tableName, colName) {
+    return getTableColumns(tableName).some(c => c.name === colName);
+}
+
 /**
  * Inserts a single record. Column names are validated against the table
  * schema before being interpolated into the statement.
@@ -60,19 +65,11 @@ export function insertRecord(tableName, data) {
 // --- Raw data explorer ---
 
 // Column names that hold the date of a row, by order of preference.
-const DATE_COLUMNS = ['timestamp', 'time', 'date', 'time_watched', 'created_at', 'datetime'];
+const DATE_COLUMNS = ['timestamp', 'date', 'time', 'time_watched', 'created_at', 'datetime'];
 
 /**
  * Reads one page of a table, most recent rows first when the table has a date
- * column. Only the requested page is read from the database, and the total
- * number of matching rows is returned so the caller can render page controls.
- * @param {string} tableName
- * @param {object} [options]
- * @param {string} [options.startDate] 'YYYY-MM-DD', only with endDate
- * @param {string} [options.endDate] 'YYYY-MM-DD', only with startDate
- * @param {number} [options.page] 1-based page number, clamped to the last page
- * @param {number} [options.pageSize] rows per page
- * @returns {{rows: object[], dateColumn: string|null, totalRows: number, page: number, pageCount: number, offset: number}}
+ * column.
  */
 export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize = 100 } = {}) {
     const columnNames = getTableColumns(tableName).map(c => c.name);
@@ -86,9 +83,12 @@ export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize
     const params = [];
     if (dateColumn && startDate && endDate) {
         where = ` WHERE "${dateColumn}" >= ? AND "${dateColumn}" <= ?`;
-        // Local day boundaries
-        params.push(new Date(startDate + 'T00:00:00').getTime());
-        params.push(new Date(endDate + 'T23:59:59.999').getTime());
+        if (dateColumn === 'date') {
+            params.push(startDate, endDate);
+        } else {
+            params.push(new Date(startDate + 'T00:00:00').getTime());
+            params.push(new Date(endDate + 'T23:59:59.999').getTime());
+        }
     }
 
     const countRows = dbService.query(`SELECT COUNT(*) AS count FROM "${tableName}"${where}`, params);
@@ -113,10 +113,13 @@ export function getAccounts() {
     return dbService.query('SELECT * FROM accounts');
 }
 
-export function getTransactions({ accountId, startDate, endDate, limit = 50 } = {}) {
-    let query = 'SELECT * FROM transactions';
-    let params = [];
-    let conditions = [];
+export function getAccountBalances({ accountId, startDate, endDate } = {}) {
+    const tables = getTables();
+    if (!tables.includes('account_balances')) return [];
+
+    let query = 'SELECT * FROM account_balances';
+    const params = [];
+    const conditions = [];
 
     if (accountId) {
         conditions.push('account_id = ?');
@@ -125,11 +128,32 @@ export function getTransactions({ accountId, startDate, endDate, limit = 50 } = 
 
     if (startDate && endDate) {
         conditions.push('timestamp >= ? AND timestamp <= ?');
-        // Ensure local day boundaries
-        const startTs = new Date(startDate + 'T00:00:00').getTime();
-        const endTs = new Date(endDate + 'T23:59:59.999').getTime();
-        params.push(startTs);
-        params.push(endTs);
+        params.push(new Date(startDate + 'T00:00:00').getTime());
+        params.push(new Date(endDate + 'T23:59:59.999').getTime());
+    }
+
+    if (conditions.length > 0) {
+        query += ' WHERE ' + conditions.join(' AND ');
+    }
+
+    query += ' ORDER BY timestamp ASC';
+    return dbService.query(query, params);
+}
+
+export function getTransactions({ accountId, startDate, endDate, limit = 50 } = {}) {
+    let query = 'SELECT * FROM transactions';
+    const params = [];
+    const conditions = [];
+
+    if (accountId) {
+        conditions.push('account_id = ?');
+        params.push(accountId);
+    }
+
+    if (startDate && endDate) {
+        conditions.push('timestamp >= ? AND timestamp <= ?');
+        params.push(new Date(startDate + 'T00:00:00').getTime());
+        params.push(new Date(endDate + 'T23:59:59.999').getTime());
     }
 
     if (conditions.length > 0) {
@@ -148,32 +172,50 @@ export function getTransactions({ accountId, startDate, endDate, limit = 50 } = 
 // --- Energy ---
 
 export function getEnergyOldestDate() {
-    // Check standard tables
     const tables = getTables();
-    let minDates = [];
+    const minDates = [];
 
-    const checkTable = (tbl) => {
-        if (tables.includes(tbl)) {
-            const res = dbService.query(`SELECT MIN(timestamp) as min_time FROM "${tbl}"`);
-            if (res.length > 0 && res[0].min_time) minDates.push(res[0].min_time);
+    if (tables.includes('electricity_hourly')) {
+        const res = dbService.query('SELECT MIN(timestamp) AS min_time FROM electricity_hourly');
+        if (res.length > 0 && res[0].min_time) {
+            minDates.push(formatLocalDate(res[0].min_time));
         }
-    };
+    }
 
-    checkTable('electricity_hourly');
-    checkTable('electricity_grid_daily');
-    checkTable('gas_daily');
-    checkTable('water_daily');
+    for (const tbl of ['gas_daily', 'water_daily']) {
+        if (tables.includes(tbl)) {
+            const res = dbService.query(`SELECT MIN(date) AS min_date FROM "${tbl}"`);
+            if (res.length > 0 && res[0].min_date) {
+                minDates.push(res[0].min_date);
+            }
+        }
+    }
 
-    if (minDates.length === 0) return new Date().toISOString().split('T')[0];
-
-    minDates.sort((a, b) => a - b);
-    return new Date(minDates[0]).toISOString().split('T')[0];
+    const valid = minDates.filter(Boolean).sort();
+    if (valid.length === 0) return formatLocalDate(new Date());
+    return valid[0];
 }
 
 export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC') {
+    const tables = getTables();
+    if (!tables.includes(tableName)) return [];
+
+    if (tableHasColumn(tableName, 'date') && !tableHasColumn(tableName, 'timestamp')) {
+        let query = `SELECT * FROM "${tableName}"`;
+        const params = [];
+        if (startDate && endDate) {
+            query += ' WHERE date >= ? AND date <= ?';
+            params.push(startDate, endDate);
+        }
+        query += ` ORDER BY date ${orderBy}`;
+        return dbService.query(query, params).map(row => ({
+            ...row,
+            timestamp: parseLocalDate(row.date).getTime()
+        }));
+    }
+
     let startTs = null;
     let endTs = null;
-
     if (startDate && endDate) {
         startTs = new Date(startDate + 'T00:00:00').getTime();
         endTs = new Date(endDate + 'T23:59:59.999').getTime();
@@ -183,74 +225,112 @@ export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC'
 }
 
 /**
- * Same as getTimeSeriesData but takes Unix timestamps in milliseconds.
- * Useful to fetch an exact slice of a range (e.g. paginated loading).
+ * Expands a place_visits row into the UTC day keys ('YYYY-MM-DD') it overlaps
+ * within [rangeStartTs, rangeEndTs].
+ */
+export function expandPlaceVisitDays(visit, rangeStartTs, rangeEndTs) {
+    const visitStart = visit.timestamp;
+    const visitEnd = visit.end_timestamp && visit.end_timestamp >= visitStart
+        ? visit.end_timestamp
+        : visitStart;
+
+    const clampedStart = rangeStartTs != null ? Math.max(visitStart, rangeStartTs) : visitStart;
+    const clampedEnd = rangeEndTs != null ? Math.min(visitEnd, rangeEndTs) : visitEnd;
+    if (clampedEnd < clampedStart) return [];
+
+    const days = [];
+    let cursor = dayStartTs(toDayKey(clampedStart));
+    const lastDayStart = dayStartTs(toDayKey(clampedEnd));
+    while (cursor <= lastDayStart) {
+        days.push(toDayKey(cursor));
+        cursor += 86400000;
+    }
+    return days;
+}
+
+export function getPlaceVisitsInRange(startTs, endTs, orderBy = 'DESC') {
+    const tables = getTables();
+    if (!tables.includes('place_visits')) return [];
+
+    if (startTs == null || endTs == null) {
+        return dbService.query(`SELECT * FROM place_visits ORDER BY timestamp ${orderBy}`);
+    }
+
+    return dbService.query(
+        `SELECT * FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? ORDER BY timestamp ${orderBy}`,
+        [endTs, startTs]
+    );
+}
+
+export function getCalendarEventsInRange(startTs, endTs, orderBy = 'DESC') {
+    const tables = getTables();
+    if (!tables.includes('calendar_events')) return [];
+
+    if (startTs == null || endTs == null) {
+        return dbService.query(`SELECT * FROM calendar_events ORDER BY timestamp ${orderBy}`);
+    }
+
+    const singleEvents = dbService.query(
+        "SELECT * FROM calendar_events WHERE (rrule IS NULL OR rrule = '') AND timestamp >= ? AND timestamp <= ?",
+        [startTs, endTs]
+    );
+
+    const recurringTemplates = dbService.query(
+        "SELECT * FROM calendar_events WHERE rrule IS NOT NULL AND rrule != '' AND timestamp <= ?",
+        [endTs]
+    );
+
+    const expanded = [...singleEvents];
+    for (const tmpl of recurringTemplates) {
+        expanded.push(...expandRecurringEvent(tmpl, startTs, endTs));
+    }
+
+    expanded.sort((a, b) => orderBy.toUpperCase() === 'DESC' ? b.timestamp - a.timestamp : a.timestamp - b.timestamp);
+    return expanded;
+}
+
+/**
+ * Fetches rows within a Unix-ms timestamp slice [startTs, endTs].
+ * Supports calendar-date tables (anchoring each date at 12:00 UTC so it maps
+ * uniquely to its 'YYYY-MM-DD' day key) and RRULE-expanded calendar_events.
  */
 export function getTimestampRangeData(tableName, startTs, endTs, orderBy = 'ASC') {
     const tables = getTables();
     if (!tables.includes(tableName)) return [];
 
+    if (tableName === 'calendar_events' && startTs != null && endTs != null) {
+        return getCalendarEventsInRange(startTs, endTs, orderBy);
+    }
+
+    if (tableHasColumn(tableName, 'date') && !tableHasColumn(tableName, 'timestamp')) {
+        let query = `SELECT * FROM "${tableName}"`;
+        const params = [];
+        if (startTs != null && endTs != null) {
+            query += ' WHERE date >= ? AND date <= ?';
+            params.push(toDayKey(startTs), toDayKey(endTs));
+        }
+        query += ` ORDER BY date ${orderBy}`;
+        const rows = dbService.query(query, params).map(row => ({
+            ...row,
+            timestamp: Date.parse(`${row.date}T12:00:00.000Z`)
+        }));
+        if (startTs != null && endTs != null) {
+            return rows.filter(r => r.timestamp >= startTs && r.timestamp <= endTs);
+        }
+        return rows;
+    }
+
     let query = `SELECT * FROM "${tableName}"`;
-    let params = [];
+    const params = [];
 
     if (startTs != null && endTs != null) {
-        query += ` WHERE timestamp >= ? AND timestamp <= ?`;
-        params.push(startTs);
-        params.push(endTs);
+        query += ' WHERE timestamp >= ? AND timestamp <= ?';
+        params.push(startTs, endTs);
     }
 
     query += ` ORDER BY timestamp ${orderBy}`;
 
     return dbService.query(query, params);
-}
-
-export async function ensureDailyEnergyData() {
-    const tables = getTables();
-    if (!tables.includes('electricity_hourly') || !tables.includes('electricity_grid_daily')) return;
-
-    // Check if daily data exists
-    const dailyCount = dbService.query('SELECT COUNT(*) as c FROM electricity_grid_daily')[0].c;
-    if (dailyCount > 0) return;
-
-    // Check if hourly data exists
-    const hourlyData = dbService.query('SELECT timestamp, grid_import_kwh, cost, source FROM electricity_hourly WHERE grid_import_kwh IS NOT NULL OR cost IS NOT NULL');
-    if (hourlyData.length === 0) return;
-
-    console.log('Backfilling electricity_grid_daily from electricity_hourly data...');
-
-    const dailyMap = new Map();
-    for (const item of hourlyData) {
-        const day = new Date(item.timestamp);
-        day.setHours(0, 0, 0, 0);
-        const dayTimestamp = day.getTime();
-
-        const entry = dailyMap.get(dayTimestamp) || { import_kwh: 0, cost: 0, source: item.source || null };
-        entry.import_kwh += item.grid_import_kwh || 0;
-        entry.cost += item.cost || 0;
-        if (!entry.source && item.source) entry.source = item.source;
-        dailyMap.set(dayTimestamp, entry);
-    }
-
-    if (dailyMap.size > 0) {
-        const previousSuppress = dbService.suppressModificationEvents;
-        dbService.suppressModificationEvents = true;
-        dbService.query('BEGIN TRANSACTION');
-        try {
-            for (const [timestamp, entry] of dailyMap.entries()) {
-                dbService.query(
-                    'INSERT INTO electricity_grid_daily (timestamp, import_kwh, cost, source) VALUES (?, ?, ?, ?)',
-                    [timestamp, entry.import_kwh, entry.cost, entry.source]
-                );
-            }
-            dbService.query('COMMIT');
-            console.log(`Backfilled ${dailyMap.size} daily records.`);
-        } catch (e) {
-            dbService.query('ROLLBACK');
-            console.error('Failed to backfill daily energy data', e);
-        } finally {
-            dbService.suppressModificationEvents = previousSuppress;
-        }
-    }
 }
 
 // --- Map ---
@@ -259,28 +339,22 @@ export function getSpatialData(tableName, startDate, endDate, limit = 2000) {
     const tables = getTables();
     if (!tables.includes(tableName)) return [];
 
-    // We need to inspect columns to find lat/lng, similar to the view logic.
-    // Or we can just select *, but selecting specific columns is more efficient if we knew them.
-    // For now, let's select * to allow the consumer to logic it out, or we replicates the logic here?
-    // Let's rely on the View to identify columns, but perform the query here.
-    // Actually, the MapView logic "Heuristic to find lat/lng" relies on column names.
-    // Let's just return all rows for the date range.
-
     let query = `SELECT * FROM "${tableName}"`;
-    let params = [];
+    const params = [];
 
     if (startDate && endDate) {
-        // Assume timestamp column exists if we are filtering by it.
-        // But we should verify. 
-        // For now, assume yes as per schema.
-        query += ` WHERE timestamp >= ? AND timestamp <= ?`;
         const startTs = new Date(startDate + 'T00:00:00').getTime();
         const endTs = new Date(endDate + 'T23:59:59.999').getTime();
-        params.push(startTs);
-        params.push(endTs);
+        if (tableName === 'place_visits') {
+            query += ' WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
+            params.push(endTs, startTs);
+        } else {
+            query += ' WHERE timestamp >= ? AND timestamp <= ?';
+            params.push(startTs, endTs);
+        }
     }
 
-    query += ` ORDER BY timestamp DESC`; // usually we want latest
+    query += ' ORDER BY timestamp DESC';
     if (limit) query += ` LIMIT ${limit}`;
 
     return dbService.query(query, params);
@@ -294,11 +368,8 @@ export function getDateRangeData(tableName, startDate, endDate) {
 
 /**
  * Lists the days (UTC, 'YYYY-MM-DD') holding at least one row in the given sources,
- * most recent first. Lets a view know what to render before reading any row.
- * @param {Array<string|{table: string, where?: string}>} sources tables to look at,
- *   optionally with an extra SQL condition qualifying a row as data.
- * @param {number} startTs Unix timestamp in milliseconds
- * @param {number} endTs Unix timestamp in milliseconds
+ * most recent first. Includes multi-day place_visits spans, RRULE calendar recurrences,
+ * and calendar-date aggregate tables.
  */
 export function getDaysWithData(sources, startTs, endTs) {
     const tables = getTables();
@@ -308,11 +379,41 @@ export function getDaysWithData(sources, startTs, endTs) {
         const { table, where } = typeof source === 'string' ? { table: source } : source;
         if (!tables.includes(table)) continue;
 
-        let query = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp / 1000, 'unixepoch') AS day FROM "${table}"`;
-        query += ` WHERE timestamp >= ? AND timestamp <= ?`;
-        if (where) query += ` AND (${where})`;
-
         try {
+            if (table === 'place_visits') {
+                let query = 'SELECT timestamp, end_timestamp FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
+                if (where) query += ` AND (${where})`;
+                dbService.query(query, [endTs, startTs]).forEach(visit => {
+                    expandPlaceVisitDays(visit, startTs, endTs).forEach(d => days.add(d));
+                });
+                continue;
+            }
+
+            if (table === 'calendar_events') {
+                const occurrences = getCalendarEventsInRange(startTs, endTs, 'ASC');
+                occurrences.forEach(ev => {
+                    days.add(toDayKey(ev.timestamp));
+                });
+                continue;
+            }
+
+            if (tableHasColumn(table, 'date') && !tableHasColumn(table, 'timestamp')) {
+                let query = `SELECT DISTINCT date AS day FROM "${table}" WHERE date >= ? AND date <= ?`;
+                if (where) query += ` AND (${where})`;
+                dbService.query(query, [toDayKey(startTs), toDayKey(endTs)]).forEach(row => {
+                    if (!row.day) return;
+                    const ts = Date.parse(`${row.day}T12:00:00.000Z`);
+                    if (ts >= startTs && ts <= endTs) {
+                        days.add(row.day);
+                    }
+                });
+                continue;
+            }
+
+            let query = `SELECT DISTINCT strftime('%Y-%m-%d', timestamp / 1000, 'unixepoch') AS day FROM "${table}"`;
+            query += ' WHERE timestamp >= ? AND timestamp <= ?';
+            if (where) query += ` AND (${where})`;
+
             dbService.query(query, [startTs, endTs]).forEach(row => {
                 if (row.day) days.add(row.day);
             });
@@ -339,29 +440,29 @@ export function getSteps({ startDate, endDate, type } = {}) {
     if (!tables.includes(tableName)) return [];
 
     let query = `SELECT * FROM "${tableName}"`;
-    let params = [];
-    let whereClauses = [];
+    const params = [];
+    const whereClauses = [];
 
     if (startDate && endDate) {
-        whereClauses.push(`timestamp >= ? AND timestamp <= ?`);
-        const startTs = new Date(startDate + 'T00:00:00').getTime();
-        const endTs = new Date(endDate + 'T23:59:59.999').getTime();
-        params.push(startTs);
-        params.push(endTs);
+        whereClauses.push('date >= ? AND date <= ?');
+        params.push(startDate, endDate);
     }
 
     if (type && type !== 'All') {
-        whereClauses.push(`type = ?`);
+        whereClauses.push('type = ?');
         params.push(type);
     }
 
     if (whereClauses.length > 0) {
-        query += ` WHERE ` + whereClauses.join(' AND ');
+        query += ' WHERE ' + whereClauses.join(' AND ');
     }
 
-    query += ` ORDER BY timestamp DESC`;
+    query += ' ORDER BY date DESC';
 
-    return dbService.query(query, params);
+    return dbService.query(query, params).map(row => ({
+        ...row,
+        timestamp: parseLocalDate(row.date).getTime()
+    }));
 }
 
 export function getDiveLogs({ startDate, endDate } = {}) {
@@ -370,22 +471,20 @@ export function getDiveLogs({ startDate, endDate } = {}) {
     if (!tables.includes(tableName)) return [];
 
     let query = `SELECT * FROM "${tableName}"`;
-    let params = [];
-    let whereClauses = [];
+    const params = [];
+    const whereClauses = [];
 
     if (startDate && endDate) {
-        whereClauses.push(`timestamp >= ? AND timestamp <= ?`);
-        const startTs = new Date(startDate + 'T00:00:00').getTime();
-        const endTs = new Date(endDate + 'T23:59:59.999').getTime();
-        params.push(startTs);
-        params.push(endTs);
+        whereClauses.push('timestamp >= ? AND timestamp <= ?');
+        params.push(new Date(startDate + 'T00:00:00').getTime());
+        params.push(new Date(endDate + 'T23:59:59.999').getTime());
     }
 
     if (whereClauses.length > 0) {
-        query += ` WHERE ` + whereClauses.join(' AND ');
+        query += ' WHERE ' + whereClauses.join(' AND ');
     }
 
-    query += ` ORDER BY timestamp DESC`;
+    query += ' ORDER BY timestamp DESC';
 
     return dbService.query(query, params);
 }
@@ -398,15 +497,24 @@ export function getLatestDataDate() {
         try {
             const columns = dbService.query(`PRAGMA table_info("${table}")`);
             const hasTimestamp = columns.some(c => c.name === 'timestamp');
-            if (!hasTimestamp) continue;
+            const hasDate = columns.some(c => c.name === 'date');
 
-            const res = dbService.query(`SELECT MAX(timestamp) as max_ts FROM "${table}"`);
-            if (res.length > 0 && res[0].max_ts) {
-                maxTimestamp = Math.max(maxTimestamp, res[0].max_ts);
+            if (hasTimestamp) {
+                const res = dbService.query(`SELECT MAX(timestamp) AS max_ts FROM "${table}"`);
+                if (res.length > 0 && res[0].max_ts) {
+                    maxTimestamp = Math.max(maxTimestamp, res[0].max_ts);
+                }
+            } else if (hasDate) {
+                const res = dbService.query(`SELECT MAX(date) AS max_date FROM "${table}"`);
+                if (res.length > 0 && res[0].max_date) {
+                    const ts = parseLocalDate(res[0].max_date).getTime();
+                    if (!Number.isNaN(ts)) {
+                        maxTimestamp = Math.max(maxTimestamp, ts);
+                    }
+                }
             }
         } catch (e) {
-            // Ignore tables without timestamp
-            console.warn(`Could not get max timestamp for table ${table}`, e);
+            console.warn(`Could not get max date for table ${table}`, e);
         }
     }
 

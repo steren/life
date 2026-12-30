@@ -39,10 +39,7 @@ export class MapView extends DataView {
     }
 
     initMap() {
-        // Default to a world view or a specific user location if we had one.
-        // We'll try to fit bounds after loading data.
         this.map = L.map('leaflet-map', { preferCanvas: true }).setView([0, 0], 2);
-
         this.updateTheme(document.documentElement.getAttribute('data-theme') || 'light');
     }
 
@@ -58,26 +55,26 @@ export class MapView extends DataView {
         }
 
         if (this.markersLayer) {
-            const fillColor = getThemeColor('--primary-color');
+            const pointFill = getThemeColor('--primary-color');
+            const visitFill = getThemeColor('--secondary-color');
             const strokeColor = getThemeColor('--primary-text');
             this.markersLayer.eachLayer(layer => {
                 if (typeof layer.setStyle === 'function') {
-                    layer.setStyle({ fillColor, color: strokeColor });
+                    layer.setStyle({
+                        fillColor: layer._isPlaceVisit ? visitFill : pointFill,
+                        color: strokeColor
+                    });
                 }
             });
         }
     }
 
-
-
     async loadData() {
-        if (!this.map) return;
-        if (!this.currentTable) return;
+        if (!this.map || !this.currentTable) return;
 
         await this.showLoading();
 
         try {
-            // Clear existing markers
             if (this.markersLayer) {
                 this.map.removeLayer(this.markersLayer);
             }
@@ -89,63 +86,70 @@ export class MapView extends DataView {
             const startDate = this.startDate;
             const endDate = this.endDate;
 
-            // Heuristic to find lat/lng columns
-            // We'll fetch one row to inspect columns or use PRAGMA
-            // const sample = dbService.query(`SELECT * FROM "${this.currentTable}" LIMIT 1`);
-            const sample = dataRepository.executeQuery(`SELECT * FROM "${this.currentTable}" LIMIT 1`);
-
-            if (sample.length === 0) {
-                statsDiv.textContent = 'Table is empty';
-                return;
-            }
-
-            const columns = Object.keys(sample[0]);
-            const latCol = columns.find(c => /lat|latitude/i.test(c));
-            const lngCol = columns.find(c => /lng|lon|longitude/i.test(c));
-            const timeCol = columns.find(c => /time|date|timestamp/i.test(c));
-
-            if (!latCol || !lngCol) {
-                statsDiv.textContent = 'No spatial columns found (lat/lng)';
-                return;
-            }
-
-            // We use getSpatialData which returns * (all cols)
-            // This differs slightly from original which selected specific cols, but logic works same.
-            const data = dataRepository.getSpatialData(this.currentTable, startDate, endDate, 2000);
+            const locationRows = dataRepository.getSpatialData('location', startDate, endDate, 2000);
+            const visitRows = dataRepository.getSpatialData('place_visits', startDate, endDate, 1000);
 
             const bounds = L.latLngBounds();
-
-            const markerFill = getThemeColor('--primary-color');
+            const pointFill = getThemeColor('--primary-color');
+            const visitFill = getThemeColor('--secondary-color');
             const markerStroke = getThemeColor('--primary-text');
+            let plottedCount = 0;
 
-            data.forEach(row => {
-                const lat = row[latCol];
-                const lng = row[lngCol];
-                if (lat && lng) {
-                    const marker = L.circleMarker([lat, lng], {
+            locationRows.forEach(row => {
+                if (row.lat != null && row.lng != null) {
+                    const marker = L.circleMarker([row.lat, row.lng], {
                         radius: 5,
-                        fillColor: markerFill,
+                        fillColor: pointFill,
                         color: markerStroke,
                         weight: 1,
                         opacity: 1,
                         fillOpacity: 0.8
                     });
-
-                    if (timeCol && row[timeCol]) {
-                        marker.bindPopup(`Time: ${new Date(row[timeCol]).toLocaleString()}`);
-                    }
+                    const lines = [];
+                    if (row.timestamp) lines.push(`Time: ${new Date(row.timestamp).toLocaleString()}`);
+                    if (row.activity_type) lines.push(`Activity: ${row.activity_type}`);
+                    if (row.note) lines.push(`Note: ${row.note}`);
+                    if (lines.length > 0) marker.bindPopup(lines.join('<br>'));
 
                     this.markersLayer.addLayer(marker);
-                    bounds.extend([lat, lng]);
+                    bounds.extend([row.lat, row.lng]);
+                    plottedCount++;
                 }
             });
 
-            if (data.length > 0) {
+            visitRows.forEach(visit => {
+                if (visit.lat != null && visit.lng != null) {
+                    const marker = L.circleMarker([visit.lat, visit.lng], {
+                        radius: 7,
+                        fillColor: visitFill,
+                        color: markerStroke,
+                        weight: 1.5,
+                        opacity: 1,
+                        fillOpacity: 0.9
+                    });
+                    marker._isPlaceVisit = true;
+
+                    const title = visit.name || visit.address || visit.semantic_type || 'Place Visit';
+                    const startStr = visit.timestamp ? new Date(visit.timestamp).toLocaleString() : '';
+                    const endStr = visit.end_timestamp ? new Date(visit.end_timestamp).toLocaleString() : '';
+                    const spanStr = endStr && endStr !== startStr ? `${startStr} – ${endStr}` : startStr;
+                    const lines = [`<strong>${title}</strong>`];
+                    if (visit.address && visit.name) lines.push(visit.address);
+                    if (spanStr) lines.push(spanStr);
+                    if (visit.note) lines.push(`Note: ${visit.note}`);
+                    marker.bindPopup(lines.join('<br>'));
+
+                    this.markersLayer.addLayer(marker);
+                    bounds.extend([visit.lat, visit.lng]);
+                    plottedCount++;
+                }
+            });
+
+            if (plottedCount > 0) {
                 this.map.fitBounds(bounds);
             } else {
                 statsDiv.textContent = 'No valid points found';
             }
-
         } catch (err) {
             console.error('Error loading map data:', err);
             const statsDiv = this.querySelector('#map-stats');

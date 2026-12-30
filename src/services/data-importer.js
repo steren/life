@@ -12,10 +12,25 @@ import { DiveLogImporter } from '../importers/health/dive-logs.js';
 import { TwitterImporter } from '../importers/social/twitter.js';
 import { GoogleCalendarImporter } from '../importers/calendar/google-calendar.js';
 import { ICSParser } from '../utils/ics-parser.js';
+import { parseLocalDate } from '../utils/day-range.js';
+
+const DAILY_UNIQUE_TABLES = ['steps', 'nutrition_daily', 'gas_daily', 'water_daily'];
+const INSTANT_UNIQUE_TABLES = [
+    'location', 'place_visits', 'electricity_hourly',
+    'weight', 'height', 'body_temperature', 'sleep', 'heart',
+    'activities', 'account_balances'
+];
+const COMPLEX_KEY_TABLES = [
+    'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
+];
 
 export class DataImporter {
 
-    static importers = [PgeImporter, TeslaImporter, SfcuImporter, WithingsImporter, CronometerImporter, GoogleTimelineImporter, FlumeImporter, SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter];
+    static importers = [
+        PgeImporter, TeslaImporter, SfcuImporter, WithingsImporter,
+        CronometerImporter, GoogleTimelineImporter, FlumeImporter,
+        SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter
+    ];
 
     static resolveProvider(provider) {
         if (!provider) return null;
@@ -35,8 +50,6 @@ export class DataImporter {
 
         let rows;
         let jsonData;
-        // Twitter/X archives ship data as JavaScript assignments
-        // (e.g. `window.YTD.tweets.part0 = [...]`); strip the prefix to get JSON.
         const isArchiveJs = filename.toLowerCase().endsWith('.js') && content.trimStart().startsWith('window.YTD.');
         const isJson = filename.toLowerCase().endsWith('.json') || isArchiveJs;
         const isIcs = filename.toLowerCase().endsWith('.ics') || content.trimStart().startsWith('BEGIN:VCALENDAR');
@@ -49,7 +62,6 @@ export class DataImporter {
             } else if (isIcs) {
                 rows = ICSParser.parse(content);
             } else {
-                // Special handling for PGE preamble which confuses the generic parser header detection
                 if (content.indexOf('TYPE,DATE,START TIME') > 0) {
                     const pgeHeaderIndex = content.indexOf('TYPE,DATE,START TIME');
                     content = content.substring(pgeHeaderIndex);
@@ -64,9 +76,7 @@ export class DataImporter {
             return { success: 0, skipped: 0, errors: 0, message: "File is empty or could not be parsed." };
         }
 
-        // Detect Importer
         let ImporterClass = null;
-
         if (options.provider) {
             ImporterClass = this.resolveProvider(options.provider);
         } else {
@@ -78,7 +88,6 @@ export class DataImporter {
         }
 
         console.log(`Detected format: ${ImporterClass.name}`);
-        // Importer might return a fixed table or null if dynamic
         const defaultTable = ImporterClass.getTable();
         const source = ImporterClass.source || options.provider || null;
 
@@ -86,9 +95,10 @@ export class DataImporter {
         let skippedCount = 0;
         let errorCount = 0;
 
-        const itemsToProcess = isJson ? (ImporterClass.extractItems ? ImporterClass.extractItems(jsonData) : (Array.isArray(jsonData) ? jsonData : [jsonData])) : rows;
+        const itemsToProcess = isJson
+            ? (ImporterClass.extractItems ? ImporterClass.extractItems(jsonData) : (Array.isArray(jsonData) ? jsonData : [jsonData]))
+            : rows;
 
-        // Pre-processing: Map all items to their target tables and data
         const processedItems = [];
         for (const row of itemsToProcess) {
             try {
@@ -103,7 +113,7 @@ export class DataImporter {
                     data = mapped.data;
                 }
 
-                if (data && typeof data === 'object' && source) {
+                if (data && typeof data === 'object' && source && !data.source) {
                     data.source = source;
                 }
 
@@ -124,25 +134,16 @@ export class DataImporter {
             return { success: 0, skipped: 0, errors: errorCount, message: `Type: ${ImporterClass.name}. No valid items found.` };
         }
 
-        // Optimization: Batch existence check
-        // Group by table to minimize context switching? 
-        // Actually, we just need to know which ones exist.
-        // Let's do it per table.
         let itemsByTable = {};
         for (const item of processedItems) {
             if (!itemsByTable[item.table]) itemsByTable[item.table] = [];
             itemsByTable[item.table].push(item.data);
         }
 
-        // Post-process hook (e.g. aggregation)
         if (ImporterClass.postProcess) {
             itemsByTable = ImporterClass.postProcess(itemsByTable);
         }
 
-        // Items created by postProcess (e.g. daily aggregates) don't go through
-        // the mapping loop above, so stamp their source here. An undefined
-        // source cannot be bound as a SQL parameter and would make every
-        // insert of these rows fail silently.
         for (const items of Object.values(itemsByTable)) {
             for (const item of items) {
                 if (item && typeof item === 'object' && item.source === undefined) {
@@ -151,71 +152,163 @@ export class DataImporter {
             }
         }
 
-
-
         dbService.query('BEGIN TRANSACTION');
 
-        // Tables where the timestamp alone is not a unique key: several rows can
-        // legitimately share a timestamp (e.g. two identical purchases the same
-        // day, two foods logged at the same time). For these, match existing
-        // records by a composite key and consume matches one-by-one, so that
-        // genuine duplicates are preserved rather than collapsed into one row.
-        const complexKeyTables = ['transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'];
-        const matchTracker = new Map(); // Map<compositeKey, {ids: number[], next: number}>
-
         try {
-            for (const [table, items] of Object.entries(itemsByTable)) {
-                // Get range of timestamps for this batch
-                const timestamps = items.map(i => i.timestamp).filter(t => t);
+            // Resolve account_id and synthesize historical account_balances snapshots
+            // before inserting transactions.
+            const touchedAccountIds = new Set();
+            if (itemsByTable['transactions'] && itemsByTable['transactions'].length > 0) {
+                const txItems = itemsByTable['transactions'];
+                const isNewestFirst = txItems.length > 1 && txItems[0].timestamp > txItems[txItems.length - 1].timestamp;
+                const snapshotMap = new Map(); // `${account_id}|${timestamp}` -> snapshot object
 
-                if (timestamps.length === 0) continue; // Should not happen if mapRow works
+                for (const tx of txItems) {
+                    const accountId = this.resolveAccountForTransaction(tx);
+                    tx.account_id = accountId;
+                    delete tx.account_number;
+                    touchedAccountIds.add(accountId);
 
-                const minTime = timestamps.reduce((min, t) => t < min ? t : min, Infinity);
-                const maxTime = timestamps.reduce((max, t) => t > max ? t : max, -Infinity);
-
-                // Fetch existing records in this range
-                // This optimization targets the simple time-series tables where
-                // timestamp is the unique key.
-
-                const existingMap = new Map(); // Map<timestamp, id>
-
-                if (!complexKeyTables.includes(table)) {
-                    const existingRecords = await this.findExistingBatch(table, minTime, maxTime);
-                    existingRecords.forEach(r => existingMap.set(r.timestamp, r.id));
+                    if (tx.balance_cents !== null && tx.balance_cents !== undefined && tx.timestamp) {
+                        const snapKey = `${accountId}|${tx.timestamp}`;
+                        // In newest-first bank exports, the first entry on a date is the end-of-day balance;
+                        // in oldest-first exports, the last entry on a date is the end-of-day balance.
+                        if (!snapshotMap.has(snapKey) || !isNewestFirst) {
+                            snapshotMap.set(snapKey, {
+                                timestamp: tx.timestamp,
+                                account_id: accountId,
+                                balance_cents: tx.balance_cents,
+                                currency: tx.currency || 'USD',
+                                source: tx.source || source
+                            });
+                        }
+                    }
                 }
 
-                // Now process inserts/updates
+                if (snapshotMap.size > 0) {
+                    if (!itemsByTable['account_balances']) {
+                        itemsByTable['account_balances'] = [];
+                    }
+                    itemsByTable['account_balances'].push(...snapshotMap.values());
+                }
+            }
+
+            // Count UID occurrences in calendar_events batch so single non-recurring
+            // events rescheduled to a new timestamp update in place rather than duplicating.
+            const calendarUidCounts = new Map();
+            if (itemsByTable['calendar_events']) {
+                for (const item of itemsByTable['calendar_events']) {
+                    if (item.uid) {
+                        calendarUidCounts.set(item.uid, (calendarUidCounts.get(item.uid) || 0) + 1);
+                    }
+                }
+            }
+
+            const matchTracker = new Map(); // Map<compositeKey, {ids: number[], next: number, strictUnique: boolean}>
+
+            for (const [table, items] of Object.entries(itemsByTable)) {
+                if (!items || items.length === 0) continue;
+
+                const isDailyUnique = DAILY_UNIQUE_TABLES.includes(table);
+                const isInstantUnique = INSTANT_UNIQUE_TABLES.includes(table);
+                const isComplex = COMPLEX_KEY_TABLES.includes(table);
+
+                const existingMap = new Map(); // Map<uniqueKey, id>
+
+                if (isDailyUnique) {
+                    const dates = items.map(i => i.date).filter(Boolean);
+                    if (dates.length === 0) continue;
+                    const sortedDates = [...dates].sort();
+                    const minDate = sortedDates[0];
+                    const maxDate = sortedDates[sortedDates.length - 1];
+                    const existingRecords = await this.findExistingDailyBatch(table, minDate, maxDate);
+                    for (const r of existingRecords) {
+                        existingMap.set(this.buildUniqueKey(table, r), r.id);
+                    }
+                } else if (isInstantUnique) {
+                    const timestamps = items.map(i => i.timestamp).filter(t => t !== null && t !== undefined);
+                    if (timestamps.length === 0) continue;
+                    const minTime = timestamps.reduce((min, t) => (t < min ? t : min), Infinity);
+                    const maxTime = timestamps.reduce((max, t) => (t > max ? t : max), -Infinity);
+                    const existingRecords = await this.findExistingBatch(table, minTime, maxTime);
+                    for (const r of existingRecords) {
+                        existingMap.set(this.buildUniqueKey(table, r), r.id);
+                    }
+                }
+
                 for (const data of items) {
                     try {
                         let existingId = null;
 
-                        if (complexKeyTables.includes(table)) {
+                        if (isComplex) {
+                            const strictUnique = this.isStrictUniqueComplexRow(table, data);
                             const key = `${table}|${this.buildKey(table, data)}`;
                             let tracker = matchTracker.get(key);
                             if (!tracker) {
-                                tracker = { ids: await this.findExistingAll(table, data), next: 0 };
+                                let ids = await this.findExistingAll(table, data);
+                                // Rescheduled single calendar event with same UID
+                                if (ids.length === 0 && table === 'calendar_events' && data.uid && calendarUidCounts.get(data.uid) === 1) {
+                                    const byUid = dbService.query(
+                                        "SELECT id FROM calendar_events WHERE uid = ? AND IFNULL(source, '') = ?",
+                                        [data.uid, data.source ?? '']
+                                    );
+                                    if (byUid.length === 1) {
+                                        ids = [byUid[0].id];
+                                    }
+                                }
+                                tracker = { ids, next: 0, strictUnique };
                                 matchTracker.set(key, tracker);
                             }
-                            // Each occurrence in the file consumes one existing
-                            // record; extra occurrences are inserted as new rows.
-                            if (tracker.next < tracker.ids.length) {
+
+                            if (tracker.strictUnique) {
+                                existingId = tracker.ids.length > 0 ? tracker.ids[0] : null;
+                            } else if (tracker.next < tracker.ids.length) {
                                 existingId = tracker.ids[tracker.next++];
                             }
-                        } else {
-                            existingId = existingMap.get(data.timestamp);
-                        }
 
-                        if (existingId) {
-                            await this.update(table, existingId, data);
-                            successCount++;
+                            if (existingId) {
+                                await this.update(table, existingId, data, options);
+                                if (table !== 'account_balances') successCount++;
+                            } else {
+                                const newId = await this.insert(table, data);
+                                if (tracker.strictUnique && newId) {
+                                    tracker.ids = [newId];
+                                }
+                                if (table !== 'account_balances') successCount++;
+                            }
                         } else {
-                            await this.insert(table, data);
-                            successCount++;
+                            const uniqueKey = this.buildUniqueKey(table, data);
+                            existingId = existingMap.get(uniqueKey) || null;
+
+                            if (existingId) {
+                                await this.update(table, existingId, data, options);
+                                if (table !== 'account_balances') successCount++;
+                            } else {
+                                const newId = await this.insert(table, data);
+                                if (newId) {
+                                    existingMap.set(uniqueKey, newId);
+                                }
+                                if (table !== 'account_balances') successCount++;
+                            }
                         }
                     } catch (err) {
                         console.warn("Row import error", err);
                         errorCount++;
                     }
+                }
+            }
+
+            // Refresh accounts.balance_cents from the latest snapshot for any touched account
+            for (const accountId of touchedAccountIds) {
+                const latestSnap = dbService.query(
+                    'SELECT balance_cents, currency FROM account_balances WHERE account_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1',
+                    [accountId]
+                );
+                if (latestSnap.length > 0 && latestSnap[0].balance_cents !== null) {
+                    dbService.query(
+                        'UPDATE accounts SET balance_cents = ?, currency = COALESCE(currency, ?) WHERE id = ?',
+                        [latestSnap[0].balance_cents, latestSnap[0].currency || 'USD', accountId]
+                    );
                 }
             }
 
@@ -234,137 +327,356 @@ export class DataImporter {
         };
     }
 
+    static resolveAccountForTransaction(tx) {
+        if (tx.account_id) {
+            return tx.account_id;
+        }
+
+        const acctNum = tx.account_number || null;
+        const src = tx.source || '';
+
+        if (acctNum) {
+            const existing = dbService.query(
+                `SELECT id FROM accounts WHERE account_number = ? ORDER BY CASE WHEN IFNULL(source, '') = ? THEN 0 ELSE 1 END, id ASC LIMIT 1`,
+                [acctNum, src]
+            );
+            if (existing.length > 0) {
+                return existing[0].id;
+            }
+
+            const label = src ? `${src.toUpperCase()} ${acctNum}` : `Account ${acctNum}`;
+            dbService.query(
+                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, source) VALUES (?, ?, ?, ?, ?, ?)',
+                [label, acctNum, 'checking', tx.currency || 'USD', tx.balance_cents ?? 0, tx.source || null]
+            );
+            const created = dbService.query('SELECT last_insert_rowid() AS id');
+            return created[0].id;
+        }
+
+        const fallback = dbService.query('SELECT id FROM accounts ORDER BY id ASC LIMIT 1');
+        if (fallback.length > 0) {
+            return fallback[0].id;
+        }
+
+        dbService.query(
+            'INSERT INTO accounts (name, account_number, type, currency, balance_cents, source) VALUES (?, NULL, ?, ?, ?, ?)',
+            ['Checking', 'checking', tx.currency || 'USD', tx.balance_cents ?? 0, tx.source || null]
+        );
+        const created = dbService.query('SELECT last_insert_rowid() AS id');
+        return created[0].id;
+    }
+
+    static buildUniqueKey(table, data) {
+        const src = data.source ?? '';
+        if (DAILY_UNIQUE_TABLES.includes(table)) {
+            return `${data.date}|${src}`;
+        }
+        if (table === 'electricity_hourly') {
+            return `${data.timestamp}`;
+        }
+        if (table === 'activities') {
+            return `${data.timestamp}|${data.type ?? ''}|${src}`;
+        }
+        if (table === 'location') {
+            return `${data.timestamp}|${data.lat}|${data.lng}|${src}`;
+        }
+        if (table === 'place_visits') {
+            return `${data.timestamp}|${data.end_timestamp ?? -1}|${data.lat}|${data.lng}|${src}`;
+        }
+        if (table === 'account_balances') {
+            return `${data.account_id}|${data.timestamp}`;
+        }
+        return `${data.timestamp}|${src}`;
+    }
+
+    static isStrictUniqueComplexRow(table, data) {
+        if (table === 'transactions') return Boolean(data.transaction_id);
+        if (table === 'dives') return data.dive_number !== null && data.dive_number !== undefined;
+        if (table === 'posts') return Boolean(data.post_id);
+        if (table === 'calendar_events') return Boolean(data.uid);
+        return false;
+    }
+
+    static async findExistingDailyBatch(table, minDate, maxDate) {
+        if (DAILY_UNIQUE_TABLES.includes(table)) {
+            return dbService.query(
+                `SELECT id, date, source FROM "${table}" WHERE date >= ? AND date <= ?`,
+                [minDate, maxDate]
+            );
+        }
+        return [];
+    }
+
     static async findExistingBatch(table, minTime, maxTime) {
-        if (['location', 'electricity_hourly', 'electricity_grid_daily', 'gas_daily', 'steps', 'weight', 'height', 'body_temperature', 'sleep', 'heart', 'water_daily', 'nutrition_daily', 'activities'].includes(table)) {
-            return dbService.query(`SELECT id, timestamp FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`, [minTime, maxTime]);
+        if (table === 'electricity_hourly') {
+            return dbService.query(
+                'SELECT id, timestamp, source FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'activities') {
+            return dbService.query(
+                'SELECT id, timestamp, type, source FROM activities WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'location') {
+            return dbService.query(
+                'SELECT id, timestamp, lat, lng, source FROM location WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'place_visits') {
+            return dbService.query(
+                'SELECT id, timestamp, end_timestamp, lat, lng, source FROM place_visits WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'account_balances') {
+            return dbService.query(
+                'SELECT id, timestamp, account_id FROM account_balances WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (INSTANT_UNIQUE_TABLES.includes(table)) {
+            return dbService.query(
+                `SELECT id, timestamp, source FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`,
+                [minTime, maxTime]
+            );
         }
         return [];
     }
 
     /**
      * Composite key identifying "the same record" within a complex-key table.
-     * Rows sharing a key are matched positionally against existing records.
      */
     static buildKey(table, data) {
+        const src = data.source ?? '';
         if (table === 'transactions') {
-            return `${data.timestamp}|${data.description}|${data.amount}`;
+            if (data.transaction_id) {
+                return `txid|${data.account_id ?? ''}|${data.transaction_id}|${src}`;
+            }
+            return `pos|${data.account_id ?? ''}|${data.timestamp}|${data.description ?? ''}|${data.amount_cents}|${src}`;
         } else if (table === 'nutrition_servings') {
-            return `${data.timestamp}|${data.food_name ?? ''}`;
+            return `${data.timestamp}|${data.food_name ?? ''}|${src}`;
         } else if (table === 'music') {
-            return `${data.timestamp}|${data.track_uri ?? ''}|${data.track_name ?? ''}`;
+            return `${data.timestamp}|${data.media_uri ?? ''}|${data.track_name ?? ''}|${src}`;
         } else if (table === 'dives') {
-            return data.dive_number ? `n|${data.dive_number}` : `t|${data.timestamp}|${data.spot}`;
+            return (data.dive_number !== null && data.dive_number !== undefined)
+                ? `n|${data.dive_number}|${src}`
+                : `t|${data.timestamp}|${data.spot ?? ''}|${src}`;
         } else if (table === 'posts') {
-            return data.post_id ? `p|${data.post_id}` : `t|${data.timestamp}|${data.text}`;
+            return data.post_id
+                ? `p|${data.post_id}|${src}`
+                : `t|${data.timestamp}|${data.text ?? ''}|${src}`;
         } else if (table === 'calendar_events') {
-            return `${data.timestamp}|${data.title ?? ''}`;
+            return data.uid
+                ? `u|${data.uid}|${data.timestamp}|${src}`
+                : `t|${data.timestamp}|${data.title ?? ''}|${src}`;
         }
-        return `${data.timestamp}`;
+        return `${data.timestamp}|${src}`;
     }
 
     /**
-     * Return ALL existing record ids matching the composite key, oldest first,
-     * so duplicates in the database can each be matched to a duplicate in the file.
+     * Return ALL existing record ids matching the composite key, oldest first.
      */
     static async findExistingAll(table, data) {
+        const src = data.source ?? '';
         let result = [];
         if (table === 'transactions') {
-            result = dbService.query(
-                'SELECT id FROM transactions WHERE timestamp = ? AND description = ? AND amount = ? ORDER BY id',
-                [data.timestamp, data.description, data.amount]
-            );
+            if (data.transaction_id) {
+                result = dbService.query(
+                    "SELECT id FROM transactions WHERE account_id IS ? AND transaction_id = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.account_id ?? null, data.transaction_id, src]
+                );
+            } else {
+                result = dbService.query(
+                    "SELECT id FROM transactions WHERE account_id IS ? AND timestamp = ? AND description IS ? AND amount_cents = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.account_id ?? null, data.timestamp, data.description ?? null, data.amount_cents, src]
+                );
+            }
         } else if (table === 'nutrition_servings') {
             result = dbService.query(
-                'SELECT id FROM nutrition_servings WHERE timestamp = ? AND food_name IS ? ORDER BY id',
-                [data.timestamp, data.food_name ?? null]
+                "SELECT id FROM nutrition_servings WHERE timestamp = ? AND food_name IS ? AND IFNULL(source, '') = ? ORDER BY id",
+                [data.timestamp, data.food_name ?? null, src]
             );
         } else if (table === 'music') {
             result = dbService.query(
-                'SELECT id FROM music WHERE timestamp = ? AND track_uri IS ? AND track_name IS ? ORDER BY id',
-                [data.timestamp, data.track_uri ?? null, data.track_name ?? null]
+                "SELECT id FROM music WHERE timestamp = ? AND media_uri IS ? AND track_name IS ? AND IFNULL(source, '') = ? ORDER BY id",
+                [data.timestamp, data.media_uri ?? null, data.track_name ?? null, src]
             );
         } else if (table === 'dives') {
-            if (data.dive_number) {
-                result = dbService.query('SELECT id FROM dives WHERE dive_number = ? ORDER BY id', [data.dive_number]);
+            if (data.dive_number !== null && data.dive_number !== undefined) {
+                result = dbService.query(
+                    "SELECT id FROM dives WHERE dive_number = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.dive_number, src]
+                );
             } else {
-                result = dbService.query('SELECT id FROM dives WHERE timestamp = ? AND spot = ? ORDER BY id', [data.timestamp, data.spot]);
+                result = dbService.query(
+                    "SELECT id FROM dives WHERE timestamp = ? AND spot IS ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.timestamp, data.spot ?? null, src]
+                );
             }
         } else if (table === 'posts') {
             if (data.post_id) {
-                result = dbService.query('SELECT id FROM posts WHERE post_id = ? ORDER BY id', [data.post_id]);
+                result = dbService.query(
+                    "SELECT id FROM posts WHERE post_id = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.post_id, src]
+                );
             } else {
-                result = dbService.query('SELECT id FROM posts WHERE timestamp = ? AND text IS ? ORDER BY id', [data.timestamp, data.text ?? null]);
+                result = dbService.query(
+                    "SELECT id FROM posts WHERE timestamp = ? AND text IS ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.timestamp, data.text ?? null, src]
+                );
             }
         } else if (table === 'calendar_events') {
-            result = dbService.query(
-                'SELECT id FROM calendar_events WHERE timestamp = ? AND title IS ? ORDER BY id',
-                [data.timestamp, data.title ?? null]
-            );
+            if (data.uid) {
+                result = dbService.query(
+                    "SELECT id FROM calendar_events WHERE uid = ? AND timestamp = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.uid, data.timestamp, src]
+                );
+            } else {
+                result = dbService.query(
+                    "SELECT id FROM calendar_events WHERE timestamp = ? AND title IS ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.timestamp, data.title ?? null, src]
+                );
+            }
         }
         return result.map(r => r.id);
     }
 
     static async findExisting(table, data) {
-        if (['location', 'electricity_hourly', 'electricity_grid_daily', 'gas_daily', 'steps', 'weight', 'height', 'body_temperature', 'sleep', 'heart', 'water_daily', 'nutrition_daily', 'activities'].includes(table)) {
-            // Unique key: timestamp
-            const result = dbService.query(`SELECT id FROM "${table}" WHERE timestamp = ?`, [data.timestamp]);
-            return result.length > 0 ? result[0].id : null;
+        const src = data.source ?? '';
+        if (DAILY_UNIQUE_TABLES.includes(table)) {
+            const res = dbService.query(
+                `SELECT id FROM "${table}" WHERE date = ? AND IFNULL(source, '') = ?`,
+                [data.date, src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'electricity_hourly') {
+            const res = dbService.query('SELECT id FROM electricity_hourly WHERE timestamp = ?', [data.timestamp]);
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'activities') {
+            const res = dbService.query(
+                "SELECT id FROM activities WHERE timestamp = ? AND IFNULL(type, '') = ? AND IFNULL(source, '') = ?",
+                [data.timestamp, data.type ?? '', src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'location') {
+            const res = dbService.query(
+                "SELECT id FROM location WHERE timestamp = ? AND lat = ? AND lng = ? AND IFNULL(source, '') = ?",
+                [data.timestamp, data.lat, data.lng, src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'place_visits') {
+            const res = dbService.query(
+                "SELECT id FROM place_visits WHERE timestamp = ? AND IFNULL(end_timestamp, -1) = ? AND lat = ? AND lng = ? AND IFNULL(source, '') = ?",
+                [data.timestamp, data.end_timestamp ?? -1, data.lat, data.lng, src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'account_balances') {
+            const res = dbService.query(
+                'SELECT id FROM account_balances WHERE account_id = ? AND timestamp = ?',
+                [data.account_id, data.timestamp]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (INSTANT_UNIQUE_TABLES.includes(table)) {
+            const res = dbService.query(
+                `SELECT id FROM "${table}" WHERE timestamp = ? AND IFNULL(source, '') = ?`,
+                [data.timestamp, src]
+            );
+            return res.length > 0 ? res[0].id : null;
         }
         const ids = await this.findExistingAll(table, data);
         return ids.length > 0 ? ids[0] : null;
     }
 
-    static async update(table, id, data) {
-        // Construct dynamic update query
-        // Only update fields that are present and not null
-        const keys = Object.keys(data).filter(k => k !== 'timestamp' && k !== 'id' && data[k] !== null && data[k] !== undefined);
+    static async update(table, id, data, options = {}) {
+        const existingRows = dbService.query(`SELECT note, source FROM "${table}" WHERE id = ?`, [id]);
+        const existing = existingRows.length > 0 ? existingRows[0] : null;
 
+        const payload = { ...data };
+
+        // Preserve non-empty user-entered notes across normal re-imports
+        if (!options.demo && existing && existing.note !== null && existing.note !== '') {
+            delete payload.note;
+        }
+
+        // Merge multi-provider provenance on electricity_hourly (e.g. 'pge' + 'tesla' -> 'pge,tesla')
+        if (table === 'electricity_hourly' && existing && existing.source && payload.source) {
+            const combined = new Set([
+                ...existing.source.split(',').map(s => s.trim()).filter(Boolean),
+                ...payload.source.split(',').map(s => s.trim()).filter(Boolean)
+            ]);
+            payload.source = Array.from(combined).sort().join(',');
+        }
+
+        const keys = Object.keys(payload).filter(
+            k => k !== 'id' && payload[k] !== null && payload[k] !== undefined
+        );
         if (keys.length === 0) return;
 
-        const setClause = keys.map(k => `${k} = ?`).join(', ');
-        const values = keys.map(k => data[k]);
+        const setClause = keys.map(k => `"${k}" = ?`).join(', ');
+        const values = keys.map(k => payload[k]);
         values.push(id);
 
-        const sql = `UPDATE "${table}" SET ${setClause} WHERE id = ?`;
-        dbService.query(sql, values);
+        dbService.query(`UPDATE "${table}" SET ${setClause} WHERE id = ?`, values);
     }
 
     static async insert(table, data) {
         if (table === 'electricity_hourly') {
             dbService.query(
-                'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, grid_export_kwh, solar_kwh, home_consumption_kwh, vehicle_kwh, battery_kwh, cost, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, grid_export_kwh, solar_kwh, home_consumption_kwh, vehicle_kwh, battery_kwh, cost_usd, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
-                    data.grid_import_kwh || 0,
-                    data.grid_export_kwh || 0,
-                    data.solar_kwh || 0,
-                    data.home_consumption_kwh || 0,
-                    data.vehicle_kwh || 0,
-                    data.battery_kwh || 0,
-                    data.cost || 0,
+                    data.grid_import_kwh ?? 0,
+                    data.grid_export_kwh ?? 0,
+                    data.solar_kwh ?? 0,
+                    data.home_consumption_kwh ?? 0,
+                    data.vehicle_kwh ?? 0,
+                    data.battery_kwh ?? 0,
+                    data.cost_usd ?? 0,
                     data.source,
                     data.note || null
                 ]
             );
-        } else if (table === 'electricity_grid_daily') {
-            dbService.query(
-                'INSERT INTO electricity_grid_daily (timestamp, import_kwh, cost, source, note) VALUES (?, ?, ?, ?, ?)',
-                [data.timestamp, data.import_kwh || 0, data.cost || 0, data.source, data.note || null]
-            );
         } else if (table === 'gas_daily') {
             dbService.query(
-                'INSERT INTO gas_daily (timestamp, usage_therms, cost, source, note) VALUES (?, ?, ?, ?, ?)',
-                [data.timestamp, data.usage_therms || 0, data.cost || 0, data.source, data.note || null]
+                'INSERT INTO gas_daily (date, usage_therms, cost_usd, source, note) VALUES (?, ?, ?, ?, ?)',
+                [data.date, data.usage_therms ?? 0, data.cost_usd ?? 0, data.source, data.note || null]
+            );
+        } else if (table === 'account_balances') {
+            dbService.query(
+                'INSERT INTO account_balances (timestamp, account_id, balance_cents, currency, source, note) VALUES (?, ?, ?, ?, ?, ?)',
+                [data.timestamp, data.account_id, data.balance_cents, data.currency || 'USD', data.source, data.note || null]
             );
         } else if (table === 'transactions') {
             dbService.query(
-                'INSERT INTO transactions (timestamp, description, amount, account_id, source, note) VALUES (?, ?, ?, ?, ?, ?)',
-                [data.timestamp, data.description, data.amount, data.account_id, data.source, data.note || null]
+                'INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, category, status, transaction_id, balance_cents, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.account_id,
+                    data.amount_cents,
+                    data.currency || 'USD',
+                    data.description,
+                    data.category || null,
+                    data.status || null,
+                    data.transaction_id || null,
+                    data.balance_cents ?? null,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'steps') {
             dbService.query(
-                'INSERT INTO steps (timestamp, count, type, distance, calories, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [data.timestamp, data.count, data.type, data.distance || null, data.calories || null, data.source, data.note || null]
+                'INSERT INTO steps (date, count, type, distance_meters, calories_kcal, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [data.date, data.count, data.type, data.distance_meters ?? null, data.calories_kcal ?? null, data.source, data.note || null]
             );
         } else if (table === 'weight') {
             dbService.query(
@@ -392,7 +704,7 @@ export class DataImporter {
             );
         } else if (table === 'sleep') {
             dbService.query(
-                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate, heart_rate_min, heart_rate_max, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.start_timestamp || null,
@@ -406,9 +718,9 @@ export class DataImporter {
                     data.duration_to_wake_up_seconds || 0,
                     data.snoring_seconds || 0,
                     data.snoring_episodes || 0,
-                    data.average_heart_rate || null,
-                    data.heart_rate_min || null,
-                    data.heart_rate_max || null,
+                    data.average_heart_rate_bpm || null,
+                    data.heart_rate_min_bpm || null,
+                    data.heart_rate_max_bpm || null,
                     data.source,
                     data.note || null
                 ]
@@ -420,22 +732,47 @@ export class DataImporter {
             );
         } else if (table === 'location') {
             dbService.query(
-                'INSERT INTO location (timestamp, lat, lng, source, note) VALUES (?, ?, ?, ?, ?)',
-                [data.timestamp, data.lat, data.lng, data.source, data.note || null]
+                'INSERT INTO location (timestamp, lat, lng, altitude_meters, accuracy_meters, activity_type, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.lat,
+                    data.lng,
+                    data.altitude_meters ?? null,
+                    data.accuracy_meters ?? null,
+                    data.activity_type || null,
+                    data.source,
+                    data.note || null
+                ]
+            );
+        } else if (table === 'place_visits') {
+            dbService.query(
+                'INSERT INTO place_visits (timestamp, end_timestamp, lat, lng, place_id, name, address, semantic_type, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.end_timestamp ?? null,
+                    data.lat,
+                    data.lng,
+                    data.place_id || null,
+                    data.name || null,
+                    data.address || null,
+                    data.semantic_type || null,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'water_daily') {
             dbService.query(
-                'INSERT INTO water_daily (timestamp, usage_liters, source, note) VALUES (?, ?, ?, ?)',
-                [data.timestamp, data.usage_liters, data.source, data.note || null]
+                'INSERT INTO water_daily (date, usage_liters, source, note) VALUES (?, ?, ?, ?)',
+                [data.date, data.usage_liters, data.source, data.note || null]
             );
         } else if (table === 'nutrition_daily') {
-            const keys = Object.keys(data).filter(k => k !== 'timestamp' && k !== 'source');
-            const columns = ['timestamp', ...keys, 'source'];
+            const keys = Object.keys(data).filter(k => k !== 'date' && k !== 'source');
+            const columns = ['date', ...keys, 'source'];
             const placeholders = columns.map(() => '?').join(', ');
-            const values = [data.timestamp, ...keys.map(k => data[k]), data.source];
+            const values = [data.date, ...keys.map(k => data[k]), data.source];
 
             dbService.query(
-                `INSERT INTO nutrition_daily (${columns.join(', ')}) VALUES (${placeholders})`,
+                `INSERT INTO nutrition_daily (${columns.map(c => `"${c}"`).join(', ')}) VALUES (${placeholders})`,
                 values
             );
         } else if (table === 'nutrition_servings') {
@@ -445,29 +782,40 @@ export class DataImporter {
             const values = [data.timestamp, ...keys.map(k => data[k]), data.source];
 
             dbService.query(
-                `INSERT INTO nutrition_servings (${columns.join(', ')}) VALUES (${placeholders})`,
+                `INSERT INTO nutrition_servings (${columns.map(c => `"${c}"`).join(', ')}) VALUES (${placeholders})`,
                 values
             );
         } else if (table === 'activities') {
             dbService.query(
-                'INSERT INTO activities (timestamp, end_timestamp, type, calories, distance, steps, elevation, hr_average, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, hr_average_bpm, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.end_timestamp || null,
                     data.type,
-                    data.calories || 0,
-                    data.distance || 0,
+                    data.calories_kcal || 0,
+                    data.distance_meters || 0,
                     data.steps || 0,
-                    data.elevation || 0,
-                    data.hr_average || null,
+                    data.elevation_meters || 0,
+                    data.hr_average_bpm ?? null,
                     data.source,
                     data.note || null
                 ]
             );
         } else if (table === 'music') {
             dbService.query(
-                'INSERT INTO music (timestamp, track_name, artist_name, album_name, track_uri, duration_ms, platform, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                [data.timestamp, data.track_name, data.artist_name, data.album_name, data.track_uri, data.duration_ms, data.platform || null, data.source, data.note || null]
+                'INSERT INTO music (timestamp, content_type, track_name, artist_name, album_name, media_uri, duration_ms, platform, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.content_type || 'track',
+                    data.track_name,
+                    data.artist_name,
+                    data.album_name ?? null,
+                    data.media_uri || null,
+                    data.duration_ms,
+                    data.platform || null,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'posts') {
             dbService.query(
@@ -486,22 +834,25 @@ export class DataImporter {
             );
         } else if (table === 'calendar_events') {
             dbService.query(
-                'INSERT INTO calendar_events (timestamp, end_timestamp, title, description, location, all_day, status, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO calendar_events (timestamp, end_timestamp, uid, title, description, location, all_day, status, rrule, tzid, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.end_timestamp || null,
+                    data.uid || null,
                     data.title,
                     data.description || null,
                     data.location || null,
                     data.all_day || 0,
                     data.status || null,
+                    data.rrule || null,
+                    data.tzid || null,
                     data.source,
                     data.note || null
                 ]
             );
         } else if (table === 'dives') {
             dbService.query(
-                'INSERT INTO dives (timestamp, dive_number, spot, city, region, country, max_depth_meters, duration_minutes, water_temp_c, dive_type, center, divers, total_divers, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO dives (timestamp, dive_number, spot, city, region, country, lat, lng, max_depth_meters, duration_minutes, bottom_temp_c, surface_temp_c, dive_type, center, divers, total_divers, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.dive_number,
@@ -509,9 +860,12 @@ export class DataImporter {
                     data.city,
                     data.region,
                     data.country,
+                    data.lat ?? null,
+                    data.lng ?? null,
                     data.max_depth_meters,
                     data.duration_minutes,
-                    data.water_temp_c,
+                    data.bottom_temp_c ?? null,
+                    data.surface_temp_c ?? null,
                     data.dive_type,
                     data.center,
                     data.divers,
@@ -521,12 +875,19 @@ export class DataImporter {
                 ]
             );
         }
+
+        const inserted = dbService.query('SELECT last_insert_rowid() AS id');
+        return inserted.length > 0 ? inserted[0].id : null;
     }
 }
 
 function applyDemoNotes(table, data) {
-    if (!data || !data.timestamp) return;
-    const date = new Date(data.timestamp);
+    if (!data) return;
+    const date = data.timestamp
+        ? new Date(data.timestamp)
+        : (data.date ? parseLocalDate(data.date) : null);
+    if (!date || Number.isNaN(date.getTime())) return;
+
     const day = date.getDate();
     const month = date.getMonth();
     const year = date.getFullYear();
@@ -546,11 +907,11 @@ function applyDemoNotes(table, data) {
             data.note = "New personal best speed today!";
         } else if (table === 'music' && day === 14 && month === 2) {
             data.note = "Listen while coding the new life dashboard features!";
-        } else if (table === 'transactions' && data.amount < -100 && day === 1) {
+        } else if (table === 'transactions' && data.amount_cents < -10000 && day === 1) {
             data.note = "Monthly rent payment.";
-        } else if (table === 'transactions' && data.amount < -50 && day === 18) {
+        } else if (table === 'transactions' && data.amount_cents < -5000 && day === 18) {
             data.note = "Weekly grocery run at Whole Foods.";
-        } else if (table === 'location' && day === 20 && month === 5) {
+        } else if ((table === 'location' || table === 'place_visits') && day === 20 && month === 5) {
             data.note = "Had a great lunch meeting here.";
         } else if (table === 'nutrition_servings' && data.food_name && data.food_name.toLowerCase().includes('coffee') && day === 7) {
             data.note = "Extra strong espresso shot today.";
@@ -559,4 +920,3 @@ function applyDemoNotes(table, data) {
         }
     }
 }
-

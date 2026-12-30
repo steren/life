@@ -246,10 +246,13 @@ export class RawDataView extends DataView {
         form.innerHTML = columns.map(col => {
             const isNumeric = ['INTEGER', 'REAL', 'NUMERIC'].includes((col.type || '').toUpperCase());
             const isTimestamp = col.name === 'timestamp' || col.name.endsWith('_timestamp');
+            const isCalendarDate = col.name === 'date';
 
             let input;
             if (isTimestamp) {
                 input = `<input type="datetime-local" id="add-row-field-${col.name}" name="${col.name}">`;
+            } else if (isCalendarDate) {
+                input = `<input type="date" id="add-row-field-${col.name}" name="${col.name}">`;
             } else if (isNumeric) {
                 input = `<input type="number" step="any" id="add-row-field-${col.name}" name="${col.name}">`;
             } else {

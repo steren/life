@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { dbService } from '../src/db.js';
-import { getDaysWithData, getTimestampRangeData } from '../src/services/data-repository.js';
+import { getDaysWithData, getPlaceVisitsInRange, getTableColumns, getTimestampRangeData } from '../src/services/data-repository.js';
 import { getDaysWindow, toDayKey } from '../src/utils/day-range.js';
 
 // Same shape as the sources the timeline view reads from.
 const SOURCES = [
     { table: 'location' },
+    { table: 'place_visits' },
     { table: 'steps', where: 'count > 0' },
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking'" },
     { table: 'weight' },
@@ -24,7 +25,7 @@ const SOURCES = [
 
 const DAYS_PER_CHUNK = 7;
 
-// Work on a copy: connecting runs schema migrations that would modify demo.sqlite.
+// Work on a copy: connecting runs schema creation on a temporary copy.
 function connectToDemoCopy() {
     const source = path.resolve(import.meta.dirname, '../demo.sqlite');
     const copy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'life-dashboard-')), 'demo.sqlite');
@@ -37,13 +38,23 @@ function getFullRange() {
     let max = -Infinity;
 
     for (const { table } of SOURCES) {
-        const rows = dbService.query(`SELECT MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM "${table}"`);
-        if (rows.length === 0 || rows[0].min_ts === null) continue;
-        min = Math.min(min, rows[0].min_ts);
-        max = Math.max(max, rows[0].max_ts);
+        const cols = getTableColumns(table).map(c => c.name);
+        if (cols.includes('timestamp')) {
+            const maxExpr = cols.includes('end_timestamp') ? 'MAX(COALESCE(end_timestamp, timestamp))' : 'MAX(timestamp)';
+            const rows = dbService.query(`SELECT MIN(timestamp) AS min_ts, ${maxExpr} AS max_ts FROM "${table}"`);
+            if (rows.length > 0 && rows[0].min_ts !== null) {
+                min = Math.min(min, rows[0].min_ts);
+                max = Math.max(max, rows[0].max_ts);
+            }
+        } else if (cols.includes('date')) {
+            const rows = dbService.query(`SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM "${table}"`);
+            if (rows.length > 0 && rows[0].min_d !== null) {
+                min = Math.min(min, Date.parse(`${rows[0].min_d}T12:00:00.000Z`));
+                max = Math.max(max, Date.parse(`${rows[0].max_d}T12:00:00.000Z`));
+            }
+        }
     }
 
-    // The view selects whole local days, as the date picker does.
     const startDate = new Date(min).toISOString().split('T')[0];
     const endDate = new Date(max).toISOString().split('T')[0];
 
@@ -65,12 +76,16 @@ test('getDaysWithData lists days holding data, most recent first', async () => {
 
     for (const day of days) {
         const { startTs: dayStart, endTs: dayEnd } = getDaysWindow([day], startTs, endTs);
-        const rows = SOURCES.flatMap(({ table }) => getTimestampRangeData(table, dayStart, dayEnd));
+        const rows = SOURCES.flatMap(({ table }) =>
+            table === 'place_visits'
+                ? getPlaceVisitsInRange(dayStart, dayEnd)
+                : getTimestampRangeData(table, dayStart, dayEnd)
+        );
         assert.ok(rows.length > 0, `day ${day} should hold at least one row`);
     }
 });
 
-test('reading days in batches covers every row exactly once', async () => {
+test('reading days in batches covers every single-instant row exactly once', async () => {
     await connectToDemoCopy();
     const { startTs, endTs } = getFullRange();
 
@@ -79,11 +94,11 @@ test('reading days in batches covers every row exactly once', async () => {
     assert.ok(days.length > DAYS_PER_CHUNK, 'demo database should span several batches');
 
     for (const { table } of SOURCES) {
-        // What a single query over the whole range returns, restricted to the days rendered.
+        if (table === 'place_visits') continue; // Multi-day interval table overlaps multiple day batches by design
+
         const expected = getTimestampRangeData(table, startTs, endTs)
             .filter(row => daysWithData.has(toDayKey(row.timestamp)));
 
-        // What batched loading returns.
         const loaded = [];
         for (let i = 0; i < days.length; i += DAYS_PER_CHUNK) {
             const batch = days.slice(i, i + DAYS_PER_CHUNK);

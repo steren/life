@@ -591,10 +591,6 @@ async function loadDatabase(file) {
 
         console.log('Database loaded successfully');
 
-
-        // Backfill daily data if needed
-        await dataRepository.ensureDailyEnergyData();
-
         // Update Date Range based on latest data
         const latestTs = dataRepository.getLatestDataDate();
         if (latestTs) {

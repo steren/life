@@ -52,6 +52,8 @@ export class TimelineDay extends HTMLElement {
 
         // Categorize events
         const locationEvents = events.filter(e => e.type === 'location');
+        const placeVisitEvents = events.filter(e => e.type === 'place_visit');
+        const hasMapData = locationEvents.length > 0 || placeVisitEvents.length > 0;
         const activityEvents = events.filter(e => e.type === 'activity');
         const workoutEvents = events.filter(e => e.type === 'workout');
         const weightEvents = events.filter(e => e.type === 'weight');
@@ -70,13 +72,18 @@ export class TimelineDay extends HTMLElement {
         let totalDist = 0;
         const stepNotes = [];
         activityEvents.forEach(e => {
-            const steps = parseInt(e.details.match(/(\d+) steps/)?.[1] || 0);
+            const steps = e.count != null
+                ? Number(e.count)
+                : parseInt(e.details?.match(/(\d+) steps/)?.[1] || 0, 10);
             totalSteps += steps;
 
-            // Extract distance if present "2000 steps, 1.50km"
-            const distMatch = e.details.match(/([\d\.]+)km/);
-            if (distMatch) {
-                totalDist += parseFloat(distMatch[1]);
+            if (e.distance_meters != null) {
+                totalDist += e.distance_meters / 1000;
+            } else {
+                const distMatch = e.details?.match(/([\d.]+)km/);
+                if (distMatch) {
+                    totalDist += parseFloat(distMatch[1]);
+                }
             }
             if (e.note) {
                 stepNotes.push(e.note);
@@ -111,9 +118,9 @@ export class TimelineDay extends HTMLElement {
             const activityIcon = (e.activity_type || '').toLowerCase().replace(/\s/g, '');
 
             const subParts = [];
-            if (e.distance) subParts.push(`${(e.distance / 1000).toFixed(2)} km`);
-            if (e.calories) subParts.push(`${Math.round(e.calories)} kcal`);
-            if (e.hr_average) subParts.push(`${e.hr_average} bpm avg`);
+            if (e.distance_meters) subParts.push(`${(e.distance_meters / 1000).toFixed(2)} km`);
+            if (e.calories_kcal) subParts.push(`${Math.round(e.calories_kcal)} kcal`);
+            if (e.hr_average_bpm) subParts.push(`${e.hr_average_bpm} bpm avg`);
 
             stats.push({
                 icon: activityIcons.has(activityIcon) ? activityIcon : 'workout',
@@ -276,7 +283,8 @@ export class TimelineDay extends HTMLElement {
                     <ul class="dive-logs" style="margin: 0; padding-left: 1.25rem; list-style: disc; opacity: 0.8;">
                         ${diveEvents.map(d => {
                             const loc = [d.spot, d.city, d.country].filter(Boolean).join(', ');
-                            return `<li><strong>${loc || 'Unknown site'}</strong> (Depth: ${d.max_depth_meters}m, Dur: ${d.duration_minutes} min, Temp: ${d.water_temp_c || '--'}°C)${d.note ? ` — <span class="timeline-inline-note">${d.note}</span>` : ''}</li>`;
+                            const tempVal = d.bottom_temp_c ?? d.surface_temp_c ?? '--';
+                            return `<li><strong>${loc || 'Unknown site'}</strong> (Depth: ${d.max_depth_meters}m, Dur: ${d.duration_minutes} min, Temp: ${tempVal}°C)${d.note ? ` — <span class="timeline-inline-note">${d.note}</span>` : ''}</li>`;
                         }).join('')}
                     </ul>
                 </div>`
@@ -330,6 +338,12 @@ export class TimelineDay extends HTMLElement {
         });
         musicEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Music', note: `${e.track_name} by ${e.artist_name}: ${e.note}` }); });
         locationEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Location', note: e.note }); });
+        placeVisitEvents.forEach(e => {
+            if (e.note) {
+                const label = e.name || e.address || 'Place Visit';
+                dailyNotesList.push({ type: label, note: e.note });
+            }
+        });
         calendarEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Calendar', note: `${e.title}: ${e.note}` }); });
         postEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Post', note: e.note }); });
         diveEvents.forEach(e => {
@@ -357,7 +371,7 @@ export class TimelineDay extends HTMLElement {
                 </div>
 
                 <div class="day-body">
-                ${locationEvents.length > 0 ? `<div class="day-map-container" id="map-${date}"></div>` : ''}
+                ${hasMapData ? `<div class="day-map-container" id="map-${date}"></div>` : ''}
 
                 <div class="day-content">
                      ${stats.length > 0 ? `
@@ -383,21 +397,18 @@ export class TimelineDay extends HTMLElement {
             </div>
         `;
 
-        if (locationEvents.length > 0) {
+        if (hasMapData) {
             // Lazy load map using IntersectionObserver
             this.observer = new IntersectionObserver((entries, observer) => {
                 entries.forEach(entry => {
                     if (entry.isIntersecting) {
-                        // Using requestAnimationFrame to ensure we are in a paint frame,
-                        // but IntersectionObserver mainly fires when visible.
-                        // We also cache the style before init.
-                        this.initMap(locationEvents, `map-${date}`);
+                        this.initMap(locationEvents, placeVisitEvents, `map-${date}`);
                         observer.unobserve(entry.target);
                         observer.disconnect();
                         this.observer = null;
                     }
                 });
-            }, { rootMargin: '50px' }); // Preload slightly before view
+            }, { rootMargin: '50px' });
 
             const mapContainer = this.querySelector(`#map-${date}`);
             if (mapContainer) {
@@ -415,12 +426,32 @@ export class TimelineDay extends HTMLElement {
         });
     }
 
-    initMap(locations, elementId) {
+    initMap(locations, placeVisits, elementId) {
         const element = this.querySelector(`#${elementId}`);
-        if (!element) return;
+        if (!element || this.map) return;
 
-        // Check again if already initialized (just in case)
-        if (this.map) return;
+        const parseCoords = (item) => {
+            if (typeof item.lat === 'number' && typeof item.lng === 'number' && !isNaN(item.lat) && !isNaN(item.lng)) {
+                return [item.lat, item.lng];
+            }
+            if (item.details) {
+                const parts = item.details.split(',').map(s => parseFloat(s.trim()));
+                if (!isNaN(parts[0]) && !isNaN(parts[1])) return parts;
+            }
+            return null;
+        };
+
+        const sortedLocations = [...locations]
+            .sort((a, b) => a.timestamp - b.timestamp)
+            .map(l => ({ ...l, coords: parseCoords(l) }))
+            .filter(l => l.coords !== null);
+
+        const validVisits = [...placeVisits]
+            .sort((a, b) => a.timestamp - b.timestamp)
+            .map(v => ({ ...v, coords: parseCoords(v) }))
+            .filter(v => v.coords !== null);
+
+        if (sortedLocations.length === 0 && validVisits.length === 0) return;
 
         const map = L.map(element, {
             zoomControl: false,
@@ -429,45 +460,92 @@ export class TimelineDay extends HTMLElement {
             dragging: false
         });
 
-        const latLngs = locations.map(l => {
-            const parts = l.details.split(',').map(s => parseFloat(s.trim()));
-            return parts;
-        }).filter(p => !isNaN(p[0]) && !isNaN(p[1]));
-
-        if (latLngs.length === 0) return;
-
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
 
         const textColor = getThemeColor('--text-color');
         const cardBg = getThemeColor('--card-bg');
-        const polyline = L.polyline(latLngs, { color: textColor, weight: 2 }).addTo(map);
+        const bounds = L.latLngBounds();
 
-        // Start (Green -> High Contrast geometric)
-        L.circleMarker(latLngs[0], { radius: 4, color: getChartColor(ChartColors.Green), fillOpacity: 1, stroke: true, weight: 1, fillColor: cardBg }).addTo(map);
-        // End (Red -> High Contrast geometric)
-        L.circleMarker(latLngs[latLngs.length - 1], { radius: 4, color: getChartColor(ChartColors.Red), fillOpacity: 1, stroke: true, weight: 1, fillColor: cardBg }).addTo(map);
+        // Break polylines across time gaps larger than 6 hours
+        const MAX_SEGMENT_GAP_MS = 6 * 3600 * 1000;
+        const segments = [];
+        let currentSeg = [];
+        let prevTs = null;
+        for (const loc of sortedLocations) {
+            if (prevTs !== null && loc.timestamp - prevTs > MAX_SEGMENT_GAP_MS && currentSeg.length > 0) {
+                segments.push(currentSeg);
+                currentSeg = [];
+            }
+            currentSeg.push(loc.coords);
+            bounds.extend(loc.coords);
+            prevTs = loc.timestamp;
+        }
+        if (currentSeg.length > 0) segments.push(currentSeg);
 
-        // Add custom markers with popups for locations with notes
-        const noteColor = getThemeColor('--note-color');
-        const noteBg = getThemeColor('--note-bg');
-
-        locations.forEach(l => {
-            if (l.note) {
-                const parts = l.details.split(',').map(s => parseFloat(s.trim()));
-                if (!isNaN(parts[0]) && !isNaN(parts[1])) {
-                    const marker = L.circleMarker(parts, {
-                        radius: 6,
-                        color: noteColor,
-                        fillColor: noteBg,
-                        fillOpacity: 1,
-                        weight: 2
-                    }).addTo(map);
-                    marker.bindPopup(`<strong>Note:</strong><br>${l.note}`);
-                }
+        segments.forEach(seg => {
+            if (seg.length >= 2) {
+                L.polyline(seg, { color: textColor, weight: 2 }).addTo(map);
             }
         });
 
-        map.fitBounds(polyline.getBounds(), { padding: [20, 20] });
+        if (sortedLocations.length > 0) {
+            L.circleMarker(sortedLocations[0].coords, {
+                radius: 4,
+                color: getChartColor(ChartColors.Green),
+                fillOpacity: 1,
+                stroke: true,
+                weight: 1,
+                fillColor: cardBg
+            }).addTo(map);
+            L.circleMarker(sortedLocations[sortedLocations.length - 1].coords, {
+                radius: 4,
+                color: getChartColor(ChartColors.Red),
+                fillOpacity: 1,
+                stroke: true,
+                weight: 1,
+                fillColor: cardBg
+            }).addTo(map);
+        }
+
+        // Render semantic place visit markers
+        const visitColor = getThemeColor('--secondary-color');
+        validVisits.forEach(v => {
+            bounds.extend(v.coords);
+            const marker = L.circleMarker(v.coords, {
+                radius: 5,
+                color: visitColor,
+                fillColor: cardBg,
+                fillOpacity: 1,
+                weight: 2
+            }).addTo(map);
+            const title = v.name || v.address || v.semantic_type;
+            if (title || v.note) {
+                const lines = [];
+                if (title) lines.push(`<strong>${title}</strong>`);
+                if (v.note) lines.push(v.note);
+                marker.bindPopup(lines.join('<br>'));
+            }
+        });
+
+        // Add custom markers with popups for GPS points with notes
+        const noteColor = getThemeColor('--note-color');
+        const noteBg = getThemeColor('--note-bg');
+        sortedLocations.forEach(l => {
+            if (l.note) {
+                const marker = L.circleMarker(l.coords, {
+                    radius: 6,
+                    color: noteColor,
+                    fillColor: noteBg,
+                    fillOpacity: 1,
+                    weight: 2
+                }).addTo(map);
+                marker.bindPopup(`<strong>Note:</strong><br>${l.note}`);
+            }
+        });
+
+        if (bounds.isValid()) {
+            map.fitBounds(bounds, { padding: [20, 20], maxZoom: 14 });
+        }
 
         this.map = map;
     }

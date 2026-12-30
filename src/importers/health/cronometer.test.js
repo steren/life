@@ -6,7 +6,7 @@ import assert from 'node:assert';
 
 describe('CronometerImporter', () => {
 
-    it('should detect and parse daily summary data', () => {
+    it('should detect and parse daily summary data with calendar date key', () => {
         const content = readFileSync('data-samples/health/cronometer/dailysummary.csv', 'utf8');
         const rows = CSVParser.parse(content);
 
@@ -17,7 +17,7 @@ describe('CronometerImporter', () => {
 
         const first = mapped[0];
         assert.strictEqual(first.table, 'nutrition_daily');
-        assert.strictEqual(new Date(first.data.timestamp).toISOString().split('T')[0], '2025-01-01');
+        assert.strictEqual(first.data.date, '2025-01-01');
         assert.strictEqual(first.data.energy_kcal, 2244.85);
         assert.strictEqual(first.data.protein_g, 147.34);
         assert.strictEqual(first.data.completed, 1);
@@ -34,10 +34,26 @@ describe('CronometerImporter', () => {
 
         const first = mapped[0];
         assert.strictEqual(first.table, 'nutrition_servings');
-        // 2026-02-07 08:00 AM
         assert.strictEqual(first.data.meal_group, 'Breakfast');
         assert.strictEqual(first.data.food_name, 'Oatmeal');
         assert.strictEqual(first.data.energy_kcal, 150.0);
+    });
+
+    it('should convert Vitamin D (IU) to vitamin_d_ug and capture extra nutrients JSON', () => {
+        const row = {
+            'Date': '2025-06-01',
+            'Completed': 'true',
+            'Energy (kcal)': '2100',
+            'Vitamin D (IU)': '600',
+            'Biotin (µg)': '35.5',
+            'Iodine (µg)': '150'
+        };
+        const mapped = CronometerImporter.mapRow(row);
+        assert.strictEqual(mapped.data.vitamin_d_ug, 15);
+        assert.deepStrictEqual(JSON.parse(mapped.data.extra_nutrients_json), {
+            'Biotin (µg)': 35.5,
+            'Iodine (µg)': 150
+        });
     });
 
     it('should not fabricate zeros for nutrient columns absent from the export', () => {
@@ -45,10 +61,7 @@ describe('CronometerImporter', () => {
         const mapped = CronometerImporter.mapRow(row);
 
         assert.strictEqual(mapped.data.energy_kcal, 2000);
-        // Present-but-empty column is a tracked zero
         assert.strictEqual(mapped.data.protein_g, 0);
-        // Absent column stays absent (NULL in DB) so a merge re-import
-        // cannot overwrite real values with zeros
         assert.ok(!('carbs_g' in mapped.data), 'Absent nutrient should be omitted, not set to 0');
     });
 

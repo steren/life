@@ -129,12 +129,9 @@ export class HealthActivityView extends DataView {
         }
 
         listContainer.innerHTML = data.map(item => {
-            const d = new Date(item.timestamp);
-            const date = item.type === 'Daily Aggregate'
-                ? d.toISOString().split('T')[0]
-                : d.toLocaleString();
-            const distance = item.distance ? `${(item.distance / 1000).toFixed(2)} km` : '';
-            const calories = item.calories ? `${Math.round(item.calories)} kcal` : '';
+            const date = item.date || new Date(item.timestamp).toLocaleDateString();
+            const distance = item.distance_meters ? `${(item.distance_meters / 1000).toFixed(2)} km` : '';
+            const calories = item.calories_kcal ? `${Math.round(item.calories_kcal)} kcal` : '';
             const type = item.type || 'Walking';
 
             return `

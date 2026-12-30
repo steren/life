@@ -83,21 +83,33 @@ export class MusicView extends DataView {
         const artistCounts = {};
         const albumCounts = {};
         const trackCounts = {};
+        const podcastCounts = {};
 
         data.forEach(row => {
             totalMs += (row.duration_ms || 0);
+            const contentType = row.content_type || 'track';
+
+            if (contentType === 'podcast') {
+                const showName = row.artist_name || row.track_name;
+                if (showName) {
+                    podcastCounts[showName] = (podcastCounts[showName] || 0) + 1;
+                }
+                return;
+            }
+
+            if (contentType !== 'track') {
+                return;
+            }
 
             if (row.artist_name) {
                 artistCounts[row.artist_name] = (artistCounts[row.artist_name] || 0) + 1;
             }
 
             if (row.album_name) {
-                // Key by album name (simple approach)
                 albumCounts[row.album_name] = (albumCounts[row.album_name] || 0) + 1;
             }
 
             if (row.track_name) {
-                // Key by track + artist to satisfy "Track" count (assuming uniqueness by name+artist)
                 const key = `${row.track_name}|||${row.artist_name}`;
                 trackCounts[key] = (trackCounts[key] || 0) + 1;
             }
@@ -115,6 +127,7 @@ export class MusicView extends DataView {
             const [track, artist] = k.split('|||');
             return { name: track, artist, count: v };
         });
+        const topPodcasts = getTop(podcastCounts);
 
         const renderList = (items, type) => {
             if (items.length === 0) return '<p class="stat-empty">No data</p>';
@@ -151,13 +164,13 @@ export class MusicView extends DataView {
                 <h3>Top Tracks</h3>
                 ${renderList(topTracks, 'track')}
             </div>
+            ${topPodcasts.length > 0 ? `
+            <div class="stat-card">
+                <h3>Top Podcasts</h3>
+                ${renderList(topPodcasts, 'podcast')}
+            </div>
+            ` : ''}
         `;
-
-        // Add some styles purely for this view or rely on global? 
-        // Let's inject a style block if it doesn't break CSP (templates usually allow it).
-        // Since I'm replacing the innerHTML of '#music-values', I can't easily add styles outside unless I add them to index.html or here.
-        // But components usually have styles in index.html template.
-        // I should probably add styles to the template in index.html for .stat-list, etc.
     }
 }
 

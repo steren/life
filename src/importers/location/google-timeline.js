@@ -1,17 +1,26 @@
 import { BaseImporter } from '../base-importer.js';
 
+function parsePoint(pointStr) {
+    if (!pointStr || typeof pointStr !== 'string') return null;
+    const parts = pointStr.replace(/°/g, '').split(',');
+    if (parts.length !== 2) return null;
+    const lat = parseFloat(parts[0].trim());
+    const lng = parseFloat(parts[1].trim());
+    if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
+    return { lat, lng };
+}
+
 export class GoogleTimelineImporter extends BaseImporter {
     static get source() {
         return 'google-timeline';
     }
 
     static detect(data) {
-        // Check if it has semanticSegments which is typical of the semantic JSON export
-        return data && (Array.isArray(data.semanticSegments) || Array.isArray(data.timelineObjects));
+        return !!(data && (Array.isArray(data.semanticSegments) || Array.isArray(data.timelineObjects)));
     }
 
     static getTable() {
-        return 'location';
+        return null; // Dynamic: emits both 'location' GPS points and 'place_visits' intervals
     }
 
     static extractItems(data) {
@@ -31,28 +40,48 @@ export class GoogleTimelineImporter extends BaseImporter {
         const items = [];
 
         for (const segment of segments) {
-            // High fidelity points from timelinePath if available
             if (segment.timelinePath && Array.isArray(segment.timelinePath)) {
-                items.push(...segment.timelinePath);
-            }
-            // Visits have a 'placeLocation'; the user was there for the whole
-            // start/end span, so record a point at both ends of the visit.
-            else if (segment.visit && segment.visit.topCandidate && segment.visit.topCandidate.placeLocation) {
-                const latLng = segment.visit.topCandidate.placeLocation.latLng;
-                if (segment.startTime) {
-                    items.push({ point: latLng, time: segment.startTime });
+                const activityType = (segment.activity && segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
+                for (const p of segment.timelinePath) {
+                    items.push({
+                        kind: 'point',
+                        point: p.point,
+                        time: p.time,
+                        activity_type: activityType
+                    });
                 }
-                if (segment.endTime && segment.endTime !== segment.startTime) {
-                    items.push({ point: latLng, time: segment.endTime });
+            } else if (segment.visit && segment.visit.topCandidate && segment.visit.topCandidate.placeLocation) {
+                const top = segment.visit.topCandidate;
+                const latLng = top.placeLocation.latLng;
+                if (latLng && segment.startTime) {
+                    items.push({
+                        kind: 'visit',
+                        point: latLng,
+                        startTime: segment.startTime,
+                        endTime: segment.endTime || null,
+                        place_id: top.placeId || null,
+                        name: top.name || null,
+                        address: top.address || null,
+                        semantic_type: top.semanticType || null
+                    });
                 }
-            }
-            // Activities without a timelinePath still carry start/end coordinates
-            else if (segment.activity) {
+            } else if (segment.activity) {
+                const activityType = (segment.activity.topCandidate && segment.activity.topCandidate.type) || null;
                 if (segment.activity.start && segment.activity.start.latLng && segment.startTime) {
-                    items.push({ point: segment.activity.start.latLng, time: segment.startTime });
+                    items.push({
+                        kind: 'point',
+                        point: segment.activity.start.latLng,
+                        time: segment.startTime,
+                        activity_type: activityType
+                    });
                 }
                 if (segment.activity.end && segment.activity.end.latLng && segment.endTime) {
-                    items.push({ point: segment.activity.end.latLng, time: segment.endTime });
+                    items.push({
+                        kind: 'point',
+                        point: segment.activity.end.latLng,
+                        time: segment.endTime,
+                        activity_type: activityType
+                    });
                 }
             }
         }
@@ -72,21 +101,26 @@ export class GoogleTimelineImporter extends BaseImporter {
 
         for (const obj of objects) {
             if (obj.placeVisit) {
-                const point = e7Point(obj.placeVisit.location);
+                const loc = obj.placeVisit.location || {};
+                const point = e7Point(loc);
                 const duration = obj.placeVisit.duration || {};
-                if (point) {
-                    if (duration.startTimestamp) {
-                        items.push({ point, time: duration.startTimestamp });
-                    }
-                    if (duration.endTimestamp && duration.endTimestamp !== duration.startTimestamp) {
-                        items.push({ point, time: duration.endTimestamp });
-                    }
+                if (point && duration.startTimestamp) {
+                    items.push({
+                        kind: 'visit',
+                        point,
+                        startTime: duration.startTimestamp,
+                        endTime: duration.endTimestamp || null,
+                        place_id: loc.placeId || null,
+                        name: loc.name || null,
+                        address: loc.address || null,
+                        semantic_type: loc.semanticType || null
+                    });
                 }
             } else if (obj.activitySegment) {
                 const segment = obj.activitySegment;
                 const duration = segment.duration || {};
+                const activityType = segment.activityType || null;
 
-                // Prefer the raw path when present: it has per-point timestamps
                 const rawPoints = segment.simplifiedRawPath && Array.isArray(segment.simplifiedRawPath.points)
                     ? segment.simplifiedRawPath.points
                     : [];
@@ -94,17 +128,38 @@ export class GoogleTimelineImporter extends BaseImporter {
                     const point = e7Point({ latitudeE7: p.latE7, longitudeE7: p.lngE7 });
                     const time = p.timestamp || (p.timestampMs ? new Date(parseInt(p.timestampMs, 10)).toISOString() : null);
                     if (point && time) {
-                        items.push({ point, time });
+                        items.push({
+                            kind: 'point',
+                            point,
+                            time,
+                            altitude_meters: p.altitudeMeters ?? null,
+                            accuracy_meters: p.accuracyMeters ?? null,
+                            activity_type: activityType
+                        });
                     }
                 }
 
                 const start = e7Point(segment.startLocation);
                 if (start && duration.startTimestamp) {
-                    items.push({ point: start, time: duration.startTimestamp });
+                    items.push({
+                        kind: 'point',
+                        point: start,
+                        time: duration.startTimestamp,
+                        altitude_meters: segment.startLocation?.altitudeMeters ?? null,
+                        accuracy_meters: segment.startLocation?.accuracyMeters ?? null,
+                        activity_type: activityType
+                    });
                 }
                 const end = e7Point(segment.endLocation);
                 if (end && duration.endTimestamp) {
-                    items.push({ point: end, time: duration.endTimestamp });
+                    items.push({
+                        kind: 'point',
+                        point: end,
+                        time: duration.endTimestamp,
+                        altitude_meters: segment.endLocation?.altitudeMeters ?? null,
+                        accuracy_meters: segment.endLocation?.accuracyMeters ?? null,
+                        activity_type: activityType
+                    });
                 }
             }
         }
@@ -112,22 +167,46 @@ export class GoogleTimelineImporter extends BaseImporter {
     }
 
     static mapRow(item) {
-        if (!item.point || !item.time) return null;
+        if (!item || !item.point) return null;
 
-        // Parse point "45.75211°, 4.832149°"
-        // Remove '°' and split
-        const parts = item.point.replace(/°/g, '').split(',');
-        if (parts.length !== 2) return null;
+        const coords = parsePoint(item.point);
+        if (!coords) return null;
 
-        const lat = parseFloat(parts[0].trim());
-        const lng = parseFloat(parts[1].trim());
+        if (item.kind === 'visit') {
+            if (!item.startTime) return null;
+            const timestamp = new Date(item.startTime).getTime();
+            if (Number.isNaN(timestamp)) return null;
+            const endTs = item.endTime ? new Date(item.endTime).getTime() : null;
 
-        if (isNaN(lat) || isNaN(lng)) return null;
+            return {
+                table: 'place_visits',
+                data: {
+                    timestamp,
+                    end_timestamp: (endTs !== null && !Number.isNaN(endTs)) ? endTs : null,
+                    lat: coords.lat,
+                    lng: coords.lng,
+                    place_id: item.place_id || null,
+                    name: item.name || null,
+                    address: item.address || null,
+                    semantic_type: item.semantic_type || null
+                }
+            };
+        }
+
+        if (!item.time) return null;
+        const timestamp = new Date(item.time).getTime();
+        if (Number.isNaN(timestamp)) return null;
 
         return {
-            lat,
-            lng,
-            timestamp: new Date(item.time).getTime()
+            table: 'location',
+            data: {
+                timestamp,
+                lat: coords.lat,
+                lng: coords.lng,
+                altitude_meters: item.altitude_meters ?? null,
+                accuracy_meters: item.accuracy_meters ?? null,
+                activity_type: item.activity_type || null
+            }
         };
     }
 }

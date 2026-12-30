@@ -1,6 +1,7 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
+import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
 import Chart from 'chart.js';
 import L from 'leaflet';
 
@@ -31,38 +32,6 @@ export class HealthDivesView extends DataView {
         // Table Pagination
         this.tablePage = 1;
         this.tablePageSize = 5;
-        
-        // Coordinates lookup for dive locations
-        this.coordinateLookup = {
-            'argelès': [42.5481, 3.0229],
-            'argelès-sur-mer': [42.5481, 3.0229],
-            'banyuls': [42.4828, 3.1293],
-            'banyuls-sur-mer': [42.4828, 3.1293],
-            'carry-le-rouet': [43.3298, 5.1524],
-            'el quseir': [26.1085, 34.2755],
-            'key largo': [25.0865, -80.4473],
-            'kona': [19.6399, -155.9969],
-            'la ciotat': [43.1748, 5.6045],
-            'lavezzi': [41.3411, 9.2536],
-            'maddalena': [41.2132, 9.4079],
-            'maui': [20.7984, -156.3319],
-            'monterey': [36.6002, -121.8947],
-            'théoule': [43.5074, 6.9407],
-            'théoule-sur-mer': [43.5074, 6.9407],
-            'tignes': [45.4683, 6.9066],
-            'roses': [42.2618, 3.1782],
-            'praslin': [-4.3218, 55.7420],
-            'hurghada': [27.2579, 33.8116],
-            'corse': [42.0396, 9.0129],
-            'vosges': [48.0802, 6.9463],
-            'sardaigne': [40.1209, 9.0129],
-            'egypt': [26.8206, 30.8025],
-            'france': [46.2276, 2.2137],
-            'italy': [41.8719, 12.5674],
-            'seychelles': [-4.6796, 55.4920],
-            'usa': [37.0902, -95.7129],
-            'spain': [40.4637, -3.7492]
-        };
     }
 
     connectedCallback() {
@@ -119,25 +88,7 @@ export class HealthDivesView extends DataView {
     }
 
     getCoordinates(d) {
-        if (!d) return null;
-        const city = (d.city || '').toLowerCase().trim();
-        const region = (d.region || '').toLowerCase().trim();
-        const country = (d.country || '').toLowerCase().trim();
-        const spot = (d.spot || '').toLowerCase().trim();
-
-        if (city && this.coordinateLookup[city]) return this.coordinateLookup[city];
-        if (region && this.coordinateLookup[region]) return this.coordinateLookup[region];
-        if (spot && this.coordinateLookup[spot]) return this.coordinateLookup[spot];
-        
-        const combinedCity = `${city}, ${country}`;
-        if (this.coordinateLookup[combinedCity]) return this.coordinateLookup[combinedCity];
-        
-        const combinedRegion = `${region}, ${country}`;
-        if (this.coordinateLookup[combinedRegion]) return this.coordinateLookup[combinedRegion];
-
-        if (country && this.coordinateLookup[country]) return this.coordinateLookup[country];
-        
-        return null;
+        return resolveDiveCoordinates(d);
     }
 
     extractPartners(diversJson) {
@@ -756,7 +707,14 @@ export class HealthDivesView extends DataView {
             const date = new Date(item.timestamp).toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' });
             const depth = item.max_depth_meters ? `${item.max_depth_meters.toFixed(1)} m` : '--';
             const duration = item.duration_minutes ? `${item.duration_minutes} min` : '--';
-            const temp = item.water_temp_c !== null ? `${item.water_temp_c} °C` : '--';
+            const bottomTemp = item.bottom_temp_c ?? null;
+            const surfaceTemp = item.surface_temp_c ?? null;
+            let temp = '--';
+            if (bottomTemp !== null && surfaceTemp !== null) {
+                temp = `${bottomTemp} / ${surfaceTemp} °C`;
+            } else if (bottomTemp !== null || surfaceTemp !== null) {
+                temp = `${bottomTemp ?? surfaceTemp} °C`;
+            }
             const location = [item.spot, item.city, item.country].filter(Boolean).join(', ');
             const center = [item.dive_type, item.center].filter(Boolean).join(' @ ');
             let diversList = [];

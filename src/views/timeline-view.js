@@ -7,6 +7,7 @@ import { estimatePendingHeight } from '../utils/timeline-scroll.js';
 // Tables feeding the timeline, with the condition qualifying a row as an event.
 const TIMELINE_SOURCES = [
     { table: 'location' },
+    { table: 'place_visits' },
     { table: 'steps', where: 'count > 0' },
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking'" },
     { table: 'weight' },
@@ -138,23 +139,50 @@ export class TimelineView extends DataView {
     fetchEvents(chunkDays) {
         // The day list is contiguous, so this window holds exactly these days' events.
         const { startTs, endTs } = getDaysWindow(chunkDays, this.rangeStartTs, this.rangeEndTs);
+        const chunkDaySet = new Set(chunkDays);
 
         const read = (table) => dataRepository.getTimestampRangeData(table, startTs, endTs, 'DESC');
 
         const events = [];
 
-        // 1. Fetch Location
+        // 1. Fetch Location GPS points
         try {
             read('location').forEach(row => {
                 events.push({
                     timestamp: row.timestamp,
                     type: 'location',
+                    lat: row.lat,
+                    lng: row.lng,
+                    activity_type: row.activity_type,
                     title: 'Location Update',
                     details: `${row.lat.toFixed(4)}, ${row.lng.toFixed(4)}`,
                     note: row.note
                 });
             });
         } catch (e) { console.warn('Location fetch failed', e); }
+
+        // 1b. Fetch Place Visits (expanding multi-day stays across every overlapped day)
+        try {
+            dataRepository.getPlaceVisitsInRange(startTs, endTs, 'DESC').forEach(visit => {
+                const overlappedDays = dataRepository.expandPlaceVisitDays(visit, startTs, endTs);
+                overlappedDays.forEach(dayKey => {
+                    if (!chunkDaySet.has(dayKey)) return;
+                    events.push({
+                        timestamp: visit.timestamp,
+                        end_timestamp: visit.end_timestamp,
+                        dayKey,
+                        type: 'place_visit',
+                        lat: visit.lat,
+                        lng: visit.lng,
+                        name: visit.name,
+                        address: visit.address,
+                        semantic_type: visit.semantic_type,
+                        isMultiDay: overlappedDays.length > 1,
+                        note: visit.note
+                    });
+                });
+            });
+        } catch (e) { console.warn('Place visits fetch failed', e); }
 
         // 2. Fetch Activities (Steps)
         try {
@@ -163,9 +191,13 @@ export class TimelineView extends DataView {
                 if (row.count > 0) {
                     events.push({
                         timestamp: row.timestamp,
+                        dayKey: row.date,
                         type: 'activity',
                         title: type,
-                        details: `${row.count} steps` + (row.distance ? `, ${(row.distance / 1000).toFixed(2)}km` : ''),
+                        count: row.count,
+                        distance_meters: row.distance_meters,
+                        calories_kcal: row.calories_kcal,
+                        details: `${row.count} steps` + (row.distance_meters ? `, ${(row.distance_meters / 1000).toFixed(2)}km` : ''),
                         note: row.note
                     });
                 }
@@ -181,11 +213,11 @@ export class TimelineView extends DataView {
                     type: 'workout',
                     activity_type: row.type,
                     end_timestamp: row.end_timestamp,
-                    calories: row.calories,
-                    distance: row.distance,
+                    calories_kcal: row.calories_kcal,
+                    distance_meters: row.distance_meters,
                     steps: row.steps,
-                    elevation: row.elevation,
-                    hr_average: row.hr_average,
+                    elevation_meters: row.elevation_meters,
+                    hr_average_bpm: row.hr_average_bpm,
                     note: row.note
                 });
             });
@@ -266,6 +298,7 @@ export class TimelineView extends DataView {
                 events.push({
                     timestamp: row.timestamp,
                     type: 'music',
+                    content_type: row.content_type,
                     track_name: row.track_name,
                     artist_name: row.artist_name,
                     duration_ms: row.duration_ms,
@@ -286,9 +319,12 @@ export class TimelineView extends DataView {
                     city: row.city,
                     region: row.region,
                     country: row.country,
+                    lat: row.lat,
+                    lng: row.lng,
                     max_depth_meters: row.max_depth_meters,
                     duration_minutes: row.duration_minutes,
-                    water_temp_c: row.water_temp_c,
+                    bottom_temp_c: row.bottom_temp_c,
+                    surface_temp_c: row.surface_temp_c,
                     dive_type: row.dive_type,
                     center: row.center,
                     divers: row.divers,
@@ -298,9 +334,9 @@ export class TimelineView extends DataView {
             });
         } catch (e) { console.warn('Dives fetch failed', e); }
 
-        // 8. Fetch Calendar Events
+        // 8. Fetch Calendar Events (including dynamically expanded RRULE recurrences)
         try {
-            read('calendar_events').forEach(row => {
+            dataRepository.getCalendarEventsInRange(startTs, endTs, 'DESC').forEach(row => {
                 events.push({
                     timestamp: row.timestamp,
                     type: 'calendar',
@@ -333,7 +369,7 @@ export class TimelineView extends DataView {
         // Group by Day
         const groupedByDay = {};
         events.forEach(event => {
-            const dateStr = toDayKey(event.timestamp);
+            const dateStr = event.dayKey || toDayKey(event.timestamp);
             if (!groupedByDay[dateStr]) {
                 groupedByDay[dateStr] = [];
             }

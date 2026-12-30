@@ -95,9 +95,9 @@ node cli.js import demo.sqlite data-samples
 
 ### Database
 *   **Schema**: Expected tables and columns are documented in [docs/schema.md](docs/schema.md).
-*   **Naming Convention**: Database columns must have the unit in the name (e.g., `energy_kwh`, `duration_minutes`).
-*   **Source**: All tables must have a `source` column (TEXT) to identify the origin of the data (e.g., 'withings', 'pge').
-*   **Timestamps**: Any column representing a date or time must be named `timestamp` and stored as an `INTEGER` (Unix timestamp in milliseconds).
+*   **Naming Convention**: Numeric measurement and monetary columns must include their unit in the name (e.g., `energy_kwh`, `duration_minutes`, `distance_meters`, `amount_cents`, `cost_usd`).
+*   **Source & Uniqueness**: All tables must have a `source` column (`TEXT`) to identify the origin of the data (e.g., `'withings'`, `'pge'`), with `UNIQUE` indexes scoped by `(key, source)` so multiple providers can coexist safely.
+*   **Timestamps & Calendar Dates**: Point-in-time events use `timestamp` (`INTEGER`, Unix timestamp in milliseconds). Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) use `date` (`TEXT`, ISO `'YYYY-MM-DD'`) so calendar days never shift across timezones.
 
 ### Data Import
 *   **Importers**: Supported data importers and file formats are documented in [docs/importers.md](docs/importers.md).

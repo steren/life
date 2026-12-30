@@ -14,13 +14,17 @@ test('SfcuImporter with Real Data', async (t) => {
         assert.ok(SfcuImporter.detect(rows));
     });
 
-    await t.test('maps transaction rows correctly', () => {
+    await t.test('maps transaction rows to integer cents and preserves account/balance metadata', () => {
         // "******3444",12/1/2025,,"ACH Debit Property Mgmt - RENT",1800.00,,Posted,37583.29
         const debitRow = rows.find(r => r['Description'] === 'ACH Debit Property Mgmt - RENT' && r['Post Date'] === '12/1/2025');
         assert.ok(debitRow, 'Should find the debit row');
 
         const mappedDebit = SfcuImporter.mapRow(debitRow);
-        assert.strictEqual(mappedDebit.data.amount, -1800.00);
+        assert.strictEqual(mappedDebit.data.amount_cents, -180000);
+        assert.strictEqual(mappedDebit.data.balance_cents, 3758329);
+        assert.strictEqual(mappedDebit.data.account_number, '******3444');
+        assert.strictEqual(mappedDebit.data.status, 'Posted');
+        assert.strictEqual(mappedDebit.data.currency, 'USD');
         assert.strictEqual(mappedDebit.data.description, 'ACH Debit Property Mgmt - RENT');
 
         // "******3444",12/1/2025,,"ACH Credit Tech Corp Inc - PAYROLL",,2500.00,Posted,39383.29
@@ -28,17 +32,18 @@ test('SfcuImporter with Real Data', async (t) => {
         assert.ok(creditRow, 'Should find the credit row');
 
         const mappedCredit = SfcuImporter.mapRow(creditRow);
-        assert.strictEqual(mappedCredit.data.amount, 2500.00);
+        assert.strictEqual(mappedCredit.data.amount_cents, 250000);
+        assert.strictEqual(mappedCredit.data.balance_cents, 3938329);
     });
 
-    await t.test('parses amounts with thousands separators and currency symbols', () => {
+    await t.test('parses amounts with thousands separators and currency symbols into exact cents', () => {
         const debit = SfcuImporter.mapRow({
             'Post Date': '12/1/2025',
             'Description': 'Wire Transfer',
             'Debit': '1,234.56',
             'Credit': ''
         });
-        assert.strictEqual(debit.data.amount, -1234.56);
+        assert.strictEqual(debit.data.amount_cents, -123456);
 
         const credit = SfcuImporter.mapRow({
             'Post Date': '12/1/2025',
@@ -46,6 +51,6 @@ test('SfcuImporter with Real Data', async (t) => {
             'Debit': '',
             'Credit': '$2,500.00'
         });
-        assert.strictEqual(credit.data.amount, 2500.00);
+        assert.strictEqual(credit.data.amount_cents, 250000);
     });
 });

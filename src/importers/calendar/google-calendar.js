@@ -40,11 +40,14 @@ export class GoogleCalendarImporter extends BaseImporter {
         return {
             timestamp: start.timestamp,
             end_timestamp: endTimestamp,
+            uid: row.UID ? (row.UID.value || null) : null,
             title: row.SUMMARY.value,
             description: row.DESCRIPTION ? row.DESCRIPTION.value : null,
             location: row.LOCATION ? row.LOCATION.value : null,
             all_day: start.allDay ? 1 : 0,
             status: row.STATUS ? row.STATUS.value : null,
+            rrule: row.RRULE ? (row.RRULE.value || null) : null,
+            tzid: (row.DTSTART.params && row.DTSTART.params.TZID) ? row.DTSTART.params.TZID : null,
             source: 'google_calendar'
         };
     }

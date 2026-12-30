@@ -1,9 +1,11 @@
 import { BaseImporter } from '../base-importer.js';
+import { extractDateKey } from '../../utils/day-range.js';
 
 export class FlumeImporter extends BaseImporter {
     static get source() {
         return 'flume';
     }
+
     /**
      * @param {Array<Object>} rows
      * @returns {boolean}
@@ -11,7 +13,6 @@ export class FlumeImporter extends BaseImporter {
     static detect(rows) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const keys = Object.keys(rows[0]);
-        // Flume export CSV has 'datetime' and 'liters' columns
         return keys.includes('datetime') && keys.includes('liters');
     }
 
@@ -22,15 +23,15 @@ export class FlumeImporter extends BaseImporter {
     static mapRow(row) {
         if (!row.datetime || row.liters === undefined || row.liters === null) return null;
 
-        const timestamp = new Date(row.datetime).getTime();
+        const date = extractDateKey(row.datetime);
         const usageLiters = parseFloat(row.liters);
 
-        if (isNaN(timestamp) || isNaN(usageLiters)) return null;
+        if (!date || isNaN(usageLiters)) return null;
 
         return {
             table: 'water_daily',
             data: {
-                timestamp,
+                date,
                 usage_liters: usageLiters
             }
         };

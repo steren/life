@@ -1,4 +1,4 @@
-import { test, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { FlumeImporter } from './flume.js';
 
@@ -20,14 +20,14 @@ describe('FlumeImporter', () => {
     });
 
     describe('mapRow', () => {
-        it('should map a valid row correctly', () => {
+        it('should map a valid row to calendar date and usage_liters', () => {
             const row = { datetime: '2025-11-01 00:00:00', liters: '4059.12' };
             const result = FlumeImporter.mapRow(row);
 
             assert.deepStrictEqual(result, {
                 table: 'water_daily',
                 data: {
-                    timestamp: new Date('2025-11-01 00:00:00').getTime(),
+                    date: '2025-11-01',
                     usage_liters: 4059.12
                 }
             });
