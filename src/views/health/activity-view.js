@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 import { shiftLocalDays } from '../../utils/day-range.js';
 
 export class HealthActivityView extends DataView {
@@ -36,7 +36,7 @@ export class HealthActivityView extends DataView {
             </div>
         `;
 
-        this.createChart('activity-steps-chart', 'Steps', 'steps', 'count', getChartColor(ChartColors.Green), startDate, endDate);
+        this.createChart('activity-steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate);
         this.createActiveTimeChart(startDate, endDate);
         this.renderActivityList(startDate, endDate);
     }
@@ -85,7 +85,7 @@ export class HealthActivityView extends DataView {
             series: [{
                 label: 'Active Time (h)',
                 key: 'active_hours',
-                color: getChartColor(ChartColors.Orange)
+                color: ChartColors.Orange
             }],
             startDate: startDate,
             endDate: endDate,

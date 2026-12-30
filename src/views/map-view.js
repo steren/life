@@ -1,6 +1,7 @@
 import * as dataRepository from '../services/data-repository.js';
 import L from 'leaflet';
 import { DataView } from '../components/data-view/data-view.js';
+import { getThemeColor } from '../utils/style.js';
 
 export class MapView extends DataView {
     constructor() {
@@ -67,6 +68,16 @@ export class MapView extends DataView {
         }
 
         this.tileLayer.addTo(this.map);
+
+        if (this.markersLayer) {
+            const fillColor = getThemeColor('--primary-color');
+            const strokeColor = getThemeColor('--primary-text');
+            this.markersLayer.eachLayer(layer => {
+                if (typeof layer.setStyle === 'function') {
+                    layer.setStyle({ fillColor, color: strokeColor });
+                }
+            });
+        }
     }
 
 
@@ -116,14 +127,17 @@ export class MapView extends DataView {
 
             const bounds = L.latLngBounds();
 
+            const markerFill = getThemeColor('--primary-color');
+            const markerStroke = getThemeColor('--primary-text');
+
             data.forEach(row => {
                 const lat = row[latCol];
                 const lng = row[lngCol];
                 if (lat && lng) {
                     const marker = L.circleMarker([lat, lng], {
                         radius: 5,
-                        fillColor: "var(--primary-color)",
-                        color: "#fff",
+                        fillColor: markerFill,
+                        color: markerStroke,
                         weight: 1,
                         opacity: 1,
                         fillOpacity: 0.8

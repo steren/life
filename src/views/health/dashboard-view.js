@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 
 export class HealthDashboardView extends DataView {
     constructor() {
@@ -33,9 +33,9 @@ export class HealthDashboardView extends DataView {
         // but since we just set innerHTML, they are fresh.
         // We can just call createChart.
 
-        this.createChart('weight-chart', 'Weight', 'weight', 'weight_kg', getChartColor(ChartColors.Cyan), startDate, endDate);
-        this.createChart('sleep-chart', 'Sleep Duration', 'sleep', 'duration_hours', getChartColor(ChartColors.Magenta), startDate, endDate);
-        this.createChart('steps-chart', 'Steps', 'steps', 'count', getChartColor(ChartColors.Green), startDate, endDate);
+        this.createChart('weight-chart', 'Weight', 'weight', 'weight_kg', ChartColors.Cyan, startDate, endDate);
+        this.createChart('sleep-chart', 'Sleep Duration', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate);
+        this.createChart('steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate);
         this.createNutritionChart('nutrition-chart', startDate, endDate);
     }
 
@@ -63,9 +63,9 @@ export class HealthDashboardView extends DataView {
 
         chartCard.setTimeSeriesData(transformedData, {
             series: [
-                { label: 'Fat (kcal)', key: 'fat_kcal', color: getChartColor(ChartColors.Orange) },
-                { label: 'Protein (kcal)', key: 'protein_kcal', color: getChartColor(ChartColors.Red) },
-                { label: 'Carbs (kcal)', key: 'carbs_kcal', color: getChartColor(ChartColors.Blue) }
+                { label: 'Fat (kcal)', key: 'fat_kcal', color: ChartColors.Orange },
+                { label: 'Protein (kcal)', key: 'protein_kcal', color: ChartColors.Red },
+                { label: 'Carbs (kcal)', key: 'carbs_kcal', color: ChartColors.Blue }
             ],
             startDate: startDate,
             endDate: endDate,

@@ -109,7 +109,7 @@ export class RawDataView extends DataView {
                 word-break: break-word;
             }
             .placeholder-note {
-                color: #888;
+                color: var(--text-muted);
                 font-style: italic;
                 cursor: pointer;
             }

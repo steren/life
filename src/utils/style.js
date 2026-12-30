@@ -1,5 +1,6 @@
 export function getThemeColor(variableName) {
-    return getComputedStyle(document.body).getPropertyValue(variableName).trim();
+    const target = document.body || document.documentElement;
+    return getComputedStyle(target).getPropertyValue(variableName).trim();
 }
 
 export const ChartColors = {

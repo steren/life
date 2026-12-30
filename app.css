@@ -364,6 +364,7 @@ finance-view,
 health-view,
 timeline-view,
 energy-view,
+music-view,
 raw-data-view,
 import-view {
     display: block;
@@ -947,4 +948,101 @@ chart-card canvas {
 
 .add-row-form button {
     justify-self: start;
+}
+
+/* Music View */
+.music-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.stats-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 1rem;
+}
+
+.stat-card {
+    background: var(--card-bg);
+    padding: 1.5rem;
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
+    text-align: center;
+    border: var(--border-width) solid var(--border-color);
+}
+
+.stat-card h3 {
+    font-size: 0.9rem;
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
+}
+
+.stat-card .stat-value {
+    font-size: 2rem;
+    font-weight: var(--weight-heading);
+    color: var(--secondary-color);
+    margin: 0.5rem 0 0 0;
+}
+
+.stat-card .stat-value.small {
+    font-size: 1.5rem;
+}
+
+.stat-card .stat-value .unit {
+    font-size: 1rem;
+    color: var(--text-muted);
+    font-weight: normal;
+}
+
+.stat-list {
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0 0 0;
+    text-align: left;
+}
+
+.stat-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 0.25rem 0;
+    border-bottom: 1px solid var(--hairline-color);
+    font-size: 0.9rem;
+}
+
+.stat-list li:last-child {
+    border-bottom: none;
+}
+
+.stat-item-name {
+    font-weight: var(--weight-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+    flex: 1 1 auto;
+    margin-right: 0.5rem;
+}
+
+.stat-list .stat-sub {
+    font-size: 0.8em;
+    color: var(--text-muted);
+    width: 100%;
+    margin-top: -2px;
+}
+
+.stat-item-count {
+    background: var(--surface-muted);
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    font-weight: var(--weight-strong);
+    flex: 0 0 auto;
+}
+
+.chart-row {
+    height: 400px;
 }

@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 
 export class HealthNutritionView extends DataView {
     constructor() {
@@ -29,17 +29,17 @@ export class HealthNutritionView extends DataView {
         `;
 
         // Energy Chart
-        this.createChart('energy-chart', 'Calories', 'nutrition_daily', 'energy_kcal', getChartColor(ChartColors.Yellow), startDate, endDate);
+        this.createChart('energy-chart', 'Calories', 'nutrition_daily', 'energy_kcal', ChartColors.Yellow, startDate, endDate);
 
         // Macros Chart (Multi-series)
         this.createMultiSeriesChart('macros-chart', [
-            { label: 'Protein (g)', key: 'protein_g', color: getChartColor(ChartColors.Red) },
-            { label: 'Carbs (g)', key: 'carbs_g', color: getChartColor(ChartColors.Blue) },
-            { label: 'Fat (g)', key: 'fat_g', color: getChartColor(ChartColors.Orange) }
+            { label: 'Protein (g)', key: 'protein_g', color: ChartColors.Red },
+            { label: 'Carbs (g)', key: 'carbs_g', color: ChartColors.Blue },
+            { label: 'Fat (g)', key: 'fat_g', color: ChartColors.Orange }
         ], 'nutrition_daily', startDate, endDate);
 
         // Water Chart
-        this.createChart('water-chart', 'Water (g)', 'nutrition_daily', 'water_g', getChartColor(ChartColors.Blue), startDate, endDate);
+        this.createChart('water-chart', 'Water (g)', 'nutrition_daily', 'water_g', ChartColors.Blue, startDate, endDate);
     }
 
     async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {

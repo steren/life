@@ -1,5 +1,5 @@
 import L from 'leaflet';
-import { getChartColor, ChartColors } from '../utils/style.js';
+import { getChartColor, getThemeColor, ChartColors } from '../utils/style.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -442,17 +442,18 @@ export class TimelineDay extends HTMLElement {
             L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { maxZoom: 20 }).addTo(map);
         }
 
-        const textColor = getComputedStyle(document.body).getPropertyValue('--text-color').trim();
+        const textColor = getThemeColor('--text-color');
+        const cardBg = getThemeColor('--card-bg');
         const polyline = L.polyline(latLngs, { color: textColor, weight: 2 }).addTo(map);
 
         // Start (Green -> High Contrast geometric)
-        L.circleMarker(latLngs[0], { radius: 4, color: getChartColor(ChartColors.Green), fillOpacity: 1, stroke: true, weight: 1, fillColor: getChartColor(ChartColors.PrimaryText) }).addTo(map);
+        L.circleMarker(latLngs[0], { radius: 4, color: getChartColor(ChartColors.Green), fillOpacity: 1, stroke: true, weight: 1, fillColor: cardBg }).addTo(map);
         // End (Red -> High Contrast geometric)
-        L.circleMarker(latLngs[latLngs.length - 1], { radius: 4, color: getChartColor(ChartColors.Red), fillOpacity: 1, stroke: true, weight: 1, fillColor: getChartColor(ChartColors.PrimaryText) }).addTo(map);
+        L.circleMarker(latLngs[latLngs.length - 1], { radius: 4, color: getChartColor(ChartColors.Red), fillOpacity: 1, stroke: true, weight: 1, fillColor: cardBg }).addTo(map);
 
         // Add custom markers with popups for locations with notes
-        const noteColor = getComputedStyle(document.body).getPropertyValue('--note-color').trim() || '#D97706';
-        const noteBg = getComputedStyle(document.body).getPropertyValue('--note-bg').trim() || '#FEF3C7';
+        const noteColor = getThemeColor('--note-color');
+        const noteBg = getThemeColor('--note-bg');
 
         locations.forEach(l => {
             if (l.note) {

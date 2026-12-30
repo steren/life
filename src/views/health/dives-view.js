@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
 import Chart from 'chart.js';
 import L from 'leaflet';
 
@@ -11,10 +11,12 @@ export class HealthDivesView extends DataView {
         
         // Leaflet maps
         this.dashboardMap = null;
+        this.dashboardTileLayer = null;
         this.listMap = null;
         this.dashboardMarkersGroup = null;
         this.listMarkersGroup = null;
         this.activeListMarker = null;
+        this.minimapObserver = null;
         
         // Active Tab
         this.activeTab = 'dashboard'; // 'dashboard' or 'list'
@@ -86,16 +88,41 @@ export class HealthDivesView extends DataView {
         }
 
         // Cleanup card minimaps
+        if (this.minimapObserver) {
+            this.minimapObserver.disconnect();
+            this.minimapObserver = null;
+        }
         if (this.cardMinimaps) {
             this.cardMinimaps.forEach(m => {
                 try { m.remove(); } catch(e) {}
             });
             this.cardMinimaps = [];
         }
+        super.disconnectedCallback();
     }
 
     onDateRangeChanged() {
         this.updateDashboard();
+    }
+
+    onThemeChanged() {
+        if (this.dashboardMap) {
+            if (this.dashboardTileLayer) {
+                this.dashboardMap.removeLayer(this.dashboardTileLayer);
+            }
+            this.dashboardTileLayer = this._createTileLayer(true).addTo(this.dashboardMap);
+        }
+        this.updateDashboard();
+    }
+
+    _createTileLayer(withAttribution = true) {
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const variant = isDark ? 'dark_all' : 'light_all';
+        return L.tileLayer(`https://{s}.basemaps.cartocdn.com/${variant}/{z}/{x}/{y}{r}.png`, {
+            attribution: withAttribution
+                ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+                : ''
+        });
     }
 
     getCoordinates(d) {
@@ -168,7 +195,9 @@ export class HealthDivesView extends DataView {
                     gap: 1rem;
                     background: var(--card-bg);
                     padding: 1rem;
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--card-radius);
+                    box-shadow: var(--card-shadow);
                 }
                 
                 .dives-title-area {
@@ -188,16 +217,19 @@ export class HealthDivesView extends DataView {
                     display: flex;
                     gap: 0.25rem;
                     background: var(--bg-color);
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--radius);
                     padding: 2px;
                 }
 
                 .dives-tab-btn {
                     background: none;
                     border: none;
+                    border-radius: var(--radius);
                     color: var(--text-color);
                     padding: 0.4rem 1rem;
-                    font-weight: bold;
+                    font-family: var(--font-ui);
+                    font-weight: var(--weight-strong);
                     cursor: pointer;
                     font-size: 0.85rem;
                     text-transform: var(--label-transform);
@@ -249,7 +281,9 @@ export class HealthDivesView extends DataView {
                 
                 .dives-card {
                     background: var(--card-bg);
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--card-radius);
+                    box-shadow: var(--card-shadow);
                     padding: 1rem;
                     display: flex;
                     flex-direction: column;
@@ -262,9 +296,9 @@ export class HealthDivesView extends DataView {
                     margin: 0;
                     font-size: 0.95rem;
                     text-transform: var(--label-transform);
-                    border-bottom: 1px solid var(--border-color);
+                    border-bottom: var(--border-width) solid var(--border-color);
                     padding-bottom: 0.5rem;
-                    letter-spacing: 0.05em;
+                    letter-spacing: var(--label-tracking);
                 }
                 
                 .dives-stats-grid {
@@ -275,8 +309,9 @@ export class HealthDivesView extends DataView {
                 
                 .dives-stat-card-large {
                     grid-row: span 2;
-                    background: rgba(0, 188, 212, 0.05);
-                    border: 1px solid var(--border-color);
+                    background: var(--surface-muted);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--radius);
                     padding: 1rem;
                     display: flex;
                     flex-direction: column;
@@ -287,7 +322,8 @@ export class HealthDivesView extends DataView {
                 
                 .dives-stat-card-small {
                     background: var(--bg-color);
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--radius);
                     padding: 0.5rem 0.75rem;
                     display: flex;
                     flex-direction: column;
@@ -296,16 +332,16 @@ export class HealthDivesView extends DataView {
                 
                 .stat-num-lg {
                     font-size: 3rem;
-                    font-weight: 900;
+                    font-weight: var(--weight-heading);
                     line-height: 1;
-                    color: var(--primary-color);
+                    color: var(--secondary-color);
                 }
                 
                 .stat-num-sm {
                     font-size: 1.5rem;
-                    font-weight: 800;
+                    font-weight: var(--weight-heading);
                     line-height: 1.2;
-                    font-family: monospace;
+                    font-family: var(--font-mono);
                 }
                 
                 .stat-lbl-lg {
@@ -356,7 +392,9 @@ export class HealthDivesView extends DataView {
                 }
 
                 .dive-card-item {
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--card-radius);
+                    box-shadow: var(--card-shadow);
                     background: var(--card-bg);
                     padding: 1rem;
                     display: flex;
@@ -367,16 +405,17 @@ export class HealthDivesView extends DataView {
                 }
 
                 .dive-card-item:hover {
-                    border-color: var(--primary-color) !important;
-                    background: rgba(0, 188, 212, 0.05) !important;
+                    border-color: var(--primary-color);
+                    background: var(--hover-surface);
                 }
 
                 .dive-minimap {
                     height: 150px;
                     width: 100%;
-                    border: 1px solid var(--border-color);
+                    border: var(--border-width) solid var(--border-color);
+                    border-radius: var(--radius);
                     margin-top: 0.5rem;
-                    background: #0d1b2e;
+                    background: var(--surface-muted);
                 }
             </style>
             
@@ -460,7 +499,7 @@ export class HealthDivesView extends DataView {
                     <div class="dives-column">
                         <div class="dives-card" style="padding: 0.5rem; gap: 0.5rem;">
                             <h3 style="margin: 0.5rem 0.5rem 0 0.5rem;">Dive Sites Map</h3>
-                            <div id="dives-map" style="height: 310px; width: 100%; border: 1px solid var(--border-color);"></div>
+                            <div id="dives-map" style="height: 310px; width: 100%; border: var(--border-width) solid var(--border-color); border-radius: var(--radius); background: var(--surface-muted);"></div>
                         </div>
                         
                         <div class="dives-card">
@@ -535,9 +574,7 @@ export class HealthDivesView extends DataView {
                 minZoom: 1,
                 zoomControl: true
             });
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-            }).addTo(this.dashboardMap);
+            this.dashboardTileLayer = this._createTileLayer(true).addTo(this.dashboardMap);
             this.dashboardMarkersGroup = L.featureGroup().addTo(this.dashboardMap);
         }
 
@@ -677,12 +714,14 @@ export class HealthDivesView extends DataView {
             }
         });
 
+        const markerFill = getChartColor(ChartColors.Cyan);
+        const markerStroke = getThemeColor('--border-color');
         const markers = [];
         Object.values(locations).forEach(loc => {
             const marker = L.circleMarker(loc.coords, {
                 radius: Math.min(25, 4 + Math.sqrt(loc.count) * 2.5),
-                fillColor: '#00ced1',
-                color: '#ffffff',
+                fillColor: markerFill,
+                color: markerStroke,
                 weight: 1,
                 opacity: 0.9,
                 fillOpacity: 0.6
@@ -706,6 +745,10 @@ export class HealthDivesView extends DataView {
         if (!container) return;
 
         // Cleanup existing card maps
+        if (this.minimapObserver) {
+            this.minimapObserver.disconnect();
+            this.minimapObserver = null;
+        }
         if (this.cardMinimaps) {
             this.cardMinimaps.forEach(m => {
                 try { m.remove(); } catch(e) {}
@@ -743,7 +786,7 @@ export class HealthDivesView extends DataView {
                         <span>Dive #${item.dive_number || ''}</span>
                         <span>${date}</span>
                     </div>
-                    <div style="font-size: 1.05rem; font-weight: bold; color: var(--primary-color); margin-bottom: 0.5rem;">
+                    <div style="font-size: 1.05rem; font-weight: bold; color: var(--secondary-color); margin-bottom: 0.5rem;">
                         ${location || 'Unknown site'}
                     </div>
                     <div style="display: flex; gap: 1rem; font-size: 0.85rem; margin-bottom: 0.5rem;">
@@ -760,7 +803,7 @@ export class HealthDivesView extends DataView {
         }).join('');
 
         // Setup IntersectionObserver for lazy-loading minimaps
-        const observer = new IntersectionObserver((entries) => {
+        this.minimapObserver = new IntersectionObserver((entries, obs) => {
             entries.forEach(entry => {
                 if (entry.isIntersecting) {
                     const element = entry.target;
@@ -779,14 +822,12 @@ export class HealthDivesView extends DataView {
                                 touchZoom: false
                             }).setView(coords, 11);
 
-                            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                                attribution: ''
-                            }).addTo(map);
+                            this._createTileLayer(false).addTo(map);
 
                             L.circleMarker(coords, {
                                 radius: 6,
-                                fillColor: '#00ced1',
-                                color: '#ffffff',
+                                fillColor: getChartColor(ChartColors.Cyan),
+                                color: getThemeColor('--border-color'),
                                 weight: 1,
                                 opacity: 0.9,
                                 fillOpacity: 0.8
@@ -799,13 +840,13 @@ export class HealthDivesView extends DataView {
                     } else {
                         element.style.display = 'none'; // Hide if no coordinates
                     }
-                    observer.unobserve(element);
+                    obs.unobserve(element);
                 }
             });
         }, { root: null, rootMargin: '100px' });
 
         container.querySelectorAll('.dive-minimap').forEach(el => {
-            observer.observe(el);
+            this.minimapObserver.observe(el);
         });
     }
 
@@ -834,6 +875,16 @@ export class HealthDivesView extends DataView {
         return this.charts[canvasId];
     }
 
+    _tooltipOptions() {
+        return {
+            backgroundColor: getThemeColor('--card-bg'),
+            titleColor: getThemeColor('--text-color'),
+            bodyColor: getThemeColor('--text-muted') || getThemeColor('--text-color'),
+            borderColor: getThemeColor('--border-color'),
+            borderWidth: 1
+        };
+    }
+
     renderTypesDonut(data) {
         const counts = {};
         data.forEach(d => {
@@ -859,17 +910,18 @@ export class HealthDivesView extends DataView {
                     data: values,
                     backgroundColor: colors,
                     borderWidth: 1,
-                    borderColor: 'var(--card-bg)'
+                    borderColor: getThemeColor('--card-bg')
                 }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: {
                         position: 'right',
                         labels: {
-                            color: getChartColor(ChartColors.PrimaryText),
+                            color: getThemeColor('--text-color'),
                             font: { size: 10 }
                         }
                     }
@@ -885,6 +937,8 @@ export class HealthDivesView extends DataView {
             return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
         });
         const values = sorted.map((d, index) => index + 1);
+        const tickColor = getThemeColor('--text-muted') || getThemeColor('--text-color');
+        const gridColor = getThemeColor('--border-color');
 
         this.initChartCanvas('chart-cumulative', 'line', {
             data: {
@@ -892,7 +946,7 @@ export class HealthDivesView extends DataView {
                 datasets: [{
                     label: 'Cumulative Dives',
                     data: values,
-                    borderColor: getChartColor(ChartColors.Cyan) || '#00ced1',
+                    borderColor: getChartColor(ChartColors.Cyan),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -905,18 +959,19 @@ export class HealthDivesView extends DataView {
                 maintainAspectRatio: false,
                 scales: {
                     x: {
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
+                        grid: { color: gridColor },
                         ticks: { 
-                            color: getChartColor(ChartColors.PrimaryText) || '#ffffff',
+                            color: tickColor,
                             maxTicksLimit: 6
                         }
                     },
                     y: {
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) || '#ffffff' }
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     }
                 },
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: { display: false }
                 }
             }
@@ -936,6 +991,8 @@ export class HealthDivesView extends DataView {
 
         const labels = sorted.map(x => x[0]);
         const values = sorted.map(x => x[1]);
+        const tickColor = getThemeColor('--text-muted') || getThemeColor('--text-color');
+        const gridColor = getThemeColor('--border-color');
 
         this.initChartCanvas('chart-regions', 'bar', {
             data: {
@@ -952,15 +1009,16 @@ export class HealthDivesView extends DataView {
                 maintainAspectRatio: false,
                 scales: {
                     x: {
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) }
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     },
                     y: {
                         grid: { display: false },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText), font: { size: 10 } }
+                        ticks: { color: tickColor, font: { size: 10 } }
                     }
                 },
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: { display: false }
                 }
             }
@@ -974,6 +1032,9 @@ export class HealthDivesView extends DataView {
                 x: d.duration_minutes,
                 y: d.max_depth_meters
             }));
+        const textColor = getThemeColor('--text-color');
+        const tickColor = getThemeColor('--text-muted') || textColor;
+        const gridColor = getThemeColor('--border-color');
 
         this.initChartCanvas('chart-scatter', 'scatter', {
             data: {
@@ -989,17 +1050,18 @@ export class HealthDivesView extends DataView {
                 maintainAspectRatio: false,
                 scales: {
                     x: {
-                        title: { display: true, text: 'Time (min)', color: getChartColor(ChartColors.PrimaryText) },
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) }
+                        title: { display: true, text: 'Time (min)', color: textColor },
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     },
                     y: {
-                        title: { display: true, text: 'Depth (m)', color: getChartColor(ChartColors.PrimaryText) },
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) }
+                        title: { display: true, text: 'Depth (m)', color: textColor },
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     }
                 },
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: { display: false }
                 }
             }
@@ -1021,6 +1083,8 @@ export class HealthDivesView extends DataView {
 
         const labels = sorted.map(x => x[0]);
         const values = sorted.map(x => x[1]);
+        const tickColor = getThemeColor('--text-muted') || getThemeColor('--text-color');
+        const gridColor = getThemeColor('--border-color');
 
         this.initChartCanvas('chart-partners', 'bar', {
             data: {
@@ -1037,15 +1101,16 @@ export class HealthDivesView extends DataView {
                 maintainAspectRatio: false,
                 scales: {
                     x: {
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) }
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     },
                     y: {
                         grid: { display: false },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText), font: { size: 10 } }
+                        ticks: { color: tickColor, font: { size: 10 } }
                     }
                 },
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: { display: false }
                 }
             }
@@ -1065,6 +1130,8 @@ export class HealthDivesView extends DataView {
 
         const labels = sorted.map(x => x[0]);
         const values = sorted.map(x => x[1]);
+        const tickColor = getThemeColor('--text-muted') || getThemeColor('--text-color');
+        const gridColor = getThemeColor('--border-color');
 
         this.initChartCanvas('chart-centers', 'bar', {
             data: {
@@ -1081,15 +1148,16 @@ export class HealthDivesView extends DataView {
                 maintainAspectRatio: false,
                 scales: {
                     x: {
-                        grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText) }
+                        grid: { color: gridColor },
+                        ticks: { color: tickColor }
                     },
                     y: {
                         grid: { display: false },
-                        ticks: { color: getChartColor(ChartColors.PrimaryText), font: { size: 9 } }
+                        ticks: { color: tickColor, font: { size: 9 } }
                     }
                 },
                 plugins: {
+                    tooltip: this._tooltipOptions(),
                     legend: { display: false }
                 }
             }
@@ -1136,7 +1204,7 @@ export class HealthDivesView extends DataView {
         tbody.innerHTML = pageItems.map(item => `
             <tr>
                 <td>${item.name}</td>
-                <td class="align-right" style="font-family: monospace; font-weight: bold;">${item.avgTime}</td>
+                <td class="align-right" style="font-family: var(--font-mono); font-weight: bold;">${item.avgTime}</td>
             </tr>
         `).join('');
 

@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 
 export class HealthHeartView extends DataView {
     constructor() {
@@ -28,11 +28,11 @@ export class HealthHeartView extends DataView {
         `;
 
         this.createMultiSeriesChart('bp-chart', [
-            { label: 'Systolic', key: 'systolic_mmhg', color: getChartColor(ChartColors.Red) },
-            { label: 'Diastolic', key: 'diastolic_mmhg', color: getChartColor(ChartColors.Blue) }
+            { label: 'Systolic', key: 'systolic_mmhg', color: ChartColors.Red },
+            { label: 'Diastolic', key: 'diastolic_mmhg', color: ChartColors.Blue }
         ], 'heart', startDate, endDate);
 
-        this.createChart('hr-chart', 'Heart Rate', 'heart', 'heart_rate_bpm', getChartColor(ChartColors.Red), startDate, endDate);
+        this.createChart('hr-chart', 'Heart Rate', 'heart', 'heart_rate_bpm', ChartColors.Red, startDate, endDate);
     }
 
     async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {

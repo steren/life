@@ -1,6 +1,6 @@
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../utils/style.js';
+import { ChartColors } from '../utils/style.js';
 
 export class EnergyView extends DataView {
     constructor() {
@@ -10,7 +10,7 @@ export class EnergyView extends DataView {
     connectedCallback() {
         super.connectedCallback();
         // Stage 1: Immediate Loading State
-        this.innerHTML = '<div class="loading-overlay" style="position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.8); z-index: 100;">Loading Energy View...</div>';
+        this.innerHTML = '<div class="loading-overlay">Loading Energy View...</div>';
 
         // Stage 2: Defer full render to ensure paint
         setTimeout(() => {
@@ -37,8 +37,8 @@ export class EnergyView extends DataView {
 
         // All hourly electricity data (Grid + Solar) is in one table
         await this.createMultiLineChart('solar-chart', 'electricity_hourly',
-            [{ label: 'Solar Production', col: 'solar_kwh', color: getChartColor(ChartColors.Yellow) },
-            { label: 'Consumption', col: 'home_consumption_kwh', color: getChartColor(ChartColors.Magenta) }],
+            [{ label: 'Solar Production', col: 'solar_kwh', color: ChartColors.Yellow },
+            { label: 'Consumption', col: 'home_consumption_kwh', color: ChartColors.Magenta }],
             startDate, endDate);
 
         // Grid Flow Chart: Merge Import and Export into Net Grid (Import - Export)
@@ -49,14 +49,14 @@ export class EnergyView extends DataView {
         }));
 
         await this.renderMultiLineChart('grid-flow-chart', netGridData,
-            [{ label: 'Net Grid (Import-Export)', col: 'net_grid_kwh', color: getChartColor(ChartColors.Orange) }],
+            [{ label: 'Net Grid (Import-Export)', col: 'net_grid_kwh', color: ChartColors.Orange }],
             startDate, endDate);
 
         await this.renderDailyCostChart(startDate, endDate);
 
-        await this.createSingleLineChart('gas-chart', 'Gas Import', 'gas_daily', 'usage_therms', getChartColor(ChartColors.Red), startDate, endDate);
+        await this.createSingleLineChart('gas-chart', 'Gas Import', 'gas_daily', 'usage_therms', ChartColors.Red, startDate, endDate);
 
-        await this.createSingleLineChart('water-chart', 'Water Usage', 'water_daily', 'usage_liters', getChartColor(ChartColors.Blue), startDate, endDate);
+        await this.createSingleLineChart('water-chart', 'Water Usage', 'water_daily', 'usage_liters', ChartColors.Blue, startDate, endDate);
     }
 
     /**
@@ -92,8 +92,8 @@ export class EnergyView extends DataView {
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(data, {
             series: [
-                { label: 'Electricity ($)', key: 'electricity_cost', color: getChartColor(ChartColors.Orange) },
-                { label: 'Gas ($)', key: 'gas_cost', color: getChartColor(ChartColors.Red) }
+                { label: 'Electricity ($)', key: 'electricity_cost', color: ChartColors.Orange },
+                { label: 'Gas ($)', key: 'gas_cost', color: ChartColors.Red }
             ],
             startDate: startDate,
             endDate: endDate,

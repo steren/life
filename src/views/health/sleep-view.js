@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 
 export class HealthSleepView extends DataView {
     constructor() {
@@ -27,7 +27,7 @@ export class HealthSleepView extends DataView {
             </div>
         `;
 
-        this.createChart('sleep-duration-chart', 'Duration (Hours)', 'sleep', 'duration_hours', getChartColor(ChartColors.Magenta), startDate, endDate);
+        this.createChart('sleep-duration-chart', 'Duration (Hours)', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate);
         this.renderScheduleChart('sleep-schedule-chart', startDate, endDate);
     }
 
@@ -52,8 +52,8 @@ export class HealthSleepView extends DataView {
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(processedData, {
             series: [
-                { label: 'Bedtime', key: 'bedtime_offset', color: getChartColor(ChartColors.Yellow) },
-                { label: 'Wake Up', key: 'wake_offset', color: getChartColor(ChartColors.Cyan) }
+                { label: 'Bedtime', key: 'bedtime_offset', color: ChartColors.Yellow },
+                { label: 'Wake Up', key: 'wake_offset', color: ChartColors.Cyan }
             ],
             startDate: startDate,
             endDate: endDate,

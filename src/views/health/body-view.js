@@ -1,6 +1,6 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
-import { getChartColor, ChartColors } from '../../utils/style.js';
+import { ChartColors } from '../../utils/style.js';
 
 export class HealthBodyView extends DataView {
     constructor() {
@@ -29,10 +29,10 @@ export class HealthBodyView extends DataView {
             </div>
         `;
 
-        this.createChart('body-weight-chart', 'Weight (kg)', 'weight', 'weight_kg', getChartColor(ChartColors.Magenta), startDate, endDate);
+        this.createChart('body-weight-chart', 'Weight (kg)', 'weight', 'weight_kg', ChartColors.Magenta, startDate, endDate);
         this.renderCompositionChart('body-composition-chart', startDate, endDate);
-        this.createChart('body-height-chart', 'Height (m)', 'height', 'height_m', getChartColor(ChartColors.Blue), startDate, endDate);
-        this.createChart('body-temp-chart', 'Temperature (°C)', 'body_temperature', 'temperature_c', getChartColor(ChartColors.Red), startDate, endDate);
+        this.createChart('body-height-chart', 'Height (m)', 'height', 'height_m', ChartColors.Blue, startDate, endDate);
+        this.createChart('body-temp-chart', 'Temperature (°C)', 'body_temperature', 'temperature_c', ChartColors.Red, startDate, endDate);
     }
 
     async renderCompositionChart(chartId, startDate, endDate) {
@@ -44,10 +44,10 @@ export class HealthBodyView extends DataView {
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(data, {
             series: [
-                { label: 'Fat', key: 'fat_mass_kg', color: getChartColor(ChartColors.Yellow) },
-                { label: 'Muscle', key: 'muscle_mass_kg', color: getChartColor(ChartColors.Red) },
-                { label: 'Bone', key: 'bone_mass_kg', color: getChartColor(ChartColors.Blue) },
-                { label: 'Water', key: 'hydration_kg', color: getChartColor(ChartColors.Cyan) }
+                { label: 'Fat', key: 'fat_mass_kg', color: ChartColors.Yellow },
+                { label: 'Muscle', key: 'muscle_mass_kg', color: ChartColors.Red },
+                { label: 'Bone', key: 'bone_mass_kg', color: ChartColors.Blue },
+                { label: 'Water', key: 'hydration_kg', color: ChartColors.Cyan }
             ],
             startDate: startDate,
             endDate: endDate,

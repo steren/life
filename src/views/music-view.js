@@ -1,6 +1,7 @@
 import { dbService } from '../db.js';
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
+import { ChartColors } from '../utils/style.js';
 import '../components/chart-card/chart-card.js';
 
 export class MusicView extends DataView {
@@ -66,7 +67,7 @@ export class MusicView extends DataView {
         }
 
         chartCard.setTimeSeriesData(chartData, {
-            series: [{ label: 'Listening Time (min)', key: 'duration', color: '#1DB954' }],
+            series: [{ label: 'Listening Time (min)', key: 'duration', color: ChartColors.Green }],
             interval: 'daily',
             startDate: this.startDate,
             endDate: this.endDate,

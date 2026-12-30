@@ -1,5 +1,6 @@
 import Chart from 'chart.js';
 import { calculateMovingAverage } from '../../utils/math.js';
+import { getThemeColor } from '../../utils/style.js';
 
 export class ChartCard extends HTMLElement {
     constructor() {
@@ -11,6 +12,7 @@ export class ChartCard extends HTMLElement {
         this._yMin = null;
         this._yMax = null;
         this._yGrace = null;
+        this._seriesMeta = null;
     }
 
     static get observedAttributes() {
@@ -253,16 +255,19 @@ export class ChartCard extends HTMLElement {
             movingAverages[s.key] = calculateMovingAverage(rawData, windowSize);
         });
 
-        const noteColor = getComputedStyle(document.body).getPropertyValue('--note-color').trim() || '#D97706';
-        const noteInlineColor = getComputedStyle(document.body).getPropertyValue('--note-inline-color').trim() || '#F59E0B';
+        this._seriesMeta = { series, fill };
+
+        // Initialize cached colors before building datasets
+        this._updateThemeColors();
 
         const datasets = [];
         series.forEach(s => {
+            const resolvedColor = this._resolveColor(s.color);
             // Original Daily Data (Faded)
             const rawDataset = {
                 label: s.label,
                 data: normalizedData[s.key],
-                borderColor: this._hexToRgba(s.color, 0.2),
+                borderColor: this._hexToRgba(resolvedColor, 0.2),
                 borderWidth: 1,
                 pointRadius: normalizedData[s.key].map((val, idx) => {
                     const ts = this.timestamps[idx];
@@ -271,11 +276,11 @@ export class ChartCard extends HTMLElement {
                 pointHoverRadius: 6,
                 pointBackgroundColor: normalizedData[s.key].map((val, idx) => {
                     const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? noteInlineColor : s.color;
+                    return this.notesMap.has(ts) ? this._themeColors.noteInlineColor : resolvedColor;
                 }),
                 pointBorderColor: normalizedData[s.key].map((val, idx) => {
                     const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? noteColor : s.color;
+                    return this.notesMap.has(ts) ? this._themeColors.noteColor : resolvedColor;
                 }),
                 pointBorderWidth: normalizedData[s.key].map((val, idx) => {
                     const ts = this.timestamps[idx];
@@ -294,22 +299,19 @@ export class ChartCard extends HTMLElement {
             const avgDataset = {
                 label: s.label + ' (7d Avg)',
                 data: movingAverages[s.key],
-                borderColor: s.color,
+                borderColor: resolvedColor,
                 borderWidth: 2,
                 pointRadius: 0,
                 pointHoverRadius: 4,
                 tension: 0.4,
                 fill: fill ? (stacked ? true : 'origin') : false,
-                backgroundColor: fill ? this._hexToRgba(s.color, 0.2) : undefined,
+                backgroundColor: fill ? this._hexToRgba(resolvedColor, 0.2) : undefined,
                 spanGaps: true,
                 order: 2
             };
             if (stacked) avgDataset.stack = 'avg';
             datasets.push(avgDataset);
         });
-
-        // Initialize cached colors
-        this._updateThemeColors();
 
         // Define vertical line plugin
         const verticalLinePlugin = {
@@ -396,10 +398,11 @@ export class ChartCard extends HTMLElement {
                         mode: 'index',
                         intersect: false,
                         position: 'nearest',
-                        backgroundColor: 'rgba(255, 255, 255, 0.9)',
-                        titleColor: '#000',
-                        bodyColor: '#333',
-                        borderColor: '#ccc',
+                        backgroundColor: this._themeColors.cardBg,
+                        titleColor: this._themeColors.textPrimary,
+                        bodyColor: this._themeColors.textSecondary,
+                        footerColor: this._themeColors.noteColor,
+                        borderColor: this._themeColors.borderColor,
                         borderWidth: 1,
                         displayColors: true,
                         callbacks: {
@@ -473,30 +476,46 @@ export class ChartCard extends HTMLElement {
         this.endDate = endDate;
     }
 
-    _hexToRgba(hex, alpha) {
-        let c;
-        if (/^#([A-Fa-f0-9]{3}){1,2}$/.test(hex)) {
-            c = hex.substring(1).split('');
-            if (c.length == 3) {
+    _resolveColor(color) {
+        if (!color) return getThemeColor('--primary-color');
+        if (color.startsWith('--')) return getThemeColor(color);
+        const varMatch = color.match(/^var\(\s*(--[a-zA-Z0-9-]+)\s*\)$/);
+        if (varMatch) return getThemeColor(varMatch[1]);
+        return color;
+    }
+
+    _hexToRgba(color, alpha) {
+        const resolved = this._resolveColor(color);
+        if (/^#([A-Fa-f0-9]{3}){1,2}$/.test(resolved)) {
+            let c = resolved.substring(1).split('');
+            if (c.length === 3) {
                 c = [c[0], c[0], c[1], c[1], c[2], c[2]];
             }
-            c = '0x' + c.join('');
-            return 'rgba(' + [(c >> 16) & 255, (c >> 8) & 255, c & 255].join(',') + ',' + alpha + ')';
+            const num = Number('0x' + c.join(''));
+            return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
         }
-        return hex;
+        const rgbMatch = resolved.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+        if (rgbMatch) {
+            return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+        }
+        return resolved;
     }
 
     _updateThemeColors() {
-        const style = getComputedStyle(document.body);
-        // Use --text-color for both primary and secondary text as we don't have a secondary text variable
-        // This ensures readability in both light and dark modes.
-        const textColor = style.getPropertyValue('--text-color').trim() || '#000';
-        const borderColor = style.getPropertyValue('--border-color').trim() || '#ccc';
+        const textColor = getThemeColor('--text-color');
+        const textMuted = getThemeColor('--text-muted') || textColor;
+        const borderColor = getThemeColor('--border-color');
+        const cardBg = getThemeColor('--card-bg');
+        const noteColor = getThemeColor('--note-color');
+        const noteInlineColor = getThemeColor('--note-inline-color');
 
         this._themeColors = {
             textPrimary: textColor,
-            textSecondary: textColor,
-            borderColor: borderColor
+            textSecondary: textMuted,
+            borderColor: borderColor,
+            cardBg: cardBg,
+            noteColor: noteColor,
+            noteInlineColor: noteInlineColor
         };
     }
 
@@ -518,6 +537,45 @@ export class ChartCard extends HTMLElement {
 
         // Update legend
         if (options.plugins.legend && options.plugins.legend.labels) options.plugins.legend.labels.color = this._themeColors.textPrimary;
+
+        // Update tooltip
+        if (options.plugins.tooltip) {
+            options.plugins.tooltip.backgroundColor = this._themeColors.cardBg;
+            options.plugins.tooltip.titleColor = this._themeColors.textPrimary;
+            options.plugins.tooltip.bodyColor = this._themeColors.textSecondary;
+            options.plugins.tooltip.footerColor = this._themeColors.noteColor;
+            options.plugins.tooltip.borderColor = this._themeColors.borderColor;
+        }
+
+        // Update series and note marker colors when configured with theme tokens
+        if (this._seriesMeta) {
+            const { series, fill } = this._seriesMeta;
+            const datasets = this.chartInstance.data.datasets;
+            series.forEach((s, idx) => {
+                const resolvedColor = this._resolveColor(s.color);
+                const rawDs = datasets[idx * 2];
+                const avgDs = datasets[idx * 2 + 1];
+                if (rawDs) {
+                    rawDs.borderColor = this._hexToRgba(resolvedColor, 0.2);
+                    if (Array.isArray(rawDs.data)) {
+                        rawDs.pointBackgroundColor = rawDs.data.map((_, i) =>
+                            this.notesMap && this.notesMap.has(this.timestamps[i])
+                                ? this._themeColors.noteInlineColor
+                                : resolvedColor
+                        );
+                        rawDs.pointBorderColor = rawDs.data.map((_, i) =>
+                            this.notesMap && this.notesMap.has(this.timestamps[i])
+                                ? this._themeColors.noteColor
+                                : resolvedColor
+                        );
+                    }
+                }
+                if (avgDs) {
+                    avgDs.borderColor = resolvedColor;
+                    if (fill) avgDs.backgroundColor = this._hexToRgba(resolvedColor, 0.2);
+                }
+            });
+        }
 
         this.chartInstance.update();
     }
