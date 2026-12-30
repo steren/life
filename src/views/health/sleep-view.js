@@ -49,6 +49,14 @@ export class HealthSleepView extends DataView {
             };
         });
 
+        const formatOffsetClock = (offsetHours) => {
+            if (offsetHours === null || offsetHours === undefined || Number.isNaN(offsetHours)) return '';
+            const totalMinutes = ((Math.round(offsetHours * 60) % 1440) + 1440) % 1440;
+            const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+            const mm = String(totalMinutes % 60).padStart(2, '0');
+            return `${hh}:${mm}`;
+        };
+
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(processedData, {
             series: [
@@ -57,7 +65,9 @@ export class HealthSleepView extends DataView {
             ],
             startDate: startDate,
             endDate: endDate,
-            interval: 'daily'
+            interval: 'daily',
+            yTickFormatter: formatOffsetClock,
+            valueFormatter: formatOffsetClock
         });
     }
 
@@ -82,7 +92,6 @@ export class HealthSleepView extends DataView {
                 color: color
             }],
             startDate: startDate,
-            endDate: endDate,
             endDate: endDate,
             interval: 'daily'
         });

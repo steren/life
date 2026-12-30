@@ -79,7 +79,6 @@ export class HealthBodyView extends DataView {
             }],
             startDate: startDate,
             endDate: endDate,
-            endDate: endDate,
             interval: 'daily'
         });
     }

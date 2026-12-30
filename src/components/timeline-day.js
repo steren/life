@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { getChartColor, getThemeColor, ChartColors } from '../utils/style.js';
+import { parseLocalDate } from '../utils/day-range.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -246,7 +247,7 @@ export class TimelineDay extends HTMLElement {
             stats.push({
                 icon: 'music',
                 label: 'Music',
-                value: `${musicEvents.length} tracks`,
+                value: `${musicEvents.length} track${musicEvents.length === 1 ? '' : 's'}`,
                 sub: timeStr,
                 linkId: `music-toggle-${date}`,
                 expandHtml: `<div class="stat-details-collapsible" id="music-toggle-${date}" hidden>
@@ -352,7 +353,7 @@ export class TimelineDay extends HTMLElement {
         this.innerHTML = `
             <div class="day-card">
                 <div class="day-header">
-                    <span class="day-date">${(() => { const d = new Date(date); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} (${d.toLocaleDateString(undefined, { weekday: 'long' })})`; })()}</span>
+                    <span class="day-date">${date} (${parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long' })})</span>
                 </div>
 
                 <div class="day-body">
@@ -435,12 +436,7 @@ export class TimelineDay extends HTMLElement {
 
         if (latLngs.length === 0) return;
 
-        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        if (isDark) {
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', { maxZoom: 20 }).addTo(map);
-        } else {
-            L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', { maxZoom: 20 }).addTo(map);
-        }
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
 
         const textColor = getThemeColor('--text-color');
         const cardBg = getThemeColor('--card-bg');

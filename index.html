@@ -108,8 +108,6 @@
             <a href="#" class="secondary-btn" data-subview="dives">Dives</a>
             <a href="#" class="secondary-btn" data-subview="body">Body</a>
             <a href="#" class="secondary-btn" data-subview="sleep">Sleep</a>
-            <a href="#" class="secondary-btn" data-subview="biomarkers">Biomarkers</a>
-            <a href="#" class="secondary-btn" data-subview="vaccines">Vaccines</a>
             <a href="#" class="secondary-btn" data-subview="nutrition">Nutrition</a>
         </div>
         <!-- Global date picker used -->
@@ -168,7 +166,6 @@
             <chart-card title="Daily Energy Cost" chart-id="energy-cost-chart"></chart-card>
             <chart-card title="Gas Import" chart-id="gas-chart"></chart-card>
             <chart-card title="Water Usage" chart-id="water-chart"></chart-card>
-        </div>
         </div>
     </template>
 
@@ -234,29 +231,6 @@
                     <button id="data-page-next" class="pagination-btn" type="button" aria-label="Next page">&gt;</button>
                 </nav>
             </section>
-        </div>
-    </template>
-
-    <template id="import-view-template">
-        <div class="import-card">
-            <h2>Import Data</h2>
-
-            <div class="form-group">
-                <label class="form-label" for="import-file">Select File</label>
-                <input type="file" id="import-file" class="file-input full-width" accept=".csv,.json,.zip">
-            </div>
-
-            <div class="form-group">
-                <label class="form-label" for="import-type">Data Type</label>
-                <select id="import-type" class="select-input full-width">
-                    <option value="generic">Generic CSV/JSON</option>
-                    <option value="location">Location History</option>
-                    <option value="finance">Bank Statement</option>
-                    <option value="health">Health Export</option>
-                </select>
-            </div>
-
-            <button id="do-import-btn" class="primary-btn full-width">Import</button>
         </div>
     </template>
 

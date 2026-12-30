@@ -104,6 +104,8 @@ export class HealthActivityView extends DataView {
         // 2. Render Filter if it doesn't exist or needs update
         if (filterContainer && filterContainer.innerHTML === '') {
             const select = document.createElement('select');
+            select.className = 'select-input';
+            select.setAttribute('aria-label', 'Filter activities by type');
             select.innerHTML = `<option value="All">All Types</option>` +
                 types.map(t => `<option value="${t}" ${this.selectedType === t ? 'selected' : ''}>${t}</option>`).join('');
 
@@ -127,7 +129,10 @@ export class HealthActivityView extends DataView {
         }
 
         listContainer.innerHTML = data.map(item => {
-            const date = new Date(item.timestamp).toLocaleString();
+            const d = new Date(item.timestamp);
+            const date = item.type === 'Daily Aggregate'
+                ? d.toISOString().split('T')[0]
+                : d.toLocaleString();
             const distance = item.distance ? `${(item.distance / 1000).toFixed(2)} km` : '';
             const calories = item.calories ? `${Math.round(item.calories)} kcal` : '';
             const type = item.type || 'Walking';
@@ -139,7 +144,7 @@ export class HealthActivityView extends DataView {
                         <span class="activity-date">${date}</span>
                     </div>
                     <div class="activity-details">
-                        <span>${item.count} steps</span>
+                        <span>${item.count.toLocaleString()} steps</span>
                         ${distance ? `<span>${distance}</span>` : ''}
                         ${calories ? `<span>${calories}</span>` : ''}
                     </div>

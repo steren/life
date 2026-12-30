@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { dayStartTs, dayEndTs, toDayKey, getDaysWindow, shiftLocalDays } from './day-range.js';
+import { dayStartTs, dayEndTs, toDayKey, getDaysWindow, shiftLocalDays, parseLocalDate } from './day-range.js';
 
 test('dayStartTs and dayEndTs bound the UTC day', () => {
     assert.strictEqual(dayStartTs('2026-02-17'), Date.UTC(2026, 1, 17, 0, 0, 0, 0));
@@ -83,4 +83,16 @@ test('a rolling window of 7 days holds 7 distinct days across a change', () => {
 
     assert.strictEqual(window.size, 7);
     assert.ok(window.has(new Date(2025, 2, 9).getTime()), 'the shortened day is counted once');
+});
+
+test('parseLocalDate keeps calendar year, month, day, and weekday in negative UTC timezones', () => {
+    const d = parseLocalDate('2025-07-18');
+    assert.strictEqual(d.getFullYear(), 2025);
+    assert.strictEqual(d.getMonth(), 6); // July (0-indexed)
+    assert.strictEqual(d.getDate(), 18);
+    assert.strictEqual(d.toLocaleDateString('en-US', { weekday: 'long' }), 'Friday');
+
+    const firstOfMonth = parseLocalDate('2025-02-01');
+    assert.strictEqual(firstOfMonth.getMonth(), 1); // February, not January
+    assert.strictEqual(firstOfMonth.getDate(), 1);
 });

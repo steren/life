@@ -40,7 +40,6 @@ const state = {
     theme: storedAppearance() === 'system' ? systemTheme() : storedAppearance(),
     skin: SKINS.includes(localStorage.getItem('skin')) ? localStorage.getItem('skin') : SKINS[0],
     isDirty: false,
-    isDirty: false,
     lastSavedTime: null,
     startDate: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // Default 1 year
     endDate: new Date().toISOString().split('T')[0]
@@ -51,7 +50,6 @@ const state = {
 const elements = {
     viewContainer: document.getElementById('view-container'),
     navButtons: document.querySelectorAll('.nav-btn'),
-    importDataBtn: document.getElementById('import-data-btn'),
     statusIndicator: document.getElementById('db-status'),
     datePicker: document.getElementById('global-date-picker'),
     settingsPanel: document.getElementById('settings-panel'),
@@ -280,7 +278,15 @@ function setupEventListeners() {
                 await loadDemoDatabase();
             } else if (e.target.closest('#auto-save-btn') || e.target.closest('#open-db-btn')) {
                 e.preventDefault();
-                await handleAutoSaveOpen();
+                if ('showOpenFilePicker' in window) {
+                    await handleAutoSaveOpen();
+                } else {
+                    const fallbackInput = document.getElementById('start-db-input');
+                    if (fallbackInput) fallbackInput.click();
+                }
+            } else if (e.target.id === 'retry-db-btn') {
+                e.preventDefault();
+                await renderView(state.currentView);
             } else if (e.target.id === 'resume-db-btn') {
                 e.preventDefault();
                 if (state.pendingHandle) {
@@ -535,7 +541,6 @@ async function renderView(viewName) {
             tagName = 'music-view';
             break;
         case 'data':
-        case 'data':
             tagName = 'raw-data-view';
             break;
         case 'import':
@@ -617,7 +622,7 @@ async function loadDatabase(file) {
             placeholder.innerHTML = `
                 <h2>Error</h2>
                 <p>Failed to load database. Please ensure it is a valid SQLite file.</p>
-                <button class="primary-btn" onclick="document.getElementById('db-input').click()">Try Again</button>
+                <button id="retry-db-btn" class="primary-btn">Try Again</button>
             `;
         }
     }

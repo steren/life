@@ -68,7 +68,7 @@ export class FinanceView extends DataView {
             });
 
             select.addEventListener('change', (e) => {
-                this.currentAccount = e.target.value;
+                this.currentAccount = e.target.value ? Number(e.target.value) : null;
                 this.loadTransactions();
             });
 

@@ -47,3 +47,13 @@ export function shiftLocalDays(dayTs, days) {
     date.setDate(date.getDate() + days);
     return date.getTime();
 }
+
+/**
+ * Parses a 'YYYY-MM-DD' calendar key as local midnight (00:00:00) so formatting
+ * its year, month, day, or weekday in local time never shifts it back a day in
+ * timezones west of UTC.
+ */
+export function parseLocalDate(dateStr) {
+    const [year, month, day] = dateStr.split('-').map(Number);
+    return new Date(year, month - 1, day);
+}

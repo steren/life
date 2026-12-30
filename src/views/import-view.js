@@ -29,6 +29,7 @@ export class ImportView extends HTMLElement {
                             <option value="energy">Energy</option>
                             <option value="finance">Finance</option>
                             <option value="health">Health</option>
+                            <option value="music">Music</option>
                             <option value="calendar">Calendar</option>
                             <option value="location">Location</option>
                             <option value="social">Social</option>
@@ -79,8 +80,11 @@ export class ImportView extends HTMLElement {
                 { value: 'withings', label: 'Withings' },
                 { value: 'divelog', label: 'Dive Log' }
             ],
+            music: [
+                { value: 'spotify', label: 'Spotify' }
+            ],
             location: [
-                { value: 'google-timeline', label: 'Google Timeline' }
+                { value: 'google_timeline', label: 'Google Timeline' }
             ],
             calendar: [
                 { value: 'google_calendar', label: 'Google Calendar' }
@@ -99,21 +103,16 @@ export class ImportView extends HTMLElement {
             
             providerSelect.innerHTML = '<option value="">(Auto-detect)</option>';
             
-            if (type && providers[type]) {
-                providers[type].forEach(p => {
-                    const option = document.createElement('option');
-                    option.value = p.value;
-                    option.textContent = p.label;
-                    providerSelect.appendChild(option);
-                });
-            } else if (!type) {
-                 // Show all flattened for manual override if auto-detect fails
-                 Object.values(providers).flat().forEach(p => {
-                    const option = document.createElement('option');
-                    option.value = p.value;
-                    option.textContent = p.label;
-                    providerSelect.appendChild(option);
-                 });
+            const list = (type && providers[type]) ? providers[type] : Object.values(providers).flat();
+            list.forEach(p => {
+                const option = document.createElement('option');
+                option.value = p.value;
+                option.textContent = p.label;
+                providerSelect.appendChild(option);
+            });
+
+            if (currentProvider && list.some(p => p.value === currentProvider)) {
+                providerSelect.value = currentProvider;
             }
         };
 

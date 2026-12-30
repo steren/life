@@ -218,6 +218,12 @@ body {
     background-color: var(--hover-surface);
 }
 
+.secondary-btn.active {
+    background-color: var(--primary-color);
+    color: var(--primary-text);
+    border-color: var(--primary-border, var(--border-color));
+}
+
 .icon-btn {
     padding: 4px;
     min-width: 32px;
@@ -231,6 +237,7 @@ body {
 input[type="text"],
 input[type="number"],
 input[type="date"],
+input[type="datetime-local"],
 select {
     height: var(--control-height);
     padding: 0 8px;
@@ -376,16 +383,75 @@ import-view {
 /* Map View needs no padding for full bleed */
 map-view {
     display: block;
+    position: relative;
+    overflow: hidden;
     height: 100%;
     width: 100%;
 }
 
 /* Health View */
 .health-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     margin-bottom: 1rem;
 }
 
+.list-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+    margin-bottom: 0.75rem;
+}
+
+.data-list {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 0.75rem;
+}
+
+.activity-item {
+    background: var(--card-bg);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
+    padding: 0.75rem 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+.activity-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.activity-type {
+    font-weight: var(--weight-strong);
+}
+
+.activity-date {
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+
+.activity-details {
+    display: flex;
+    gap: 0.75rem;
+    font-weight: var(--weight-heading);
+    color: var(--secondary-color);
+    font-size: 0.95rem;
+}
+
 /* Finance View */
+.finance-controls {
+    margin-bottom: 1rem;
+}
 .finance-dashboard {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -459,7 +525,11 @@ map-view {
     justify-content: flex-end;
     min-height: 1.2rem;
     margin-bottom: 0.5rem;
-    padding-right: 40px; /* Clear the timeline scale */
+    padding-right: 64px; /* Clear the timeline scale */
+}
+
+.timeline-content {
+    padding-right: 64px;
 }
 
 #timeline-stats {
@@ -629,10 +699,23 @@ map-view {
 
 /* Map */
 .map-overlay {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.75rem;
+    z-index: 500;
+    padding: 0.4rem 0.75rem;
     background: var(--card-bg);
     border: var(--border-width) solid var(--border-color);
     border-radius: var(--radius);
     box-shadow: var(--card-shadow);
+}
+
+.map-overlay:has(#map-stats:empty) {
+    display: none;
+}
+
+[data-theme="dark"] .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9);
 }
 
 /* Chart Card specific */
@@ -661,12 +744,21 @@ chart-card canvas {
 }
 
 /* Helper Utils */
+[hidden],
 .hidden {
     display: none !important;
 }
 
 .text-center {
     text-align: center;
+}
+
+.align-right,
+.data-table th.align-right,
+.generic-table th.align-right,
+.mini-table th.align-right {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Status Indicator */
@@ -932,6 +1024,16 @@ chart-card canvas {
     word-wrap: break-word;
 }
 
+/* Data & Import Controls */
+.import-filter-container,
+.data-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.75rem;
+}
+
 /* Add Row form (Explore and Add data section) */
 .add-row-form {
     display: grid;
@@ -961,6 +1063,7 @@ chart-card canvas {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
     gap: 1rem;
+    align-items: start;
 }
 
 .stat-card {
@@ -1004,10 +1107,11 @@ chart-card canvas {
 
 .stat-list li {
     display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: space-between;
-    padding: 0.25rem 0;
+    gap: 0.5rem;
+    padding: 0.3rem 0;
     border-bottom: 1px solid var(--hairline-color);
     font-size: 0.9rem;
 }
@@ -1016,21 +1120,27 @@ chart-card canvas {
     border-bottom: none;
 }
 
+.stat-item-info {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
 .stat-item-name {
     font-weight: var(--weight-strong);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
-    flex: 1 1 auto;
-    margin-right: 0.5rem;
 }
 
 .stat-list .stat-sub {
     font-size: 0.8em;
     color: var(--text-muted);
-    width: 100%;
-    margin-top: -2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .stat-item-count {

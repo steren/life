@@ -17,6 +17,19 @@ export class DataImporter {
 
     static importers = [PgeImporter, TeslaImporter, SfcuImporter, WithingsImporter, CronometerImporter, GoogleTimelineImporter, FlumeImporter, SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter];
 
+    static resolveProvider(provider) {
+        if (!provider) return null;
+        const normalized = provider.trim().toLowerCase();
+        const aliases = {
+            google_timeline: 'google-timeline',
+            'google-calendar': 'google_calendar',
+            dive_logs: 'divelog',
+            'dive-logs': 'divelog'
+        };
+        const targetSource = aliases[normalized] || normalized;
+        return this.importers.find(i => i.source === targetSource) || null;
+    }
+
     static async import(filename, content, options = {}) {
         await dbService.ensureInitialized();
 
@@ -55,13 +68,7 @@ export class DataImporter {
         let ImporterClass = null;
 
         if (options.provider) {
-            if (options.provider === 'pge') ImporterClass = PgeImporter;
-            else if (options.provider === 'tesla') ImporterClass = TeslaImporter;
-            else if (options.provider === 'sfcu') ImporterClass = SfcuImporter;
-            else if (options.provider === 'google_timeline') ImporterClass = GoogleTimelineImporter;
-            else if (options.provider === 'divelog') ImporterClass = DiveLogImporter;
-            else if (options.provider === 'google_calendar') ImporterClass = GoogleCalendarImporter;
-            else if (options.provider === 'twitter') ImporterClass = TwitterImporter;
+            ImporterClass = this.resolveProvider(options.provider);
         } else {
             ImporterClass = this.importers.find(i => isJson ? i.detect(jsonData) : i.detect(rows));
         }
@@ -73,7 +80,7 @@ export class DataImporter {
         console.log(`Detected format: ${ImporterClass.name}`);
         // Importer might return a fixed table or null if dynamic
         const defaultTable = ImporterClass.getTable();
-        const source = options.provider || ImporterClass.source || null;
+        const source = ImporterClass.source || options.provider || null;
 
         let successCount = 0;
         let skippedCount = 0;

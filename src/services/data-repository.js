@@ -159,8 +159,8 @@ export function getEnergyOldestDate() {
         }
     };
 
-    checkTable('electricity_solar_hourly');
-    checkTable('electricity_grid_hourly');
+    checkTable('electricity_hourly');
+    checkTable('electricity_grid_daily');
     checkTable('gas_daily');
     checkTable('water_daily');
 
@@ -206,17 +206,17 @@ export function getTimestampRangeData(tableName, startTs, endTs, orderBy = 'ASC'
 
 export async function ensureDailyEnergyData() {
     const tables = getTables();
-    if (!tables.includes('electricity_grid_hourly') || !tables.includes('electricity_grid_daily')) return;
+    if (!tables.includes('electricity_hourly') || !tables.includes('electricity_grid_daily')) return;
 
     // Check if daily data exists
     const dailyCount = dbService.query('SELECT COUNT(*) as c FROM electricity_grid_daily')[0].c;
     if (dailyCount > 0) return;
 
     // Check if hourly data exists
-    const hourlyData = dbService.query('SELECT timestamp, import_kwh FROM electricity_grid_hourly');
+    const hourlyData = dbService.query('SELECT timestamp, grid_import_kwh, cost, source FROM electricity_hourly WHERE grid_import_kwh IS NOT NULL OR cost IS NOT NULL');
     if (hourlyData.length === 0) return;
 
-    console.log('Backfilling electricity_grid_daily from hourly data...');
+    console.log('Backfilling electricity_grid_daily from electricity_hourly data...');
 
     const dailyMap = new Map();
     for (const item of hourlyData) {
@@ -224,19 +224,22 @@ export async function ensureDailyEnergyData() {
         day.setHours(0, 0, 0, 0);
         const dayTimestamp = day.getTime();
 
-        if (!dailyMap.has(dayTimestamp)) {
-            dailyMap.set(dayTimestamp, 0);
-        }
-        dailyMap.set(dayTimestamp, dailyMap.get(dayTimestamp) + (item.import_kwh || 0));
+        const entry = dailyMap.get(dayTimestamp) || { import_kwh: 0, cost: 0, source: item.source || null };
+        entry.import_kwh += item.grid_import_kwh || 0;
+        entry.cost += item.cost || 0;
+        if (!entry.source && item.source) entry.source = item.source;
+        dailyMap.set(dayTimestamp, entry);
     }
 
     if (dailyMap.size > 0) {
+        const previousSuppress = dbService.suppressModificationEvents;
+        dbService.suppressModificationEvents = true;
         dbService.query('BEGIN TRANSACTION');
         try {
-            for (const [timestamp, usage] of dailyMap.entries()) {
+            for (const [timestamp, entry] of dailyMap.entries()) {
                 dbService.query(
-                    'INSERT INTO electricity_grid_daily (timestamp, import_kwh) VALUES (?, ?)',
-                    [timestamp, usage]
+                    'INSERT INTO electricity_grid_daily (timestamp, import_kwh, cost, source) VALUES (?, ?, ?, ?)',
+                    [timestamp, entry.import_kwh, entry.cost, entry.source]
                 );
             }
             dbService.query('COMMIT');
@@ -244,6 +247,8 @@ export async function ensureDailyEnergyData() {
         } catch (e) {
             dbService.query('ROLLBACK');
             console.error('Failed to backfill daily energy data', e);
+        } finally {
+            dbService.suppressModificationEvents = previousSuppress;
         }
     }
 }

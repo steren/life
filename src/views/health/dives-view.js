@@ -106,21 +106,14 @@ export class HealthDivesView extends DataView {
     }
 
     onThemeChanged() {
-        if (this.dashboardMap) {
-            if (this.dashboardTileLayer) {
-                this.dashboardMap.removeLayer(this.dashboardTileLayer);
-            }
-            this.dashboardTileLayer = this._createTileLayer(true).addTo(this.dashboardMap);
-        }
         this.updateDashboard();
     }
 
     _createTileLayer(withAttribution = true) {
-        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-        const variant = isDark ? 'dark_all' : 'light_all';
-        return L.tileLayer(`https://{s}.basemaps.cartocdn.com/${variant}/{z}/{x}/{y}{r}.png`, {
+        return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
             attribution: withAttribution
-                ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+                ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                 : ''
         });
     }
@@ -619,10 +612,10 @@ export class HealthDivesView extends DataView {
             return Array.from(set).sort();
         };
 
-        const populateSelect = (id, values, defaultLabel) => {
+        const populateSelect = (id, values, allLabel) => {
             const select = this.querySelector(`#${id}`);
             if (!select) return;
-            select.innerHTML = `<option value="">All ${defaultLabel}s</option>` +
+            select.innerHTML = `<option value="">${allLabel}</option>` +
                 values.map(v => `<option value="${v}">${v}</option>`).join('');
                 
             select.addEventListener('change', (e) => {
@@ -638,14 +631,15 @@ export class HealthDivesView extends DataView {
             });
         };
 
-        populateSelect('filter-country', getUniqueSorted('country'), 'Country');
-        populateSelect('filter-region', getUniqueSorted('region'), 'Region');
-        populateSelect('filter-city', getUniqueSorted('city'), 'City');
-        populateSelect('filter-type', getUniqueSorted('dive_type'), 'Type');
-        populateSelect('filter-center', getUniqueSorted('center'), 'Center');
+        populateSelect('filter-country', getUniqueSorted('country'), 'All Countries');
+        populateSelect('filter-region', getUniqueSorted('region'), 'All Regions');
+        populateSelect('filter-city', getUniqueSorted('city'), 'All Cities');
+        populateSelect('filter-type', getUniqueSorted('dive_type'), 'All Types');
+        populateSelect('filter-center', getUniqueSorted('center'), 'All Centers');
     }
 
     updateDashboard() {
+        if (!this.isConnected || !this.querySelector('#lbl-count')) return;
         // Fetch logs matching date range
         const dateFiltered = dataRepository.getDiveLogs({
             startDate: this.startDate,
@@ -697,21 +691,18 @@ export class HealthDivesView extends DataView {
 
         const locations = {};
         data.forEach(d => {
-            const city = d.city || '';
-            const region = d.region || '';
-            const country = d.country || '';
-            const key = `${city || region}, ${country}`.toLowerCase().trim();
-            
-            if (this.coordinateLookup[key]) {
-                if (!locations[key]) {
-                    locations[key] = {
-                        name: `${d.city || d.region || d.spot || 'Unknown site'}, ${d.country || ''}`,
-                        coords: this.coordinateLookup[key],
-                        count: 0
-                    };
-                }
-                locations[key].count++;
+            const coords = this.getCoordinates(d);
+            if (!coords) return;
+            const key = `${coords[0]},${coords[1]}`;
+            if (!locations[key]) {
+                const labelParts = [d.city || d.region || d.spot || 'Unknown site', d.country].filter(Boolean);
+                locations[key] = {
+                    name: labelParts.join(', '),
+                    coords,
+                    count: 0
+                };
             }
+            locations[key].count++;
         });
 
         const markerFill = getChartColor(ChartColors.Cyan);
@@ -967,7 +958,7 @@ export class HealthDivesView extends DataView {
                     },
                     y: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, precision: 0 }
                     }
                 },
                 plugins: {
@@ -1010,7 +1001,7 @@ export class HealthDivesView extends DataView {
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, precision: 0 }
                     },
                     y: {
                         grid: { display: false },
@@ -1102,7 +1093,7 @@ export class HealthDivesView extends DataView {
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, precision: 0 }
                     },
                     y: {
                         grid: { display: false },
@@ -1149,7 +1140,7 @@ export class HealthDivesView extends DataView {
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, precision: 0 }
                     },
                     y: {
                         grid: { display: false },

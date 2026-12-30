@@ -49,20 +49,20 @@ export class MusicView extends DataView {
         const chartCard = this.querySelector('chart-card[chart-id="music-chart"]');
         if (!chartCard) return;
 
-        // Aggregate by day
+        // Aggregate by local calendar day
         const dailyDuration = new Map();
 
         data.forEach(row => {
-            const dateStr = new Date(row.timestamp).toISOString().split('T')[0];
+            const d = new Date(row.timestamp);
+            d.setHours(0, 0, 0, 0);
+            const dayTs = d.getTime();
             const duration = (row.duration_ms || 0) / 60000; // Minutes
-            dailyDuration.set(dateStr, (dailyDuration.get(dateStr) || 0) + duration);
+            dailyDuration.set(dayTs, (dailyDuration.get(dayTs) || 0) + duration);
         });
 
         // Convert Map to array of objects for setTimeSeriesData
         const chartData = [];
-        for (const [dateStr, duration] of dailyDuration.entries()) {
-            // chart-card expects timestamp
-            const timestamp = new Date(dateStr + 'T00:00:00').getTime();
+        for (const [timestamp, duration] of dailyDuration.entries()) {
             chartData.push({ timestamp, duration });
         }
 
@@ -124,8 +124,10 @@ export class MusicView extends DataView {
                 const count = type === 'track' ? item.count : item[1];
                 const sub = type === 'track' ? `<span class="stat-sub">by ${item.artist}</span>` : '';
                 return `<li>
-                        <span class="stat-item-name" title="${name}">${name}</span>
-                        ${sub}
+                        <div class="stat-item-info">
+                            <span class="stat-item-name" title="${name}">${name}</span>
+                            ${sub}
+                        </div>
                         <span class="stat-item-count">${count}</span>
                     </li>`;
             }).join('')}

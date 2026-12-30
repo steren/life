@@ -154,18 +154,6 @@ export class RawDataView extends DataView {
         if (downloadBtn) {
             downloadBtn.addEventListener('click', () => this.downloadDatabase());
         }
-
-        const openDbBtn = this.querySelector('#open-db-btn');
-        if (openDbBtn) {
-            openDbBtn.addEventListener('click', () => {
-                const globalInput = document.getElementById('start-db-input');
-                if (globalInput) {
-                    globalInput.click();
-                } else {
-                    alert('Open Database functionality not fully wired in this view.');
-                }
-            });
-        }
         
         const select = this.querySelector('#data-table-select');
         select.addEventListener('change', (e) => {
@@ -227,7 +215,10 @@ export class RawDataView extends DataView {
         const form = this.querySelector('#add-row-form');
         const status = this.querySelector('#add-row-status');
 
-        if (btn) btn.hidden = !this.currentTable;
+        if (btn) {
+            btn.hidden = !this.currentTable;
+            btn.textContent = 'Add Row';
+        }
         if (form) {
             form.replaceChildren();
             form.hidden = true;
@@ -271,9 +262,11 @@ export class RawDataView extends DataView {
             `;
         }).join('') + `
             <span></span>
-            <button type="submit" class="primary-btn">Add Row</button>
+            <button type="submit" class="primary-btn">Save Row</button>
         `;
 
+        const btn = this.querySelector('#add-row-btn');
+        if (btn) btn.textContent = 'Cancel';
         form.hidden = false;
     }
 

@@ -1,7 +1,7 @@
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import '../components/timeline-day.js';
-import { getDaysWindow, toDayKey } from '../utils/day-range.js';
+import { getDaysWindow, toDayKey, parseLocalDate } from '../utils/day-range.js';
 import { estimatePendingHeight } from '../utils/timeline-scroll.js';
 
 // Tables feeding the timeline, with the condition qualifying a row as an event.
@@ -459,7 +459,7 @@ export class TimelineView extends DataView {
         days.forEach(day => {
             const dateStr = day.dataset.date;
             if (!dateStr) return;
-            const d = new Date(dateStr);
+            const d = parseLocalDate(dateStr);
             const monthKey = `${d.getFullYear()}-${d.getMonth()}`; // Unique month
             const label = d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }); // "Jan 24"
 
@@ -471,8 +471,8 @@ export class TimelineView extends DataView {
                 const top = dayRect.top - containerRect.top + container.scrollTop;
 
                 // Map content position (0 to totalHeight) to Viewport Height (0 to viewHeight)
-                // Percent = top / totalHeight
-                const pct = (top / totalHeight) * 100;
+                // Clamp inside [3%, 97%] so top/bottom markers are never clipped
+                const pct = Math.min(97, Math.max(3, (top / totalHeight) * 100));
 
                 const marker = document.createElement('div');
                 marker.className = 'scale-marker';

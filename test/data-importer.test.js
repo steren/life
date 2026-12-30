@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { dbService } from '../src/db.js';
 import { DataImporter } from '../src/services/data-importer.js';
+import { ensureDailyEnergyData, getEnergyOldestDate } from '../src/services/data-repository.js';
 
 const testDbPath = path.resolve(import.meta.dirname, '../test_importer_temp.sqlite');
 
@@ -103,5 +104,61 @@ test('DataImporter duplicate handling', async (t) => {
         assert.strictEqual(rows.length, 1, 'PGE and Tesla data should merge into one hourly row');
         assert.strictEqual(rows[0].cost, 0.16, 'PGE cost should survive the Tesla import');
         assert.strictEqual(rows[0].home_consumption_kwh, 1.2, 'Tesla data should be merged in');
+    });
+
+    await t.test('supports explicit --provider overrides for every registered importer', async () => {
+        const providers = [
+            'pge', 'tesla', 'sfcu', 'withings', 'cronometer',
+            'google_timeline', 'google-timeline', 'flume', 'spotify',
+            'divelog', 'google_calendar', 'twitter'
+        ];
+        for (const p of providers) {
+            assert.ok(DataImporter.resolveProvider(p), `resolveProvider should resolve "${p}"`);
+        }
+
+        // Verify previously omitted providers import cleanly when forced via options.provider
+        const flumeRes = await DataImporter.import('water.csv', 'datetime,liters\n2025-05-01 00:00:00,420.5', { provider: 'flume' });
+        assert.strictEqual(flumeRes.success, 1);
+
+        const withingsRes = await DataImporter.import('weight.csv', 'Date,"Weight (kg)","Fat mass (kg)","Bone mass (kg)","Muscle mass (kg)","Hydration (kg)",Comments\n"2025-05-01 08:00:00",72.4,12.0,3.1,54.0,40.0,""', { provider: 'withings' });
+        assert.strictEqual(withingsRes.success, 1);
+
+        const spotifyJson = JSON.stringify([{
+            ts: '2025-05-01T15:00:00Z',
+            ms_played: 180000,
+            master_metadata_track_name: 'Test Song',
+            master_metadata_album_artist_name: 'Test Artist',
+            master_metadata_album_album_name: 'Test Album',
+            spotify_track_uri: 'spotify:track:123'
+        }]);
+        const spotifyRes = await DataImporter.import('spotify.json', spotifyJson, { provider: 'spotify' });
+        assert.strictEqual(spotifyRes.success, 1);
+    });
+
+    await t.test('ensureDailyEnergyData backfills electricity_grid_daily from electricity_hourly without marking DB dirty', async () => {
+        dbService.query('DELETE FROM electricity_grid_daily');
+        dbService.query('DELETE FROM electricity_hourly');
+
+        const hour1 = new Date('2025-06-10T01:00:00').getTime();
+        const hour2 = new Date('2025-06-10T02:00:00').getTime();
+        dbService.query(
+            'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, cost, source) VALUES (?, ?, ?, ?), (?, ?, ?, ?)',
+            [hour1, 1.25, 0.40, 'pge', hour2, 0.75, 0.24, 'pge']
+        );
+
+        let modifications = 0;
+        dbService.onModification = () => { modifications++; };
+        try {
+            await ensureDailyEnergyData();
+        } finally {
+            dbService.onModification = null;
+        }
+
+        assert.strictEqual(modifications, 0, 'automatic backfill should not mark DB as modified');
+        const daily = dbService.query('SELECT * FROM electricity_grid_daily');
+        assert.strictEqual(daily.length, 1);
+        assert.ok(Math.abs(daily[0].import_kwh - 2.0) < 1e-9);
+        assert.ok(Math.abs(daily[0].cost - 0.64) < 1e-9);
+        assert.strictEqual(getEnergyOldestDate(), '2025-05-01');
     });
 });

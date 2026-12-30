@@ -46,28 +46,16 @@ export class MapView extends DataView {
         this.updateTheme(document.documentElement.getAttribute('data-theme') || 'light');
     }
 
-    updateTheme(theme) {
+    updateTheme() {
         if (!this.map) return;
 
-        if (this.tileLayer) {
-            this.map.removeLayer(this.tileLayer);
-        }
-
-        if (theme === 'dark') {
-            this.tileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-                subdomains: 'abcd',
-                maxZoom: 20
+        if (!this.tileLayer) {
+            this.tileLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+                maxZoom: 19
             });
-        } else {
-            this.tileLayer = L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-                subdomains: 'abcd',
-                maxZoom: 20
-            });
+            this.tileLayer.addTo(this.map);
         }
-
-        this.tileLayer.addTo(this.map);
 
         if (this.markersLayer) {
             const fillColor = getThemeColor('--primary-color');

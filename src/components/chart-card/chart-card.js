@@ -1,6 +1,7 @@
 import Chart from 'chart.js';
 import { calculateMovingAverage } from '../../utils/math.js';
 import { getThemeColor } from '../../utils/style.js';
+import { shiftLocalDays, parseLocalDate } from '../../utils/day-range.js';
 
 export class ChartCard extends HTMLElement {
     constructor() {
@@ -155,94 +156,106 @@ export class ChartCard extends HTMLElement {
      * @param {string|number} [config.endDate] - End date/timestamp
      */
     setTimeSeriesData(data, config) {
-        const { series, interval = 'daily', startDate, endDate, fill = false, stacked = false } = config;
+        const {
+            series,
+            interval = 'daily',
+            startDate,
+            endDate,
+            fill = false,
+            stacked = false,
+            showLegend,
+            yTickFormatter = null,
+            valueFormatter = null
+        } = config;
 
-        // Reset timestamps
+        // Reset timestamps & notes map (populated per time bucket below)
         this.timestamps = [];
-
-        // Build notes map
         this.notesMap = new Map();
-        data.forEach(d => {
-            if (d.note) {
-                this.notesMap.set(d.timestamp, d.note);
-            }
-        });
 
-        // Sort data by timestamp just in case
-        data.sort((a, b) => a.timestamp - b.timestamp);
+        // Sort data by timestamp just in case (work on a shallow copy so callers aren't mutated)
+        const sortedData = [...data].sort((a, b) => a.timestamp - b.timestamp);
 
-        // Determine range
+        // Determine range in local time so 'YYYY-MM-DD' matches the date picker's local days
         let startTs, endTs;
 
         if (startDate) {
-            startTs = new Date(startDate).getTime();
+            if (typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+                startTs = parseLocalDate(startDate).getTime();
+            } else {
+                startTs = new Date(startDate).getTime();
+            }
         } else {
-            startTs = data.length > 0 ? data[0].timestamp : new Date().setHours(0, 0, 0, 0);
+            startTs = sortedData.length > 0 ? new Date(sortedData[0].timestamp).setHours(0, 0, 0, 0) : new Date().setHours(0, 0, 0, 0);
         }
 
         if (endDate) {
-            // End of the day for the end date if it stands for a day
-            // If it's a timestamp, take it as is.
-            // Assuming string "YYYY-MM-DD" means inclusive full day.
-            if (typeof endDate === 'string' && endDate.includes('-')) {
-                endTs = new Date(endDate + 'T23:59:59.999').getTime();
+            if (typeof endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+                const d = parseLocalDate(endDate);
+                d.setHours(23, 59, 59, 999);
+                endTs = d.getTime();
             } else {
                 endTs = new Date(endDate).getTime();
             }
         } else {
-            endTs = data.length > 0 ? data[data.length - 1].timestamp : new Date().getTime();
+            endTs = sortedData.length > 0 ? sortedData[sortedData.length - 1].timestamp : new Date().getTime();
         }
 
         // Generate full time range
         const labels = [];
-        this.timestamps = []; // Clear and rebuild
         const normalizedData = {};
         series.forEach(s => normalizedData[s.key] = []);
 
-        let currentTs = startTs;
         const step = interval === 'hourly' ? 3600 * 1000 : 86400 * 1000;
 
         let dataIdx = 0;
-        currentTs = startTs;
+        let currentTs = startTs;
+
+        // Advance past any records before startTs
+        while (dataIdx < sortedData.length && sortedData[dataIdx].timestamp < startTs) {
+            dataIdx++;
+        }
 
         while (currentTs <= endTs) {
+            const nextTs = interval === 'daily' ? shiftLocalDays(currentTs, 1) : currentTs + step;
             const dateObj = new Date(currentTs);
-            // Format label
+            const ymd = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
             if (interval === 'daily') {
-                labels.push(`${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`);
+                labels.push(ymd);
             } else {
-                labels.push(`${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')} ${dateObj.toLocaleTimeString()}`);
+                const hm = `${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
+                labels.push(`${ymd} ${hm}`);
             }
             this.timestamps.push(currentTs);
 
-            let match = null;
+            const bucketRows = [];
+            while (dataIdx < sortedData.length && sortedData[dataIdx].timestamp < nextTs) {
+                if (sortedData[dataIdx].timestamp >= currentTs) {
+                    bucketRows.push(sortedData[dataIdx]);
+                }
+                dataIdx++;
+            }
 
-            while (dataIdx < data.length) {
-                const d = data[dataIdx];
-                if (d.timestamp < currentTs) {
-                    dataIdx++; // Skip old data
-                    continue;
+            if (bucketRows.length > 0) {
+                const notes = bucketRows.map(r => r.note).filter(Boolean);
+                if (notes.length > 0) {
+                    this.notesMap.set(currentTs, notes.join('; '));
                 }
-                if (d.timestamp < currentTs + step) {
-                    match = d;
-                    dataIdx++; // Consumed
-                    while (dataIdx < data.length && data[dataIdx].timestamp < currentTs + step) {
-                        dataIdx++;
-                    }
-                    break;
-                }
-                break;
             }
 
             series.forEach(s => {
-                if (match) {
-                    normalizedData[s.key].push(match[s.key] !== undefined ? match[s.key] : null);
+                const vals = bucketRows
+                    .map(r => r[s.key])
+                    .filter(v => v !== null && v !== undefined && !Number.isNaN(v));
+                if (vals.length === 1) {
+                    normalizedData[s.key].push(vals[0]);
+                } else if (vals.length > 1) {
+                    normalizedData[s.key].push(vals.reduce((sum, v) => sum + Number(v), 0) / vals.length);
                 } else {
                     normalizedData[s.key].push(null);
                 }
             });
 
-            currentTs += step;
+            currentTs = nextTs;
         }
 
         // Calculate Rolling Weekly Average
@@ -269,9 +282,11 @@ export class ChartCard extends HTMLElement {
                 data: normalizedData[s.key],
                 borderColor: this._hexToRgba(resolvedColor, 0.2),
                 borderWidth: 1,
-                pointRadius: normalizedData[s.key].map((val, idx) => {
+                pointRadius: normalizedData[s.key].map((val, idx, arr) => {
                     const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? 6 : 0;
+                    if (this.notesMap.has(ts)) return 6;
+                    if (val !== null && val !== undefined && arr[idx - 1] == null && arr[idx + 1] == null) return 3;
+                    return 0;
                 }),
                 pointHoverRadius: 6,
                 pointBackgroundColor: normalizedData[s.key].map((val, idx) => {
@@ -405,18 +420,22 @@ export class ChartCard extends HTMLElement {
                         borderColor: this._themeColors.borderColor,
                         borderWidth: 1,
                         displayColors: true,
+                        filter: (tooltipItem) => tooltipItem.parsed.y !== null && tooltipItem.parsed.y !== undefined,
                         callbacks: {
                             label: function (context) {
                                 let label = context.dataset.label || '';
                                 if (label) {
                                     label += ': ';
                                 }
-                                if (context.parsed.y !== null) {
-                                    let val = context.parsed.y;
-                                    if (context.dataset.label && context.dataset.label.includes('(7d Avg)')) {
-                                        val = Math.round(val * 10) / 10;
+                                if (context.parsed.y !== null && context.parsed.y !== undefined) {
+                                    const val = context.parsed.y;
+                                    if (typeof valueFormatter === 'function') {
+                                        label += valueFormatter(val, context);
+                                    } else if (context.dataset.label && context.dataset.label.includes('(7d Avg)')) {
+                                        label += Math.round(val * 10) / 10;
+                                    } else {
+                                        label += Number.isInteger(val) ? val : Math.round(val * 100) / 100;
                                     }
-                                    label += val;
                                 }
                                 return label;
                             },
@@ -432,9 +451,10 @@ export class ChartCard extends HTMLElement {
                         }
                     },
                     legend: {
-                        display: false,
+                        display: showLegend ?? (series.length > 1),
                         labels: {
-                            color: this._themeColors.textPrimary
+                            color: this._themeColors.textPrimary,
+                            filter: (item) => item.datasetIndex % 2 === 1
                         }
                     }
                 },
@@ -450,7 +470,8 @@ export class ChartCard extends HTMLElement {
                         },
                         ticks: {
                             display: true,
-                            color: this._themeColors.textSecondary
+                            color: this._themeColors.textSecondary,
+                            ...(typeof yTickFormatter === 'function' ? { callback: yTickFormatter } : {})
                         }
                     },
                     x: {
@@ -463,7 +484,14 @@ export class ChartCard extends HTMLElement {
                             color: this._themeColors.textSecondary,
                             maxRotation: 0,
                             autoSkip: true,
-                            maxTicksLimit: 10
+                            maxTicksLimit: 10,
+                            callback: function (value) {
+                                const raw = this.getLabelForValue(value);
+                                if (interval === 'hourly' && labels.length > 168 && typeof raw === 'string') {
+                                    return raw.split(' ')[0];
+                                }
+                                return raw;
+                            }
                         }
                     }
                 }

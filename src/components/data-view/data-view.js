@@ -16,8 +16,10 @@ export class DataView extends HTMLElement {
             if (name === 'start-date') this._startDate = newValue;
             if (name === 'end-date') this._endDate = newValue;
 
-            this.updateChildren();
-            this.onDateRangeChanged();
+            if (this.isConnected) {
+                this.updateChildren();
+                this.onDateRangeChanged();
+            }
         }
     }
 
