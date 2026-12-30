@@ -5,92 +5,90 @@ description: Instructions and guidelines for adding support for a new data type 
 
 # Adding a New Data Type
 
-This guide outlines the process for adding support for new data types and visualizations to the Life Dashboard.
+This guide outlines the end-to-end process and long-term robustness requirements for adding a new data source, table, or visualization to the Life Dashboard.
 
-To add support for a new data source (e.g., a new health export, financial institution, or activity tracker), follow these steps to ensure the data is correctly imported, stored, and visualized.
+## Core Robustness & Portability Rules
+
+1.  **Zero Node/DOM Lock-In in Shared Code**: Importers and utilities under `src/importers/`, `src/services/`, and `src/utils/` (except `cli-host.js`) execute in **three** environments: the browser main thread, the Import Web Worker (`src/workers/import-worker.js`), and the `life.js` CLI (Node.js, Deno, Bun via WebAssembly SQLite). Never import `node:*` modules, Node `Buffer`, or DOM globals (`window`, `document`) inside importers or shared services.
+2.  **Instants vs. Calendar Dates**:
+    *   **Point-in-time events & intervals** use `timestamp INTEGER` (Unix milliseconds, plus optional `start_timestamp` / `end_timestamp` and `tz_offset_minutes INTEGER` or `tzid TEXT` when recorded wall-clock time matters across travel/relocation).
+    *   **Whole-day aggregates** (like `steps`, `nutrition_daily`, `gas_daily`, `water_daily`) MUST use `date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')` (`'YYYY-MM-DD'`) extracted via `extractDateKey` (`src/utils/day-range.js`) so calendar days never shift across timezones.
+3.  **Deterministic Parsing (No Raw `new Date(str)` or Float Money)**:
+    *   Parse timestamps with `parseFlexibleTimestamp` (`src/utils/date-parser.js`) or IANA-aware `resolveZonedDateTime` (`src/utils/timezone.js`) — never `new Date(nonIsoString)`, which varies across browser engines.
+    *   Store monetary values as exact integer minor units (`_cents INTEGER`) parsed via `parseMinorUnits(val, currency)` and formatted via `minorUnitsToMajor(cents, currency)` (`src/utils/currency.js`).
+4.  **Units, Provenance, Rollback & Overflow Columns**:
+    *   Include units in all measurement column names (`distance_meters`, `duration_minutes`, `energy_kwh`, `temperature_c`, `amount_cents`).
+    *   Every data table MUST end with:
+        *   `import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL`
+        *   `source TEXT`
+        *   `note TEXT`
+    *   Include `extra_json TEXT` on sensor/rich-export tables so unmapped provider fields survive future re-exports without schema churn.
+5.  **Theme Tokens, XSS Escaping & Strict CSP**:
+    *   Never use hard-coded hex (`#...`) or `rgb()`/`hsl()` colors in `app.css` or `src/**/*.js` (enforced by `test/theme.test.js`). Use CSS custom properties defined in both `themes/cozy.css` and `themes/pixel.css`, and `ChartColors` / `getThemeColor` (`src/utils/style.js`) for charts.
+    *   Always escape untrusted database/file strings interpolated into `innerHTML` using `escapeHtml` (`src/utils/html.js`), or assign via `textContent`.
+    *   Never add inline `onclick="..."` handlers or inline `<script>` tags (`index.html` enforces a strict `Content-Security-Policy`).
+
+---
 
 ## Steps
 
 ### 1. Update Documentation
 *   **Files**: [docs/schema.md](docs/schema.md) and [docs/importers.md](docs/importers.md)
-*   **Action**: 
-    *   In `schema.md`, document the new table schema or changes to existing tables. Include column names, types, and descriptions.
-    *   In `importers.md`, describe the new importer, including file type, detection logic, and how data is mapped.
+*   **Action**:
+    *   In `docs/schema.md`, document the new table or columns (`| \`col_name\` | TYPE | Description |`). `test/schema-doc.test.js` automatically verifies that every table and column in `src/db.js` matches `docs/schema.md`.
+    *   In `docs/importers.md`, document the file format, detection criteria, and mapped columns.
 
-### 2. Add Sample Data
+### 2. Add Sanitized Sample Data
 *   **Directory**: [data-samples/](data-samples/)
-*   **Action**: Add a sample file (CSV or JSON) of the data you want to import.
-    *   Place it in the appropriate subdirectory (e.g., `health/`, `finance/`).
-    *   Ensure the sample contains representative data (**covering the year 2025**) but **no sensitive personal information** (sanitize it if necessary).
+*   **Action**: Place a representative, sanitized sample file (**covering the year 2025**, with zero personal/sensitive information) in the appropriate category folder (e.g., `data-samples/health/`).
 
-### 3. Define Database Schema
-You need to define the SQLite table structure in two places:
-1.  **Demo Generation Script**: [create-demo-db/index.js](create-demo-db/index.js)
-    *   Add a `CREATE TABLE` statement in the `run()` function.
-    *   Update the `insertData` function to handle inserts into this new table.
-2.  **Application Database Service**: [src/db.js](src/db.js)
-    *   Add the same `CREATE TABLE` statement to the `schemas` array in `ensureSchema()`.
-    *   Add any necessary indices to the `indexes` array.
-    *   Add the table name to `tablesToMigrate` if you are adding a `source` column to an existing table.
+### 3. Define Database Schema & Constraints
+*   **File**: [src/db.js](src/db.js) (`createSchema()`)
+*   **Action**:
+    1.  Add your `CREATE TABLE IF NOT EXISTS ...` statement to the `schemas` array (note: `create-demo-db/index.js` invokes `life.js`, which uses `src/db.js` directly — there is only one schema source of truth).
+    2.  Add domain `CHECK(...)` constraints where appropriate (e.g. `lat >= -90 AND lat <= 90`, `duration_minutes >= 0`, valid `date GLOB`).
+        *   **Important parser rule**: Keep `CHECK(...)` expressions **free of commas** (use `OR` chains rather than `IN ('a', 'b')`, and use inline column `REFERENCES parent(id)` rather than table-level `FOREIGN KEY(...)`) so `test/schema-doc.test.js` and `test/demo-db.test.js` split column definitions cleanly on commas.
+    3.  Add a timestamp/date index and a `(key, IFNULL(source, ''))` `UNIQUE` index to the `indexes` array so multiple providers can coexist without overwriting each other. (`createSchema()` automatically creates the partial `idx_<table>_batch_id` index for `import_batch_id`).
+    4.  If altering an *existing* table rather than adding a brand-new table, bump `APP_SCHEMA_VERSION` and add a transactional upgrade function to `SCHEMA_MIGRATIONS` in `src/db.js`.
 
-### 4. Create an Importer & Test
-Create a new importer class to parse your data file and a corresponding test.
+### 4. Create the Importer & Unit Tests
+*   **Directory**: Under [src/importers/](src/importers/) in the matching category subfolder (e.g., `src/importers/health/my-device.js`).
+*   **Base Class**: Extend `BaseImporter` (`../base-importer.js`).
+*   **Required Methods**:
+    *   `static get source()`: Return a lowercase provider slug (e.g. `'my_device'`).
+    *   `static detect(rows)` (or raw JSON/ICS object): Return `true` only when headers/structure unambiguously match this format.
+    *   `static mapRow(row)` (and/or `static extractItems(rawData)` for nested JSON): Return `{ table: 'your_table', data: { ... } }` or `null` for invalid rows. Use `parseFlexibleTimestamp`, `extractDateKey`, or `parseMinorUnits`.
+    *   `static postProcess(itemsByTable)` *(optional)*: Cross-row aggregation before DB commit.
+*   **Unit Test**: Create `<importer>.test.js` next to the importer using `node:test` and `node:assert`, testing `detect`, `mapRow`, edge cases, and invalid dates.
 
-#### Importer implementation
-*   **Directory**: Under [src/importers/](src/importers/) in the appropriate category subfolder (e.g., `src/importers/health/my-new-device.js`)
-*   **Base Class**: Extend `BaseImporter` (import from `../base-importer.js`).
-*   **Implementation**:
-    *   `static detect(rows)`: Return `true` if the file headers or content match your data format.
-    *   `static mapRow(row)`: Transform a raw CSV/JSON row into a database object. Return an object with `table` and `data` properties.
-        *   `table`: The name of the target table.
-        *   `data`: An object matching the table columns. Timestamps should be in Unix milliseconds.
-    *   `static postProcess(itemsByTable)`: (Optional) generic aggregation or post-processing if needed.
+### 5. Register the Importer & Precache Assets
+Wire the new importer and any new browser modules in **four** places:
+1.  **Data Importer Service** ([src/services/data-importer.js](src/services/data-importer.js)):
+    *   Import and add your class to `static importers = [...]` (add any shorthand aliases in `resolveProvider`).
+    *   Register your table in `DAILY_UNIQUE_TABLES`, `INSTANT_UNIQUE_TABLES` (updating `buildUniqueKey` / `findExistingBatch` if composite), or `COMPLEX_KEY_TABLES` (updating `buildKey`, `findExistingAll`, and `isStrictUniqueComplexRow`).
+    *   Update `insert(table, data)` (including `import_batch_id`!) and `update(table, id, data, options)` (preserving existing non-empty `note` when `!options.demo`, and **not** overwriting the existing row's `import_batch_id` on update so batch rollback only removes rows originally introduced by that batch).
+2.  **Import UI Dropdown** ([src/views/import-view.js](src/views/import-view.js)):
+    *   Add `{ value: 'my_device', label: 'My Device' }` to the `providers` map.
+3.  **CLI Usage Text** ([life.js](life.js) & [README.md](README.md)):
+    *   Add the new provider slug to the `--provider` option list.
+4.  **Offline Service Worker Precache** ([sw.js](sw.js)):
+    *   Add every new browser runtime `.js` file under `src/` to `PRECACHE_URLS` in `sw.js` (`test/lts-robustness.test.js` enforces 100% precache coverage of `src/`).
 
-#### Test implementation
-*   **Directory**: Same as the importer (e.g., `src/importers/health/`)
-*   **File**: Create a new test file named `<importer>.test.js` (e.g., `my-new-device.test.js`).
-*   **Content**: Use `node:test` and `node:assert` to verify:
-    *   The `detect` method works for your sample file.
-    *   The `mapRow` method correctly extracts fields and converts timestamps.
-*   **Run Tests**:
-    ```bash
-    node --test src/importers/health/my-new-device.test.js
-    ```
+### 6. Visualize Data (Multi-Decade Safe)
+*   **Repository Queries** ([src/services/data-repository.js](src/services/data-repository.js)):
+    *   Push aggregations (`GROUP BY`, `COUNT`, `SUM`), pagination (`LIMIT` / `OFFSET`), and spatial stride sampling into SQLite rather than loading multi-year tables into JS arrays.
+*   **Dashboard / Charts** ([src/views/](src/views/)):
+    *   Extend `DataView` (`src/components/data-view/data-view.js`) and use `chart-card` (`src/components/chart-card/chart-card.js`), which automatically downsamples multi-year series (`hourly -> daily -> weekly -> monthly`).
+*   **Timeline Integration**:
+    *   In [src/views/timeline-view.js](src/views/timeline-view.js), add `{ table: 'your_table' }` to `TIMELINE_SOURCES` (so `getDaysWithData` includes it in virtualized 10-day chunks) and map rows inside `fetchEvents(chunkDays)` using `read('your_table')`.
+    *   Render the event card (escaping all user/file text via `escapeHtml`) in [src/components/timeline-day.js](src/components/timeline-day.js).
 
-### 5. Register the Importer
-You must register your new importer in two services:
-1.  **Demo Generator**: [create-demo-db/index.js](create-demo-db/index.js)
-    *   Import your class.
-    *   Add it to the `importers` array.
-2.  **App Data Importer**: [src/services/data-importer.js](src/services/data-importer.js)
-    *   Import your class.
-    *   Add it to the `static importers` array.
-    *   **Crucial**: Update the `insert` method (and potentially `findExisting`) to handle writing your new data object to the database.
-
-### 6. Regenerate Demo Database
-Test your changes by regenerating the demo database with your new sample data.
+### 7. Regenerate Demo DB & Verify Across Timezones
+Run the full verification suite across negative, zero, and positive UTC offsets:
 ```bash
 node create-demo-db/index.js
+node life.js verify demo.sqlite
+node --test
+TZ=UTC node --test
+TZ=Asia/Tokyo node --test
 ```
-Verify that `demo.sqlite` is created and contains your data.
-
-### 7. Visualize Data
-Now that the data is in the database, you can display it in the UI.
-
-#### Add a Dashboard or Chart
-*   **Directory**: [src/views/](src/views/)
-*   **Action**:
-    *   Modify an existing view (e.g., `health-view.js`) or create a new one.
-    *   Use [src/components/chart-card/chart-card.js](src/components/chart-card/chart-card.js) for consistent charting.
-    *   Fetch data using `dataRepository` or `dbService`.
-
-#### Add to Timeline View
-*   **File**: [src/views/timeline-view.js](src/views/timeline-view.js)
-*   **Action**: Update the `loadData()` method.
-    *   Add a new fetch block using `dataRepository.getDateRangeData('your_table', ...)`
-    *   Map the results to event objects (timestamp, type, title, details) and push them to the `events` array.
-
-## Guidelines
-*   **Dates**: Always use Unix timestamps (milliseconds) for storage.
-*   **Source**: Ensure your importer sets or passes a `source` identifier so users know where the data came from.
-*   **Idempotency**: Importers should handle duplicates gracefully if possible, or rely on the `DataImporter` logic to skip existing records.
