@@ -21,22 +21,34 @@ describe('CronometerImporter', () => {
         assert.strictEqual(first.data.energy_kcal, 2244.85);
         assert.strictEqual(first.data.protein_g, 147.34);
         assert.strictEqual(first.data.completed, 1);
+        const extra = JSON.parse(first.data.extra_nutrients_json);
+        assert.ok('ALA (g)' in extra, 'Extra tracked Cronometer nutrients should be preserved in extra_nutrients_json');
     });
 
-    it('should detect and parse servings data', () => {
+    it('should detect and parse real 6-column servings data as well as legacy per-item nutrient servings', () => {
         const content = readFileSync('data-samples/health/cronometer/servings.csv', 'utf8');
         const rows = CSVParser.parse(content);
 
-        assert.ok(CronometerImporter.detect(rows), 'Should detect servings CSV');
+        assert.ok(CronometerImporter.detect(rows), 'Should detect 6-column servings CSV');
 
         const mapped = rows.map(row => CronometerImporter.mapRow(row)).filter(r => r);
-        assert.strictEqual(mapped.length, 4, 'Should parse 4 rows');
+        assert.ok(mapped.length >= 300, 'Should parse synthetic 2025 meal entries');
 
         const first = mapped[0];
         assert.strictEqual(first.table, 'nutrition_servings');
         assert.strictEqual(first.data.meal_group, 'Breakfast');
-        assert.strictEqual(first.data.food_name, 'Oatmeal');
-        assert.strictEqual(first.data.energy_kcal, 150.0);
+        assert.strictEqual(first.data.food_name, 'Rolled Oats, Dry');
+        assert.strictEqual(first.data.amount, '0.5 cup');
+        assert.strictEqual(first.data.category, 'Cereals, Grains and Pasta');
+
+        // Legacy Cronometer servings export with inline nutrient columns
+        const legacyRows = CSVParser.parse(
+            'Day,Time,Group,Food Name,Amount,Energy (kcal),Protein (g),Category\n2025-02-07,08:00 AM,Breakfast,"Oatmeal","1 cup",150.0,5.0,"Grains"'
+        );
+        assert.ok(CronometerImporter.detect(legacyRows));
+        const legacyMapped = CronometerImporter.mapRow(legacyRows[0]);
+        assert.strictEqual(legacyMapped.data.energy_kcal, 150.0);
+        assert.strictEqual(legacyMapped.data.protein_g, 5.0);
     });
 
     it('should convert Vitamin D (IU) to vitamin_d_ug and capture extra nutrients JSON', () => {

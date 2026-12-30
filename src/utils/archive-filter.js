@@ -5,14 +5,36 @@ const BINARY_EXTENSIONS = new Set([
     '.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v',
     '.mp3', '.m4a', '.wav', '.flac', '.ogg', '.aac',
     '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+    '.txt', '.md', '.rtf',
     '.zip', '.tar', '.tgz', '.bz2', '.7z', '.rar',
     '.sqlite', '.sqlite3', '.db', '.wasm', '.exe', '.dll', '.so', '.dylib', '.dmg', '.apk', '.ipa',
     '.ttf', '.otf', '.woff', '.woff2', '.html', '.htm', '.css'
 ]);
 
+const IGNORED_PROVIDER_ARCHIVE_BASENAMES = new Set([
+    // Withings Health Mate export account/profile/order/device metadata & raw ECG/BIA dumps
+    'account.csv',
+    'user.csv',
+    'devices.csv',
+    'orders.csv',
+    'user_survey.csv',
+    'health_assistant_conversations.csv',
+    'signal.csv',
+    'other.csv',
+    'note.csv',
+    'pwv.csv',
+    'manual_spo2.csv',
+    'aggregates_manual_spo2.csv',
+    'aggregates_calories_passive.csv',
+    'aggregates_elevation.csv'
+]);
+
+const WITHINGS_RAW_STREAM_RE = /^raw_(?:apnea|bed|core_body_temperature|elevation|heart_rate_variability|hr|import|location|pause|spo2|swim|tracker)_.*\.csv$/i;
+
 /**
  * Filters archive or folder file entries to text-based data files (.csv, .json, .ics, .js,
- * `.csv.gz` / `.json.gz`, or extensionless exports like Tesla's `data`), skipping media/binary assets.
+ * `.csv.gz` / `.json.gz`, or extensionless exports like Tesla's `data`), skipping media/binary
+ * assets, plain-text READMEs, and unimported high-frequency raw waveform streams.
  */
 export function isSupportedArchiveEntry(entryName) {
     if (!entryName) return false;
@@ -27,10 +49,30 @@ export function isSupportedArchiveEntry(entryName) {
         if (!base) return false;
     }
 
+    const effectiveLowerBase = base.toLowerCase();
+    if (IGNORED_PROVIDER_ARCHIVE_BASENAMES.has(effectiveLowerBase)) return false;
+    if (WITHINGS_RAW_STREAM_RE.test(effectiveLowerBase)) return false;
+
     const dotIdx = base.lastIndexOf('.');
     if (dotIdx === -1) {
         return true;
     }
     const ext = base.slice(dotIdx).toLowerCase();
     return !BINARY_EXTENSIONS.has(ext);
+}
+
+function archiveEntryPriority(name) {
+    const base = String(name || '').replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
+    // Ensure primary daily steps create the `steps` row (and own `import_batch_id`)
+    // before auxiliary distance / active-calories aggregates enrich it.
+    if (base === 'aggregates_steps.csv') return 0;
+    if (base === 'aggregates_distance.csv' || base === 'aggregates_calories_earned.csv') return 2;
+    return 1;
+}
+
+export function compareArchiveEntryOrder(aName, bName) {
+    const pa = archiveEntryPriority(aName);
+    const pb = archiveEntryPriority(bName);
+    if (pa !== pb) return pa - pb;
+    return String(aName || '').localeCompare(String(bName || ''));
 }

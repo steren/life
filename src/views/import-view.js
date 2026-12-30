@@ -3,7 +3,7 @@ import { DataImporter } from '../services/data-importer.js';
 import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
 import { escapeHtml } from '../utils/html.js';
-import { isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
+import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
 import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 
@@ -340,6 +340,7 @@ export class ImportView extends HTMLElement {
             }
 
             if (collected.length > 0) {
+                collected.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
                 await this.processFiles(collected);
             }
         });
@@ -388,6 +389,7 @@ export class ImportView extends HTMLElement {
                 return;
             }
 
+            files.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
             await this.processFiles(files);
         } catch (err) {
             if (err.name !== 'AbortError') {
@@ -640,7 +642,9 @@ export class ImportView extends HTMLElement {
                     let extractedCount = 0;
                     let skippedBinaryCount = 0;
 
-                    const entries = Object.values(zip.files).filter(entry => !entry.dir);
+                    const entries = Object.values(zip.files)
+                        .filter(entry => !entry.dir)
+                        .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
                     for (const entry of entries) {
                         if (!isSupportedArchiveEntry(entry.name)) {
                             skippedBinaryCount++;

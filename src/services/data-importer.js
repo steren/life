@@ -155,13 +155,13 @@ export class DataImporter {
         let errorCount = 0;
 
         const itemsToProcess = isJson
-            ? (ImporterClass.extractItems ? ImporterClass.extractItems(jsonData) : (Array.isArray(jsonData) ? jsonData : [jsonData]))
+            ? (ImporterClass.extractItems ? ImporterClass.extractItems(jsonData, detectContext) : (Array.isArray(jsonData) ? jsonData : [jsonData]))
             : rows;
 
         const processedItems = [];
         for (const row of itemsToProcess) {
             try {
-                const mapped = ImporterClass.mapRow(row);
+                const mapped = ImporterClass.mapRow(row, detectContext);
                 if (!mapped) continue;
 
                 let table = defaultTable;
@@ -210,7 +210,7 @@ export class DataImporter {
         }
 
         if (ImporterClass.postProcess) {
-            itemsByTable = ImporterClass.postProcess(itemsByTable);
+            itemsByTable = ImporterClass.postProcess(itemsByTable, detectContext);
         }
 
         for (const items of Object.values(itemsByTable)) {
@@ -892,7 +892,7 @@ export class DataImporter {
         } else if (table === 'steps') {
             dbService.query(
                 'INSERT INTO steps (date, count, type, distance_meters, calories_kcal, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [data.date, data.count, data.type, data.distance_meters ?? null, data.calories_kcal ?? null, batchId, data.source, data.note || null]
+                [data.date, data.count ?? null, data.type, data.distance_meters ?? null, data.calories_kcal ?? null, batchId, data.source, data.note || null]
             );
         } else if (table === 'weight') {
             dbService.query(

@@ -1,7 +1,7 @@
 import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, dbService } from './src/db.js';
 import { DataImporter } from './src/services/data-importer.js';
 import { rollbackImportBatch } from './src/services/data-repository.js';
-import { isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from './src/utils/archive-filter.js';
+import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from './src/utils/archive-filter.js';
 import { decodeImportBytes } from './src/utils/file-decoder.js';
 import {
     applyExitCode,
@@ -12,21 +12,68 @@ import {
     joinPath
 } from './src/utils/cli-host.js';
 
+let cachedJsZipPromise = null;
+
+async function loadJsZip(host) {
+    if (cachedJsZipPromise) return cachedJsZipPromise;
+    cachedJsZipPromise = (async () => {
+        const jsUrl = new URL('./vendor/jszip.min.js', import.meta.url);
+        const jsText = await host.readText(jsUrl);
+        const mod = { exports: {} };
+        const factory = new Function('module', 'exports', jsText);
+        factory(mod, mod.exports);
+        return mod.exports?.default || mod.exports;
+    })();
+    return cachedJsZipPromise;
+}
+
+async function processZipFile(host, zipPath, options = {}) {
+    const JSZip = await loadJsZip(host);
+    const rawBytes = await host.readBytes(zipPath);
+    const zip = await JSZip.loadAsync(rawBytes);
+
+    let totalErrors = 0;
+    const entries = Object.values(zip.files)
+        .filter(entry => !entry.dir)
+        .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
+
+    for (const entry of entries) {
+        if (!isSupportedArchiveEntry(entry.name)) continue;
+        const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
+            ? entry._data.uncompressedSize
+            : 0;
+        if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
+            console.warn(`Skipping oversized archive entry (${Math.round(uncompressedSize / (1024 * 1024))} MB > 100 MB): ${entry.name}`);
+            continue;
+        }
+        const entryBytes = await entry.async('uint8array');
+        const { filename, text } = await decodeImportBytes(entryBytes, entry.name);
+        const result = await DataImporter.import(filename, text, options);
+        console.log(`${entry.name}: ${result.message || 'Processed'}`);
+        totalErrors += result.errors || 0;
+    }
+
+    return totalErrors;
+}
+
 async function processPath(host, inputPath, options = {}, isRootCall = true) {
     const stat = await host.stat(inputPath);
     let totalErrors = 0;
 
     if (stat.isDirectory) {
-        const files = await host.readDir(inputPath);
+        const files = [...(await host.readDir(inputPath))].sort(compareArchiveEntryOrder);
         for (const file of files) {
             if (file.startsWith('.')) continue;
             const childPath = joinPath(inputPath, file);
             const childStat = await host.stat(childPath);
-            if (!childStat.isDirectory && !isSupportedArchiveEntry(file)) {
+            const isZip = file.toLowerCase().endsWith('.zip');
+            if (!childStat.isDirectory && !isZip && !isSupportedArchiveEntry(file)) {
                 continue;
             }
             totalErrors += await processPath(host, childPath, options, false);
         }
+    } else if (inputPath.toLowerCase().endsWith('.zip')) {
+        totalErrors += await processZipFile(host, inputPath, options);
     } else {
         if (!isRootCall && !isSupportedArchiveEntry(baseName(inputPath))) {
             return 0;

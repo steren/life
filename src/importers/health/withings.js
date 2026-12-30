@@ -10,30 +10,52 @@ const KNOWN_ACTIVITY_DATA_KEYS = new Set([
     'steps', 'elevation', 'hr_average'
 ]);
 
-const KNOWN_SLEEP_COLUMNS = new Set([
-    'from', 'to', 'Timezone', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
+const KNOWN_SLEEP_COLUMNS_LOWER = new Set([
+    'from', 'to', 'timezone', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
     'wake up (s)', 'duration to sleep (s)', 'duration to wake up (s)',
     'snoring (s)', 'snoring episodes', 'average heart rate',
-    'heart rate (min)', 'heart rate (max)'
+    'heart rate (min)', 'heart rate (max)', 'notes', 'comments'
 ]);
 
-const KNOWN_BP_COLUMNS = new Set([
-    'Date', 'date', 'Heart rate', 'Systolic', 'Diastolic', 'Comments'
+const KNOWN_BP_COLUMNS_LOWER = new Set([
+    'date', 'heart rate', 'systolic', 'diastolic', 'comments', 'notes'
 ]);
 
-function buildExtraObj(sourceObj, knownSet) {
+const NON_STEP_DATE_VALUE_FILENAME_RE = /(?:spo2|pwv|elevation|calories_passive|passive|quality|apnea|hrv|vascular|^(?:other|note|user_survey)\.csv$)/i;
+
+function getBaseFilename(context = {}) {
+    const raw = String(context?.filename || '').replace(/\\/g, '/');
+    return (raw.split('/').pop() || '').toLowerCase();
+}
+
+function buildExtraObj(sourceObj, knownSet, { caseInsensitive = false } = {}) {
     const extra = {};
     for (const [k, v] of Object.entries(sourceObj)) {
-        if (knownSet.has(k)) continue;
+        const lookupKey = caseInsensitive ? k.trim().toLowerCase() : k;
+        if (knownSet.has(lookupKey)) continue;
         if (v === undefined || v === null || v === '') continue;
         extra[k] = v;
     }
     return extra;
 }
 
-function buildExtraJson(sourceObj, knownSet) {
-    const extra = buildExtraObj(sourceObj, knownSet);
+function buildExtraJson(sourceObj, knownSet, options) {
+    const extra = buildExtraObj(sourceObj, knownSet, options);
     return Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
+}
+
+function createCaseInsensitiveGetter(row) {
+    let lowerMap = null;
+    return (key) => {
+        if (key in row) return row[key];
+        if (!lowerMap) {
+            lowerMap = new Map();
+            for (const [k, v] of Object.entries(row)) {
+                lowerMap.set(k.trim().toLowerCase(), v);
+            }
+        }
+        return lowerMap.get(key.toLowerCase());
+    };
 }
 
 function parseOptionalFloat(raw) {
@@ -44,20 +66,60 @@ function parseOptionalFloat(raw) {
     return Number.isNaN(num) ? null : num;
 }
 
-function isStepsCsvShape(rows) {
+function parsePositiveIntOrNull(raw) {
+    if (raw === undefined || raw === null) return null;
+    const trimmed = String(raw).trim();
+    if (trimmed === '') return null;
+    const num = parseInt(trimmed, 10);
+    return (!Number.isNaN(num) && num > 0) ? num : null;
+}
+
+function isPureCalendarDateCell(rawDate) {
+    if (rawDate === undefined || rawDate === null) return false;
+    const trimmed = String(rawDate).trim();
+    // Point-in-time timestamped 2-column measurements (e.g. manual_spo2.csv '2026-12-26 17:56:41')
+    // include a clock component and must not be mistaken for whole-day aggregates.
+    if (/\d:\d{2}/.test(trimmed)) return false;
+    return Boolean(extractDateKey(trimmed));
+}
+
+function resolveDateValueMode(context = {}) {
+    const base = getBaseFilename(context);
+    if (base && NON_STEP_DATE_VALUE_FILENAME_RE.test(base)) {
+        return null;
+    }
+    if (/\baggregates_distance\b/i.test(base)) {
+        return 'distance';
+    }
+    if (/\baggregates_calories_earned\b/i.test(base)) {
+        return 'calories_earned';
+    }
+    return 'steps';
+}
+
+function isDailyAggregateCsvShape(rows, context = {}) {
     const first = rows[0];
     if (!first || typeof first !== 'object') return false;
     if (!('date' in first) || !('value' in first)) return false;
-    if ('Activity type' in first || 'value (°C)' in first || 'value (°F)' in first) return false;
+    if ('Activity type' in first || 'value (°C)' in first || 'value (°F)' in first || 'type' in first || 'property' in first) {
+        return false;
+    }
 
+    const mode = resolveDateValueMode(context);
+    if (!mode) return false;
+
+    const allowFloat = mode === 'distance' || mode === 'calories_earned';
     const checkLimit = Math.min(rows.length, 5);
     let validChecked = 0;
     for (let i = 0; i < checkLimit; i++) {
         const r = rows[i];
         if (!r || (r.date === '' && r.value === '')) continue;
-        const dateKey = extractDateKey(r.date);
+        if (!isPureCalendarDateCell(r.date)) return false;
         const valStr = String(r.value ?? '').trim();
-        if (!dateKey || !/^\d+$/.test(valStr)) {
+        if (allowFloat) {
+            const num = Number(valStr);
+            if (valStr === '' || !Number.isFinite(num) || num < 0) return false;
+        } else if (!/^\d+$/.test(valStr)) {
             return false;
         }
         validChecked++;
@@ -65,12 +127,42 @@ function isStepsCsvShape(rows) {
     return validChecked > 0;
 }
 
+function scoreSleepRecord(s) {
+    let score = 0;
+    if (s.average_heart_rate_bpm && s.average_heart_rate_bpm > 0) score += 1_000_000;
+    if (s.heart_rate_min_bpm && s.heart_rate_min_bpm > 0) score += 200_000;
+    if (s.snoring_seconds && s.snoring_seconds > 0) score += 100_000;
+    if (s.extra_json) score += 100_000;
+    const stageSeconds = (s.light_seconds || 0) + (s.deep_seconds || 0) + (s.rem_seconds || 0);
+    score += stageSeconds > 0 ? stageSeconds : Math.round((s.duration_hours || 0) * 3600);
+    return score;
+}
+
+function areOverlappingDuplicateSleeps(a, b) {
+    if (a.timestamp === b.timestamp) return true;
+    if (a.start_timestamp && b.start_timestamp) {
+        if (a.start_timestamp === b.start_timestamp) return true;
+        if (a.start_timestamp < a.timestamp && b.start_timestamp < b.timestamp) {
+            const overlapStart = Math.max(a.start_timestamp, b.start_timestamp);
+            const overlapEnd = Math.min(a.timestamp, b.timestamp);
+            if (overlapEnd > overlapStart) {
+                const overlapMs = overlapEnd - overlapStart;
+                const minSpan = Math.min(a.timestamp - a.start_timestamp, b.timestamp - b.start_timestamp);
+                if (minSpan > 0 && overlapMs >= 0.5 * minSpan) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 export class WithingsImporter extends BaseImporter {
     static get source() {
         return 'withings';
     }
 
-    static detect(rows) {
+    static detect(rows, context = {}) {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const first = rows[0];
         if (!first || typeof first !== 'object') return false;
@@ -81,9 +173,9 @@ export class WithingsImporter extends BaseImporter {
         const isWeight = 'Weight (kg)' in first || ('Weight (lb)' in first && ('Fat mass (lb)' in first || 'Comments' in first));
         const isSleep = 'light (s)' in first && 'deep (s)' in first;
         const isTemp = 'value (°C)' in first || 'value (°F)' in first;
-        const isSteps = isStepsCsvShape(rows);
+        const isDailyAggregate = isDailyAggregateCsvShape(rows, context);
 
-        return isActivity || isBP || isHeight || isWeight || isSleep || isTemp || isSteps;
+        return isActivity || isBP || isHeight || isWeight || isSleep || isTemp || isDailyAggregate;
     }
 
     static detectConfidence(rows, context = {}) {
@@ -97,17 +189,16 @@ export class WithingsImporter extends BaseImporter {
             ('light (s)' in first && 'deep (s)' in first) ||
             ('value (°C)' in first || 'value (°F)' in first);
         if (isSpecific) return 92;
-        // Generic 2-column 'date,value' steps CSV: boost when filename mentions steps/withings,
-        // keep low otherwise so provider-specific importers always take precedence.
-        const fname = context.filename || '';
-        return /step|withings/i.test(fname) ? 82 : 35;
+        const base = getBaseFilename(context);
+        if (/\baggregates_(?:steps|distance|calories_earned)\b/i.test(base)) return 88;
+        return /step|withings/i.test(base) ? 82 : 35;
     }
 
     static getTable() {
         return null; // Dynamic table based on row content
     }
 
-    static mapRow(row) {
+    static mapRow(row, context = {}) {
         // 1. Activities (Sessions)
         if ('Activity type' in row && 'Data' in row) {
             try {
@@ -140,8 +231,7 @@ export class WithingsImporter extends BaseImporter {
                         : 0;
                     const distanceMeters = gpsDist > 0 ? gpsDist : pedometerDist;
 
-                    const parsedHr = parseInt(data.hr_average, 10);
-                    const hrAverageBpm = (!Number.isNaN(parsedHr) && parsedHr > 0) ? parsedHr : null;
+                    const hrAverageBpm = parsePositiveIntOrNull(data.hr_average);
 
                     const tzOffset =
                         extractIsoOffsetMinutes(fromStr) ??
@@ -181,11 +271,53 @@ export class WithingsImporter extends BaseImporter {
             return null;
         }
 
-        // 2. Steps (Daily Aggregates)
-        if ('date' in row && 'value' in row && !('Activity type' in row) && !('value (°C)' in row) && !('value (°F)' in row)) {
+        // 2. Daily Step, Distance & Active-Calorie Aggregates (aggregates_steps.csv, aggregates_distance.csv, aggregates_calories_earned.csv)
+        if (
+            'date' in row &&
+            'value' in row &&
+            !('Activity type' in row) &&
+            !('value (°C)' in row) &&
+            !('value (°F)' in row) &&
+            !('type' in row) &&
+            !('property' in row)
+        ) {
+            const mode = resolveDateValueMode(context);
+            if (!mode || !isPureCalendarDateCell(row.date)) return null;
             const date = extractDateKey(row.date);
+            if (!date) return null;
+
             const valStr = String(row.value ?? '').trim();
-            if (!date || !/^\d+$/.test(valStr)) return null;
+            if (mode === 'distance') {
+                const dist = parseOptionalFloat(valStr);
+                if (dist === null || dist < 0) return null;
+                return {
+                    table: 'steps',
+                    data: {
+                        date,
+                        count: null,
+                        type: 'Daily Aggregate',
+                        distance_meters: Math.round(dist * 100) / 100,
+                        calories_kcal: null
+                    }
+                };
+            }
+
+            if (mode === 'calories_earned') {
+                const kcal = parseOptionalFloat(valStr);
+                if (kcal === null || kcal < 0) return null;
+                return {
+                    table: 'steps',
+                    data: {
+                        date,
+                        count: null,
+                        type: 'Daily Aggregate',
+                        distance_meters: null,
+                        calories_kcal: Math.round(kcal * 100) / 100
+                    }
+                };
+            }
+
+            if (!/^\d+$/.test(valStr)) return null;
             const count = parseInt(valStr, 10);
 
             return {
@@ -204,15 +336,16 @@ export class WithingsImporter extends BaseImporter {
         if ('Systolic' in row && 'Diastolic' in row && (row.Systolic || row.Diastolic || row['Heart rate'])) {
             const ts = parseFlexibleTimestamp(row.Date ?? row.date);
             if (Number.isNaN(ts)) return null;
+            const noteRaw = row.Comments ?? row.Notes;
             return {
                 table: 'heart',
                 data: {
                     timestamp: ts,
-                    systolic_mmhg: row.Systolic ? parseInt(row.Systolic, 10) : null,
-                    diastolic_mmhg: row.Diastolic ? parseInt(row.Diastolic, 10) : null,
-                    heart_rate_bpm: row['Heart rate'] ? parseInt(row['Heart rate'], 10) : null,
-                    extra_json: buildExtraJson(row, KNOWN_BP_COLUMNS),
-                    note: row.Comments ? row.Comments.trim() : null
+                    systolic_mmhg: parsePositiveIntOrNull(row.Systolic),
+                    diastolic_mmhg: parsePositiveIntOrNull(row.Diastolic),
+                    heart_rate_bpm: parsePositiveIntOrNull(row['Heart rate']),
+                    extra_json: buildExtraJson(row, KNOWN_BP_COLUMNS_LOWER, { caseInsensitive: true }),
+                    note: noteRaw && String(noteRaw).trim() ? String(noteRaw).trim() : null
                 }
             };
         }
@@ -228,7 +361,7 @@ export class WithingsImporter extends BaseImporter {
                 data: {
                     timestamp: ts,
                     height_m: heightM,
-                    note: row.Comments ? row.Comments.trim() : null
+                    note: row.Comments && String(row.Comments).trim() ? String(row.Comments).trim() : null
                 }
             };
         }
@@ -257,21 +390,24 @@ export class WithingsImporter extends BaseImporter {
                     bone_mass_kg: boneMass,
                     muscle_mass_kg: muscleMass,
                     hydration_kg: hydration,
-                    note: row.Comments ? row.Comments.trim() : null
+                    note: row.Comments && String(row.Comments).trim() ? String(row.Comments).trim() : null
                 }
             };
         }
 
-        // 6. Sleep
+        // 6. Sleep (handles both lowercase and capitalized Withings Health Mate column names)
         if ('light (s)' in row && 'deep (s)' in row) {
-            const light = parseInt(row['light (s)'] || 0, 10);
-            const deep = parseInt(row['deep (s)'] || 0, 10);
-            const rem = parseInt(row['rem (s)'] || 0, 10);
-            const awake = parseInt(row['awake (s)'] || 0, 10);
+            const getCol = createCaseInsensitiveGetter(row);
+            const light = parseInt(getCol('light (s)') || 0, 10) || 0;
+            const deep = parseInt(getCol('deep (s)') || 0, 10) || 0;
+            const rem = parseInt(getCol('rem (s)') || 0, 10) || 0;
+            const awake = parseInt(getCol('awake (s)') || 0, 10) || 0;
             let totalSeconds = light + deep + rem;
 
-            const startTs = parseFlexibleTimestamp(row.from);
-            const endTs = parseFlexibleTimestamp(row.to);
+            const fromStr = getCol('from');
+            const toStr = getCol('to');
+            const startTs = parseFlexibleTimestamp(fromStr);
+            const endTs = parseFlexibleTimestamp(toStr);
             if (Number.isNaN(endTs)) return null;
 
             if (totalSeconds === 0 && !Number.isNaN(startTs)) {
@@ -282,10 +418,14 @@ export class WithingsImporter extends BaseImporter {
             }
 
             if (totalSeconds > 0) {
+                const tzCol = getCol('timezone');
                 const tzOffset =
-                    extractIsoOffsetMinutes(row.to) ??
-                    extractIsoOffsetMinutes(row.from) ??
-                    resolveOffsetMinutesFromTzid(endTs, row.Timezone);
+                    extractIsoOffsetMinutes(toStr) ??
+                    extractIsoOffsetMinutes(fromStr) ??
+                    resolveOffsetMinutesFromTzid(endTs, tzCol);
+
+                const noteRaw = getCol('notes') ?? getCol('comments');
+                const note = noteRaw && String(noteRaw).trim() ? String(noteRaw).trim() : null;
 
                 return {
                     table: 'sleep',
@@ -297,16 +437,17 @@ export class WithingsImporter extends BaseImporter {
                         deep_seconds: deep,
                         rem_seconds: rem,
                         awake_seconds: awake,
-                        wake_up_seconds: parseInt(row['wake up (s)'] || 0, 10),
-                        duration_to_sleep_seconds: parseInt(row['duration to sleep (s)'] || 0, 10),
-                        duration_to_wake_up_seconds: parseInt(row['duration to wake up (s)'] || 0, 10),
-                        snoring_seconds: parseInt(row['snoring (s)'] || 0, 10),
-                        snoring_episodes: parseInt(row['snoring episodes'] || 0, 10),
-                        average_heart_rate_bpm: parseInt(row['average heart rate'], 10) || null,
-                        heart_rate_min_bpm: parseInt(row['heart rate (min)'], 10) || null,
-                        heart_rate_max_bpm: parseInt(row['heart rate (max)'], 10) || null,
+                        wake_up_seconds: parseInt(getCol('wake up (s)') || 0, 10) || 0,
+                        duration_to_sleep_seconds: parseInt(getCol('duration to sleep (s)') || 0, 10) || 0,
+                        duration_to_wake_up_seconds: parseInt(getCol('duration to wake up (s)') || 0, 10) || 0,
+                        snoring_seconds: parseInt(getCol('snoring (s)') || 0, 10) || 0,
+                        snoring_episodes: parseInt(getCol('snoring episodes') || 0, 10) || 0,
+                        average_heart_rate_bpm: parsePositiveIntOrNull(getCol('average heart rate')),
+                        heart_rate_min_bpm: parsePositiveIntOrNull(getCol('heart rate (min)')),
+                        heart_rate_max_bpm: parsePositiveIntOrNull(getCol('heart rate (max)')),
                         tz_offset_minutes: tzOffset,
-                        extra_json: buildExtraJson(row, KNOWN_SLEEP_COLUMNS)
+                        extra_json: buildExtraJson(row, KNOWN_SLEEP_COLUMNS_LOWER, { caseInsensitive: true }),
+                        note
                     }
                 };
             }
@@ -335,5 +476,59 @@ export class WithingsImporter extends BaseImporter {
         }
 
         return null;
+    }
+
+    /**
+     * Deduplicates simultaneous multi-device sleep recordings (e.g. Withings Sleep Analyzer
+     * bed mat + Withings watch ending at the same `to` or starting at the same `from`) and
+     * partial early sync fragments, keeping the richer/complete record while preserving notes.
+     */
+    static postProcess(itemsByTable) {
+        const sleeps = itemsByTable.sleep;
+        if (!Array.isArray(sleeps) || sleeps.length <= 1) {
+            return itemsByTable;
+        }
+
+        const sorted = [...sleeps].sort((a, b) => {
+            const sa = a.start_timestamp ?? a.timestamp;
+            const sb = b.start_timestamp ?? b.timestamp;
+            return sa - sb || a.timestamp - b.timestamp;
+        });
+
+        const deduped = [];
+        for (const candidate of sorted) {
+            let mergedIdx = -1;
+            const candStart = candidate.start_timestamp ?? candidate.timestamp;
+            for (let i = deduped.length - 1; i >= 0; i--) {
+                const existing = deduped[i];
+                if (existing.timestamp < candStart && existing.timestamp !== candidate.timestamp) {
+                    // Wait: earlier item could still have a longer span if prior items weren't monotonic by end,
+                    // so scan back at most a few items once end < candStart.
+                    if (deduped.length - i > 8) break;
+                    continue;
+                }
+                if (areOverlappingDuplicateSleeps(existing, candidate)) {
+                    mergedIdx = i;
+                    break;
+                }
+            }
+
+            if (mergedIdx === -1) {
+                deduped.push(candidate);
+            } else {
+                const existing = deduped[mergedIdx];
+                if (scoreSleepRecord(candidate) > scoreSleepRecord(existing)) {
+                    if (!candidate.note && existing.note) {
+                        candidate.note = existing.note;
+                    }
+                    deduped[mergedIdx] = candidate;
+                } else if (!existing.note && candidate.note) {
+                    existing.note = candidate.note;
+                }
+            }
+        }
+
+        itemsByTable.sleep = deduped;
+        return itemsByTable;
     }
 }

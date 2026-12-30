@@ -8,7 +8,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **Provenance, Deduplication & Notes**: Every importer populates `source` (e.g., `pge`, `tesla`, `withings`). Database `UNIQUE` indexes scope records by `(key, source)` (or merge complementary hourly meter fields on `electricity_hourly` with combined provenance such as `pge,tesla`). Existing user-entered `note` annotations are preserved across re-imports.
 *   **Batch Tracking & Rollback**: Each file import creates an entry in `import_batches` recording `filename`, content `sha256`, `provider`, `rows_processed`, and `errors_count`, and stamps `import_batch_id` on newly inserted rows. Any batch can be undone from Data Explorer (`#/data` -> `import_batches` -> **Rollback**) or via `node life.js rollback <db_path> <batch_id>`. Re-importing with **Skip unchanged files** (`--skip-unchanged`) skips files whose SHA-256 hash is already recorded.
 *   **Archives, `.gz` Streams & Character Encodings**:
-    *   `.zip` archives (browser UI) and directories (UI & `life.js`) automatically skip binary/media assets, hidden dotfiles, `__MACOSX/` metadata, and files larger than 100 MB.
+    *   `.zip` archives and directories (both Web UI and `life.js` CLI) automatically skip binary/media assets, plain-text `README.txt` / `.md` files, unimported high-frequency raw waveform streams (such as Withings `raw_*.csv` and `signal.csv`), hidden dotfiles, `__MACOSX/` metadata, and entries larger than 100 MB.
     *   `.gz` files (`.csv.gz`, `.json.gz`, `.ics.gz`) are decompressed natively via `DecompressionStream('gzip')`.
     *   Text decoding automatically handles UTF-8 (with or without BOM), UTF-16LE, UTF-16BE, and legacy Windows-1252 exports so accented names and currency symbols are preserved.
 *   **CSV Preambles, Overflow Rescue & Web Worker Parsing**: `CSVParser` automatically skips narrow key-value metadata preamble lines preceding wide tabular headers (common in utility and bank downloads) and captures non-empty trailing overflow cells (`_overflow_N`) rather than truncating misaligned rows. In the browser, parsing, SHA-256 hashing, and row mapping run off the main thread in `src/workers/import-worker.js`, after saving a rolling pre-import OPFS snapshot.
@@ -47,16 +47,16 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 ## Health
 
 ### Withings
-*   **File Type**: CSV (various exports)
-*   **Detection**: Checks for `Activity type` + `Data`, `Weight (kg)` / `Weight (lb)`, `light (s)` + `deep (s)`, `Systolic` + `Diastolic`, `Height (m)`, `value (°C)` / `value (°F)`, or integer-validated `date` + `value` daily step rows (boosted when filename mentions `step` or `withings`).
+*   **File Type**: CSV or full Withings `.zip` archive
+*   **Detection**: Checks for `Activity type` + `Data`, `Weight (kg)` / `Weight (lb)`, `light (s)` + `deep (s)`, `Systolic` + `Diastolic`, `Height (m)`, `value (°C)` / `value (°F)`, or pure calendar-date `date` + `value` daily aggregates (`aggregates_steps.csv`, `aggregates_distance.csv`, and `aggregates_calories_earned.csv`, while excluding SpO2, PWV, elevation, and passive BMR CSVs).
 *   **Data Processed**:
     *   **Activities**: Maps records from `activities.csv` (falling back to `from (manual)` / `to (manual)` and `Timezone`) to `activities` (`calories_kcal`, `distance_meters` preferring satellite `GPS.distance` over wrist pedometer steps when recorded, `steps`, `elevation_meters`, nullable `hr_average_bpm` when `> 0`, recorded `tz_offset_minutes`, and `GPS` coordinates/speeds + extra metrics in `extra_json`).
-    *   **Steps**: Maps daily aggregates from `aggregates_steps.csv` to `steps` keyed by calendar `date` (`YYYY-MM-DD`).
+    *   **Steps, Distance & Active Calories**: Maps daily aggregates from `aggregates_steps.csv` (`count`), `aggregates_distance.csv` (`distance_meters`), and `aggregates_calories_earned.csv` (`calories_kcal`) onto `steps` keyed by calendar `date` (`YYYY-MM-DD`).
     *   **Weight**: Maps to `weight` (`weight_kg`, converting `Weight (lb)` when needed, and nullable `fat_mass_kg`, `bone_mass_kg`, `muscle_mass_kg`, `hydration_kg` without fabricating `0`s for unmeasured body composition).
-    *   **Sleep**: Maps to `sleep` (duration, stages, heart rate min/avg/max, snoring, recorded `tz_offset_minutes` leaving UTC `'Z'` timestamps in local wall-clock time unless an explicit offset or `Timezone` column is supplied, and additional sensor columns in `extra_json`).
+    *   **Sleep**: Maps to `sleep` case-insensitively across lowercase and capitalized Health Mate headers (duration, stages, heart rate min/avg/max when `> 0`, snoring, `Notes` -> `note`, recorded `tz_offset_minutes` leaving UTC `'Z'` timestamps in local wall-clock time unless an explicit offset or `Timezone` column is supplied, and additional sensor columns like `Night events` and `wake up` count in `extra_json`). Automatically deduplicates simultaneous multi-device recordings (e.g. Sleep Mat + Watch) and partial early sync fragments while preserving separate daytime naps.
     *   **Blood Pressure / Heart Rate**: Maps to `heart` (`systolic_mmhg`, `diastolic_mmhg`, `heart_rate_bpm`, `extra_json`). Heart-rate-only rows keep `NULL` blood pressure values.
     *   **Height & Temperature**: Maps to `height` (`height_m`) and `body_temperature` (`temperature_c`, converting `value (°F)` when needed).
-    *   `Comments` columns are preserved in `note`.
+    *   `Comments` / `Notes` columns are preserved in `note`.
 
 ### Cronometer
 *   **File Type**: CSV

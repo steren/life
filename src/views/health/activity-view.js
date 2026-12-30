@@ -142,7 +142,7 @@ export class HealthActivityView extends DataView {
                         <span class="activity-date">${escapeHtml(date)}</span>
                     </div>
                     <div class="activity-details">
-                        <span>${escapeHtml(item.count.toLocaleString())} steps</span>
+                        ${item.count != null ? `<span>${escapeHtml(item.count.toLocaleString())} steps</span>` : ''}
                         ${distance ? `<span>${escapeHtml(distance)}</span>` : ''}
                         ${calories ? `<span>${escapeHtml(calories)}</span>` : ''}
                     </div>
