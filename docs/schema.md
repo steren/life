@@ -1,12 +1,13 @@
 # Database Schema
 
-This document outlines the expected database schema for the Life Dashboard application. The application uses a SQLite database (via `sql.js` in the browser and `node:sqlite` in the CLI).
+This document outlines the expected database schema for the Life Dashboard application. Both the browser UI and the `life.js` CLI use the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`).
 
 ## Conventions
 
-- **SQLite Header Versioning**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 1`. If a database carries a higher `user_version` than the running app knows, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
+- **SQLite Header Versioning & Migrations**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 1`. Sequential schema upgrades run inside atomic per-version transactions via `SCHEMA_MIGRATIONS` in `src/db.js`. If a database carries a higher `user_version` than the running app supports, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
+- **Foreign Keys & Domain Constraints**: Connections enforce `PRAGMA foreign_keys = ON`. `account_balances.account_id` and `transactions.account_id` reference `accounts(id) ON DELETE CASCADE`, and `import_batch_id` across all 21 data tables references `import_batches(id) ON DELETE SET NULL` (backed by partial indexes `WHERE import_batch_id IS NOT NULL` for fast batch rollbacks). Domain `CHECK` constraints enforce valid latitude (`[-90, 90]`), longitude (`[-180, 180]`), ISO `YYYY-MM-DD` calendar dates, valid `music.content_type` values, and non-negative physical measurements.
 - **Instants vs. Calendar Days**: Point-in-time events and intervals store `timestamp` (and optional `end_timestamp` / `start_timestamp`) as Unix milliseconds (`INTEGER`), plus optional `tz_offset_minutes` (`INTEGER`) or `tzid` (`TEXT`) where original wall-clock timezone matters across future moves/travel. Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) store `date` as an ISO calendar date string `'YYYY-MM-DD'` (`TEXT`) so daily records remain invariant across timezones.
-- **Units in Column Names**: Numeric measurement and monetary columns include their unit in the column name (e.g., `distance_meters`, `calories_kcal`, `amount_cents`, `cost_usd`, `vitamin_d_ug`).
+- **Units & Multi-Currency Minor Units**: Numeric measurement and monetary columns include their unit in the column name (e.g., `distance_meters`, `calories_kcal`, `amount_cents`, `cost_usd`, `vitamin_d_ug`). Monetary `balance_cents` and `amount_cents` columns store exact integer minor units scaled by each row's ISO 4217 `currency` exponent (e.g., `10^2` for `USD`/`EUR`, `10^0` for `JPY`, `10^3` for `KWD`).
 - **Provenance, Uniqueness & Extensibility**: Every table includes `source` (`TEXT`) and `note` (`TEXT`), with `UNIQUE` indexes scoped by `(key, source)` so imports from multiple providers never silently overwrite each other. Sensor and nutrition tables include `extra_json` / `extra_nutrients_json` (`TEXT`) so newly added provider fields are preserved without schema churn.
 
 ## Location (Map)
@@ -304,8 +305,8 @@ Stores financial account metadata and latest balance in integer minor units.
 | `name` | TEXT | Name of the account (e.g. `"SFCU Checking"`, `"Savings"`) |
 | `account_number` | TEXT | Masked or external account identifier (e.g. `"******3444"`) |
 | `type` | TEXT | Account category (`checking`, `savings`, `retirement`, `sellable_asset`) |
-| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`) |
-| `balance_cents` | INTEGER | Latest balance in minor currency units (cents) |
+| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`, `"EUR"`, `"JPY"`) |
+| `balance_cents` | INTEGER | Latest balance in integer minor units for `currency` |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -317,9 +318,9 @@ Stores historical account balance snapshots for net-worth and balance-over-time 
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Snapshot timestamp (Unix ms) |
-| `account_id` | INTEGER | Foreign Key linking to `accounts.id` |
-| `balance_cents` | INTEGER | Balance in minor currency units (cents) |
-| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`) |
+| `account_id` | INTEGER | Foreign Key linking to `accounts.id` (`ON DELETE CASCADE`) |
+| `balance_cents` | INTEGER | Balance in integer minor units for `currency` |
+| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`, `"EUR"`, `"JPY"`) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -331,9 +332,9 @@ Stores financial transactions associated with accounts in integer minor units.
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Date of transaction (Unix ms) |
-| `account_id` | INTEGER | Foreign Key linking to `accounts.id` |
-| `amount_cents` | INTEGER | Signed transaction amount in minor currency units (cents) |
-| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`) |
+| `account_id` | INTEGER | Foreign Key linking to `accounts.id` (`ON DELETE CASCADE`) |
+| `amount_cents` | INTEGER | Signed transaction amount in integer minor units for `currency` |
+| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`, `"EUR"`, `"JPY"`) |
 | `description` | TEXT | Description/Payee |
 | `category` | TEXT | Transaction category |
 | `status` | TEXT | Transaction status (e.g. `"Posted"`, `"Pending"`) |
