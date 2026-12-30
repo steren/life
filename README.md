@@ -1,7 +1,7 @@
 # Life
 
 A personal tool to visualize and manage life data including Map, Timeline, Health, Finance, Energy, and Movies. 
-See [supported data sources](docs/importers.md).
+See [supported data sources](docs/importers.md) and [instructions for retrieving data](docs/retrieve-data.md).
 
 All data is stored in a local SQLite database (`.sqlite` file) and never leaves your machine.
 
@@ -105,4 +105,5 @@ node life.js rollback <db_path> <batch_id>              # Undo an import batch b
 *   **Timestamps & Calendar Dates**: Point-in-time events use `timestamp` (`INTEGER`, Unix timestamp in milliseconds). Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) use `date` (`TEXT`, ISO `'YYYY-MM-DD'`) so calendar days never shift across timezones.
 
 ### Data Import
+*   **Retrieving Data**: Step-by-step instructions for agents and users to export data from each provider are documented in [docs/retrieve-data.md](docs/retrieve-data.md).
 *   **Importers**: Supported data importers and file formats are documented in [docs/importers.md](docs/importers.md).

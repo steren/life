@@ -1,6 +1,6 @@
 # Data Importers
 
-The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS archive files, `.gz`-compressed exports, folders, and `.zip` archives.
+The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS archive files, `.gz`-compressed exports, folders, and `.zip` archives. For step-by-step instructions on downloading exports from each provider, see [Retrieving Data](retrieve-data.md).
 
 ## Import Pipeline Capabilities
 

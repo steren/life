@@ -33,10 +33,11 @@ This guide outlines the end-to-end process and long-term robustness requirements
 ## Steps
 
 ### 1. Update Documentation
-*   **Files**: [docs/schema.md](docs/schema.md) and [docs/importers.md](docs/importers.md)
+*   **Files**: [docs/schema.md](docs/schema.md), [docs/importers.md](docs/importers.md), and [docs/retrieve-data.md](docs/retrieve-data.md)
 *   **Action**:
     *   In `docs/schema.md`, document the new table or columns (`| \`col_name\` | TYPE | Description |`). `test/schema-doc.test.js` automatically verifies that every table and column in `src/db.js` matches `docs/schema.md`.
     *   In `docs/importers.md`, document the file format, detection criteria, and mapped columns.
+    *   In `docs/retrieve-data.md`, document step-by-step instructions for agents and users to download/export the raw data from the provider.
 
 ### 2. Add Sanitized Sample Data
 *   **Directory**: [data-samples/](data-samples/)

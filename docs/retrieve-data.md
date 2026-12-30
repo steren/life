@@ -1,0 +1,153 @@
+# Retrieving Data
+
+This guide provides step-by-step instructions for AI agents (and users) to download raw data exports from each supported service and import them into a local Life SQLite database.
+
+For details on how each downloaded file is parsed and mapped to SQLite tables, see [Data Importers](importers.md) and [Database Schema](schema.md).
+
+## General Instructions for Agents
+
+1. **Authentication & Security Boundaries**:
+   * Operate inside the user's browser session. If a site asks to sign in, enter a 2FA/MFA code, re-verify identity, or complete a CAPTCHA / human check, **pause immediately and ask the user to complete authentication directly**, then resume once signed in.
+   * Never ask for, read, or enter raw passwords, 2FA codes, or banking credentials on the user's behalf.
+2. **Date Ranges & File Formats**:
+   * For a first-time import, choose **All Time** (or the maximum available historical range).
+   * For incremental updates, check the latest existing date in the database first (`node life.js summary <db_path>` or query `MAX(timestamp)` / `MAX(date)`) and export from that date forward.
+   * Always select **CSV**, **JSON**, or **ICS** rather than PDF or XML.
+3. **Device-Only & Asynchronous Exports**:
+   * **Direct Web Downloads** (Cronometer, Google Calendar, PG&E, Flume, SFCU) finish immediately in the browser.
+   * **Asynchronous Archives** (Withings, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
+   * **Phone-Only Exports** (Google Timeline, Tesla) must be triggered from the user's mobile device and transferred to the computer.
+4. **Importing into Life**:
+   * **CLI**:
+     ```bash
+     node life.js import <db_path> <file_or_folder_path> --skip-unchanged --backup
+     ```
+   * **Web UI**: Navigate to `#/import`, leave **Type** and **Provider** set to `(Auto-detect)`, check **Skip unchanged files**, and select the downloaded file(s), folder, or `.zip` archive.
+
+## Quick Reference
+
+| Provider | Retrieval Method | Entry Point | Expected Files |
+| :--- | :--- | :--- | :--- |
+| **Cronometer** | Web browser (instant) | `https://cronometer.com/#account` | `dailysummary.csv`, `servings.csv` |
+| **Withings** | Web archive (email `.zip`) | `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` | `.zip` (`weight.csv`, `sleep.csv`, `activities.csv`, `aggregates_steps.csv`, `bp.csv`, `height.csv`, `body_temperature.csv`) |
+| **Dive Logs** | Spreadsheet CSV export | Google Sheets / spreadsheet | `dive-logs.csv` |
+| **Google Timeline** | Phone Settings (on-device) | Phone `Settings > Location > Location Services > Timeline` | `Timeline.json` |
+| **Google Calendar** | Web browser (instant) | `https://calendar.google.com/calendar/r/settings/export` | `.zip` of `.ics` files (or single `.ics`) |
+| **PG&E** | Web browser (instant) | `https://myaccount.pge.com/myaccount/apex/myAcct_VF_GreenButton` | Electric `.csv`, Natural gas `.csv` |
+| **Tesla** | Mobile app | Tesla App > `Energy` > `Month` > `Download` | CSV / `data` |
+| **Flume** | Web browser (instant) | `https://portal.flumewater.com/dashboard?since=<START_ISO>&until=<END_ISO>&scale=month` | `flume.csv` |
+| **SFCU** | Web browser (instant) | `https://e.sfcu.org/sfcuonline/uux.aspx#/account/<ACCOUNT_ID>` | `AccountHistory.csv` |
+| **Spotify** | Web archive (email `.zip`) | `https://www.spotify.com/account/privacy` | `.zip` (`Streaming_History_Audio_*.json`) |
+| **Twitter / X** | Web archive (delayed `.zip`) | `https://x.com/settings/download_your_data` | `.zip` (`data/tweets.js`, `data/note-tweet.js`) |
+
+---
+
+## Health
+
+### Cronometer
+* **Mode**: Direct web download (desktop/web browser required)
+* **Steps**:
+  1. Navigate to `https://cronometer.com/#account` (ask the user to sign in if needed).
+  2. Scroll to the **Account Data** section and click the **Export Data** button.
+  3. In the **Export Data** modal:
+     * Set the date range dropdown to **All Time** (or the desired date range).
+     * Under **Daily Nutrition**, check **Include diary group rows**, then click **Export Daily Nutrition** (downloads `dailysummary.csv`).
+  4. Click **Export Data** again (ensuring **All Time** is selected) and click the other export buttons — specifically **Export Food & Recipe Entries** (downloads `servings.csv`; optionally also click **Export Exercises**, **Export Biometrics**, and **Export Notes** for backup).
+
+### Withings
+* **Mode**: Asynchronous web archive (emails a `.zip` download link)
+* **Steps**:
+  1. Navigate to `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` (replace `<USER_ID>` with the target Withings user ID, or start at `https://account.withings.com/export/user_select` to select the user profile and be redirected there).
+  2. Click **Download my data** to trigger archive generation.
+  3. Withings emails a link to a `.zip` archive once ready. Download the `.zip` (containing `weight.csv`, `sleep.csv`, `activities.csv`, `aggregates_steps.csv`, `bp.csv`, `height.csv`, and `body_temperature.csv`) and import the `.zip` or extracted folder directly.
+
+### Dive Logs
+* **Mode**: Spreadsheet export
+* **Steps**:
+  1. Open the user's dive log spreadsheet (e.g., in Google Sheets).
+  2. Export as CSV (**File** > **Download** > **Comma Separated Values (.csv)**), preserving headers (`Number`, `Spot`, `City`, `Region`, `Country`, `Date`, `Type`, `Depth (m)`, `Time (min)`, `Observations`, `Center`, `# divers`, `Divers`, `Température surface`, `Température fond`, etc.).
+
+---
+
+## Location
+
+### Google Timeline
+* **Mode**: Phone-only manual export (with the new on-device Google Timeline, Timeline history is stored on the phone and can no longer be exported from Google Takeout on the web)
+* **Steps**:
+  1. Ask the user to export the file from their phone:
+     * **Android**: Open the phone's **Settings** > **Location** > **Location Services** > **Timeline** > **Export timeline data**.
+     * *(iOS Google Maps)*: Open **Google Maps** > tap profile picture > **Your Timeline** > **⋯** > **Location & privacy settings** > **Export Timeline data**.
+  2. Save the generated `Timeline.json` file and transfer it to the computer (e.g., via USB, Quick Share, Google Drive, or local share) for import.
+
+---
+
+## Calendar
+
+### Google Calendar
+* **Mode**: Direct web download
+* **Steps**:
+  1. Navigate to `https://calendar.google.com/calendar/r/settings/export` (or open `https://calendar.google.com` > **Settings (gear icon)** > **Settings** > **Import & export**).
+  2. Under **Export**, click **Export** to download a `.zip` archive containing `.ics` files for all of the user's calendars.
+     * *Single-calendar alternative*: In the left sidebar under **My calendars**, click **⋮** next to a calendar > **Settings and sharing** > **Export calendar**.
+
+---
+
+## Energy & Water
+
+### PG&E (Pacific Gas and Electric)
+* **Mode**: Direct web download (Green Button CSV)
+* **Steps**:
+  1. Navigate directly to `https://myaccount.pge.com/myaccount/apex/myAcct_VF_GreenButton` (pause for the user to sign in if prompted).
+  2. Click **Download Your Data**.
+  3. Select **"Export usage for a range of days"**, choose the start and end dates, ensure **CSV** is selected (not XML), and click **Export**.
+  4. If the account has both **Electric** and **Natural Gas** services, export the CSV for each service.
+
+### Tesla (Solar / Powerwall / Vehicle Charging)
+* **Mode**: Mobile app export
+* **Steps**:
+  1. Ask the user to open the **Tesla** mobile app and go to the **Energy** view.
+  2. Open the energy graph, set the period view to **Month** (Monthly), and tap the download/share icon (or **⋯** > **Download My Data**) in the top-right corner.
+  3. Tap **Download** (repeating per month as needed) and transfer the exported CSV file(s) to the computer.
+
+### Flume Water
+* **Mode**: Direct web download
+* **Steps**:
+  1. Navigate directly to the dashboard with the target ISO-8601 date range in the URL query string:
+     `https://portal.flumewater.com/dashboard?since=<START_ISO>&until=<END_ISO>&scale=month`
+     *(e.g., `since=2025-01-01T00:00:00.000-08:00&until=2025-12-31T23:59:59.999-08:00&scale=month`; pause for the user to sign in if prompted).*
+  2. Once the usage chart loads for that range, click the **⋮** (three vertical dots) menu on the right side of the chart and click **CSV**.
+
+---
+
+## Finance
+
+### SFCU (Stanford Federal Credit Union & Compatible Banks)
+* **Mode**: Direct web download
+* **Steps**:
+  1. Navigate to `https://e.sfcu.org/sfcuonline/uux.aspx#/account/<ACCOUNT_ID>` (replace `<ACCOUNT_ID>` with the target account ID, or sign in at `https://e.sfcu.org/sfcuonline/uux.aspx` and click the target Checking/Savings account; pause for any 2FA prompt).
+  2. Set the transaction date filter to the desired range, click **Export** / **Download**, select **CSV** (`AccountHistory.csv`), and repeat for any additional accounts.
+
+---
+
+## Music & Audio
+
+### Spotify
+* **Mode**: Asynchronous web archive (emails confirmation, then `.zip` download link)
+* **Steps**:
+  1. Navigate to `https://www.spotify.com/account/privacy`.
+  2. Scroll down to **Download your data**.
+  3. Check **Extended streaming history** (recommended for full lifetime `Streaming_History_Audio_*.json` files; checking **Account data** exports only the past year's `StreamingHistory_music_*.json`).
+  4. Click **Request data**.
+  5. Remind the user to click the confirmation link Spotify emails them; once Spotify sends the ready notification, return to `https://www.spotify.com/account/privacy` (or follow the email link) to download `my_spotify_data.zip`.
+
+---
+
+## Social
+
+### Twitter / X
+* **Mode**: Asynchronous web archive (delayed `.zip` download after identity verification)
+* **Steps**:
+  1. Navigate to `https://x.com/settings/download_your_data`.
+  2. Pause for the user to complete password and verification-code confirmation.
+  3. Click **Request archive**.
+  4. Once X notifies the user that the archive is ready (typically 24+ hours), return to `https://x.com/settings/download_your_data` to download the `.zip` archive (the Web UI can import the `.zip` directly, or pass `data/tweets.js` / `data/note-tweet.js` to `life.js`).
