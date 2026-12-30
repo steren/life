@@ -368,12 +368,12 @@ export async function runCli(args, host = cliHost) {
 function printUsage() {
     console.log(`
 Usage:
-  node cli.js summary <db_path>
-  node cli.js verify <db_path>
-  node cli.js optimize <db_path>
-  node cli.js export <db_path> <output_dir> [--format jsonl|csv]
-  node cli.js rollback <db_path> <batch_id>
-  node cli.js import <db_path> <file_or_dir_path> [options]
+  node life.js summary <db_path>
+  node life.js verify <db_path>
+  node life.js optimize <db_path>
+  node life.js export <db_path> <output_dir> [--format jsonl|csv]
+  node life.js rollback <db_path> <batch_id>
+  node life.js import <db_path> <file_or_dir_path> [options]
 
   (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
 

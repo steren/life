@@ -9,7 +9,7 @@ import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 
 import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, DiskConflictError, dbService } from '../src/db.js';
-import { runCli } from '../cli.js';
+import { runCli } from '../life.js';
 import { DataImporter } from '../src/services/data-importer.js';
 import {
     deleteRecord,
@@ -425,7 +425,7 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
     it('supports CLI verify, optimize, export (jsonl & csv), rollback, and non-zero failure exit codes', () => {
         const root = path.resolve(import.meta.dirname, '..');
-        const cliPath = path.join(root, 'cli.js');
+        const cliPath = path.join(root, 'life.js');
         const dbPath = makeTempDbPath('cli-maint');
         const dir = path.dirname(dbPath);
         const sampleCsv = path.join(dir, 'flume.csv');

@@ -2,7 +2,7 @@
  * Thin cross-runtime CLI host adapter (Deno, Bun, and Node.js).
  *
  * All functions exchange standard Web / ECMAScript types (`Uint8Array`,
- * `string`, `URL`, `Promise`) so `cli.js` and `src/` remain free of
+ * `string`, `URL`, `Promise`) so `life.js` and `src/` remain free of
  * Node-specific `Buffer`, `node:path`, `node:url`, `node:sqlite`, or
  * synchronous `fs.*Sync` / `process.exit` calls.
  */

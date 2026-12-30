@@ -6,7 +6,7 @@ import { execSync } from 'child_process';
 import { DatabaseSync } from 'node:sqlite';
 
 const testDbPath = path.resolve(import.meta.dirname, '../test_temp.sqlite');
-const cliPath = path.resolve(import.meta.dirname, '../cli.js');
+const cliPath = path.resolve(import.meta.dirname, '../life.js');
 const samplesDir = path.resolve(import.meta.dirname, '../data-samples');
 
 before(() => {

@@ -36,20 +36,20 @@ node --test
 
 ## CLI Tool
 
-The project includes a zero-dependency, runtime-agnostic CLI tool (`cli.js`) powered by the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`) and standard Web APIs (`WebAssembly`, `Uint8Array`, `TextEncoder`/`TextDecoder`, `crypto.subtle`, `URL`, `Intl`) as the browser UI. Host filesystem and argument access is isolated in a thin cross-runtime adapter (`src/utils/cli-host.js`), allowing `cli.js` to run on Node.js, Deno, or Bun with zero external packages.
+The project includes a zero-dependency, runtime-agnostic CLI tool (`life.js`) powered by the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`) and standard Web APIs (`WebAssembly`, `Uint8Array`, `TextEncoder`/`TextDecoder`, `crypto.subtle`, `URL`, `Intl`) as the browser UI. Host filesystem and argument access is isolated in a thin cross-runtime adapter (`src/utils/cli-host.js`), allowing `life.js` to run on Node.js, Deno, or Bun with zero external packages.
 
 ### View Database Summary
 
 To see a summary of the tables and the number of rows contained in a database:
 
 ```bash
-node cli.js summary <db_path>
+node life.js summary <db_path>
 ```
 
 Example:
 
 ```bash
-node cli.js summary demo.sqlite
+node life.js summary demo.sqlite
 ```
 
 ### Import & Maintain Data
@@ -57,7 +57,7 @@ node cli.js summary demo.sqlite
 To import a file or all files in a directory recursively:
 
 ```bash
-node cli.js import <db_path> <file_or_dir_path> [options]
+node life.js import <db_path> <file_or_dir_path> [options]
 ```
 
 Options:
@@ -69,10 +69,10 @@ Options:
 Additional long-term maintenance commands:
 
 ```bash
-node cli.js verify <db_path>                           # Integrity, foreign-key, and schema header check
-node cli.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
-node cli.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table
-node cli.js rollback <db_path> <batch_id>              # Undo an import batch by ID
+node life.js verify <db_path>                           # Integrity, foreign-key, and schema header check
+node life.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
+node life.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table
+node life.js rollback <db_path> <batch_id>              # Undo an import batch by ID
 ```
 
 ## Development

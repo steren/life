@@ -1,4 +1,4 @@
-import { runCli } from '../cli.js';
+import { runCli } from '../life.js';
 import { applyExitCode, cliHost, urlToPath } from '../src/utils/cli-host.js';
 
 const dbPath = urlToPath(new URL('../demo.sqlite', import.meta.url));
@@ -12,7 +12,7 @@ if (await cliHost.exists(dbPath)) {
     }
 }
 
-console.log('Generating demo database using cli.js...');
+console.log('Generating demo database using life.js...');
 const exitCode = await runCli(['import', dbPath, samplesDir, '--demo']);
 if (exitCode === 0) {
     console.log('Demo database successfully generated.');

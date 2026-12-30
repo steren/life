@@ -4,6 +4,9 @@
   "private": true,
   "description": "Personal life data dashboard and CLI backed by a local SQLite file (zero build, zero npm dependencies).",
   "type": "module",
+  "bin": {
+    "life": "./life.js"
+  },
   "engines": {
     "node": ">=20.0.0"
   },
