@@ -52,7 +52,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
   3. In the **Export Data** modal:
      * Set the date range dropdown to **All Time** (or the desired date range).
      * Under **Daily Nutrition**, check **Include diary group rows**, then click **Export Daily Nutrition** (downloads `dailysummary.csv`).
-  4. Click **Export Data** again (ensuring **All Time** is selected) and click the other export buttons — specifically **Export Food & Recipe Entries** (downloads `servings.csv`; optionally also click **Export Exercises**, **Export Biometrics**, and **Export Notes** for backup).
+  4. Click **Export Data** again, **re-select All Time** in the date range dropdown (Cronometer resets it each time the modal closes), and click the other export buttons — specifically **Export Food & Recipe Entries** (downloads `servings.csv`; optionally also click **Export Exercises**, **Export Biometrics**, and **Export Notes** for backup).
 
 ### Withings
 * **Mode**: Asynchronous web archive (emails a `.zip` download link)

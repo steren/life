@@ -73,4 +73,33 @@ describe('CronometerImporter', () => {
         assert.strictEqual(rows.length, 1);
         assert.ok('Date' in rows[0], 'Header should be Date, not \\uFEFFDate');
     });
+
+    it('should consolidate "Include diary group rows" Daily Nutrition exports and preserve _groups meal subtotals', () => {
+        const groupOnlyCsv = [
+            'Date,Group,Energy (kcal),Fat (g),Carbs (g),Protein (g),Completed',
+            '2025-07-01,Breakfast,500,18,55,30,true',
+            '2025-07-01,Lunch,700,24,75,45,true',
+            '2025-07-01,Dinner,900,32,95,55,true',
+            '2025-07-01,Snacks,0,0,0,0,true'
+        ].join('\n');
+        const groupRows = CSVParser.parse(groupOnlyCsv);
+        assert.strictEqual(CronometerImporter.detect(groupRows), true);
+        const mappedGroups = groupRows.map(r => CronometerImporter.mapRow(r).data);
+        const summed = CronometerImporter.postProcess({ nutrition_daily: mappedGroups });
+        assert.strictEqual(summed.nutrition_daily.length, 1);
+        assert.strictEqual(summed.nutrition_daily[0].energy_kcal, 2100);
+        assert.strictEqual(summed.nutrition_daily[0].protein_g, 130);
+        const extra = JSON.parse(summed.nutrition_daily[0].extra_nutrients_json);
+        assert.strictEqual(extra._groups.Breakfast.energy_kcal, 500);
+        assert.strictEqual(extra._groups.Lunch.energy_kcal, 700);
+        assert.strictEqual(extra._groups.Dinner.energy_kcal, 900);
+
+        // Export Food & Recipe Entries without per-item calories or Time column
+        const strippedServings = CSVParser.parse('Day,Group,Food Name,Amount,Category\n2025-07-01,Breakfast,"Chobani, Greek Yogurt","1 container",Dairy');
+        assert.strictEqual(CronometerImporter.detect(strippedServings), true);
+        const serving = CronometerImporter.mapRow(strippedServings[0]);
+        assert.strictEqual(serving.table, 'nutrition_servings');
+        assert.strictEqual(serving.data.meal_group, 'Breakfast');
+        assert.strictEqual(serving.data.food_name, 'Chobani, Greek Yogurt');
+    });
 });

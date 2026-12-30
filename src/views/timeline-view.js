@@ -12,6 +12,7 @@ const TIMELINE_SOURCES = [
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking'" },
     { table: 'weight' },
     { table: 'sleep' },
+    { table: 'nutrition_daily', where: 'energy_kcal > 0' },
     { table: 'nutrition_servings' },
     { table: 'music' },
     { table: 'dives' },
@@ -293,43 +294,168 @@ export class TimelineView extends DataView {
             });
         } catch (e) { console.warn('Sleep fetch failed', e); }
 
-        // 5. Fetch Nutrition Servings
+        // 5. Fetch Nutrition (combining nutrition_daily totals/meal-group subtotals with nutrition_servings food items)
         try {
-            const mealsByDayAndGroup = {};
+            const dailyByDate = new Map();
+            read('nutrition_daily').forEach(row => {
+                if (!row.date) return;
+                let groupSubtotals = null;
+                if (row.extra_nutrients_json) {
+                    try {
+                        const parsed = JSON.parse(row.extra_nutrients_json);
+                        if (parsed && parsed._groups && typeof parsed._groups === 'object') {
+                            groupSubtotals = parsed._groups;
+                        }
+                    } catch {
+                        groupSubtotals = null;
+                    }
+                }
+                dailyByDate.set(row.date, {
+                    timestamp: row.timestamp,
+                    date: row.date,
+                    energy_kcal: row.energy_kcal,
+                    fat_g: row.fat_g,
+                    carbs_g: row.carbs_g,
+                    protein_g: row.protein_g,
+                    groups: groupSubtotals,
+                    note: row.note || null
+                });
+            });
+
+            const mealsByDate = new Map();
             read('nutrition_servings').forEach(row => {
                 const dateStr = toDayKey(row.timestamp);
-                const key = `${dateStr}_${row.meal_group}`;
-                if (!mealsByDayAndGroup[key]) {
-                    mealsByDayAndGroup[key] = {
+                const groupName = (row.meal_group && String(row.meal_group).trim()) || 'Uncategorized';
+                if (!mealsByDate.has(dateStr)) {
+                    mealsByDate.set(dateStr, new Map());
+                }
+                const dayMeals = mealsByDate.get(dateStr);
+                if (!dayMeals.has(groupName)) {
+                    dayMeals.set(groupName, {
                         timestamp: row.timestamp,
-                        type: 'nutrition',
-                        meal_group: row.meal_group,
+                        dayKey: dateStr,
+                        meal_group: groupName,
                         foods: [],
-                        calories: 0,
+                        servingCalories: 0,
+                        hasPositiveServingCalories: false,
                         fat_g: 0,
                         carbs_g: 0,
                         protein_g: 0
-                    };
+                    });
                 }
-                const item = mealsByDayAndGroup[key];
-                item.foods.push({ name: row.food_name, amount: row.amount, note: row.note });
-                item.calories += row.energy_kcal;
-                item.fat_g += row.fat_g || 0;
-                item.carbs_g += row.carbs_g || 0;
-                item.protein_g += row.protein_g || 0;
+                const meal = dayMeals.get(groupName);
+                meal.foods.push({ name: row.food_name, amount: row.amount, note: row.note });
+                if (row.energy_kcal !== null && row.energy_kcal !== undefined) {
+                    meal.servingCalories += row.energy_kcal;
+                    if (row.energy_kcal > 0) meal.hasPositiveServingCalories = true;
+                }
+                meal.fat_g += row.fat_g || 0;
+                meal.carbs_g += row.carbs_g || 0;
+                meal.protein_g += row.protein_g || 0;
             });
-            Object.values(mealsByDayAndGroup).forEach(meal => {
-                events.push({
-                    timestamp: meal.timestamp,
-                    type: 'nutrition',
-                    meal_group: meal.meal_group,
-                    foods: meal.foods,
-                    calories: Math.round(meal.calories),
-                    fat_g: meal.fat_g,
-                    carbs_g: meal.carbs_g,
-                    protein_g: meal.protein_g
-                });
-            });
+
+            const allNutritionDates = new Set([...dailyByDate.keys(), ...mealsByDate.keys()]);
+            for (const dateStr of allNutritionDates) {
+                const daily = dailyByDate.get(dateStr) || null;
+                const dayMeals = mealsByDate.get(dateStr) || null;
+                const hasDailyTotals = Boolean(daily && daily.energy_kcal !== null && daily.energy_kcal !== undefined && daily.energy_kcal > 0);
+                const dailyTotals = hasDailyTotals
+                    ? {
+                        calories: Math.round(daily.energy_kcal),
+                        fat_g: daily.fat_g || 0,
+                        carbs_g: daily.carbs_g || 0,
+                        protein_g: daily.protein_g || 0,
+                        note: daily.note
+                    }
+                    : null;
+
+                if (dayMeals && dayMeals.size > 0) {
+                    const anyPositiveServings = Array.from(dayMeals.values()).some(m => m.hasPositiveServingCalories);
+
+                    for (const meal of dayMeals.values()) {
+                        const groupSub = daily && daily.groups ? daily.groups[meal.meal_group] : null;
+                        let calories = null;
+                        let fat = meal.fat_g;
+                        let carbs = meal.carbs_g;
+                        let protein = meal.protein_g;
+
+                        if (anyPositiveServings) {
+                            calories = Math.round(meal.servingCalories);
+                        } else if (groupSub && groupSub.energy_kcal !== null && groupSub.energy_kcal !== undefined) {
+                            calories = Math.round(groupSub.energy_kcal);
+                            fat = groupSub.fat_g || 0;
+                            carbs = groupSub.carbs_g || 0;
+                            protein = groupSub.protein_g || 0;
+                        }
+
+                        events.push({
+                            timestamp: meal.timestamp,
+                            dayKey: dateStr,
+                            type: 'nutrition',
+                            meal_group: meal.meal_group,
+                            foods: meal.foods,
+                            calories,
+                            fat_g: fat,
+                            carbs_g: carbs,
+                            protein_g: protein,
+                            dailyTotals
+                        });
+                    }
+
+                    // Also include any meal groups present in nutrition_daily._groups that had no serving rows
+                    if (daily && daily.groups) {
+                        for (const [gName, gVal] of Object.entries(daily.groups)) {
+                            if (dayMeals.has(gName) || !gVal || !(gVal.energy_kcal > 0)) continue;
+                            events.push({
+                                timestamp: daily.timestamp,
+                                dayKey: dateStr,
+                                type: 'nutrition',
+                                meal_group: gName,
+                                foods: [],
+                                calories: Math.round(gVal.energy_kcal),
+                                fat_g: gVal.fat_g || 0,
+                                carbs_g: gVal.carbs_g || 0,
+                                protein_g: gVal.protein_g || 0,
+                                dailyTotals
+                            });
+                        }
+                    }
+                } else if (hasDailyTotals) {
+                    const groupEntries = daily.groups
+                        ? Object.entries(daily.groups).filter(([, gVal]) => gVal && gVal.energy_kcal > 0)
+                        : [];
+                    if (groupEntries.length > 0) {
+                        for (const [gName, gVal] of groupEntries) {
+                            events.push({
+                                timestamp: daily.timestamp,
+                                dayKey: dateStr,
+                                type: 'nutrition',
+                                meal_group: gName,
+                                foods: [],
+                                calories: Math.round(gVal.energy_kcal),
+                                fat_g: gVal.fat_g || 0,
+                                carbs_g: gVal.carbs_g || 0,
+                                protein_g: gVal.protein_g || 0,
+                                dailyTotals
+                            });
+                        }
+                    } else {
+                        events.push({
+                            timestamp: daily.timestamp,
+                            dayKey: dateStr,
+                            type: 'nutrition',
+                            meal_group: null,
+                            foods: [],
+                            calories: dailyTotals.calories,
+                            fat_g: dailyTotals.fat_g,
+                            carbs_g: dailyTotals.carbs_g,
+                            protein_g: dailyTotals.protein_g,
+                            dailyTotals,
+                            note: daily.note
+                        });
+                    }
+                }
+            }
         } catch (e) { console.warn('Nutrition fetch failed', e); }
 
         // 6. Fetch Music (Spotify)

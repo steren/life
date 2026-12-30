@@ -179,22 +179,37 @@ export class TimelineDay extends HTMLElement {
             });
         }
 
-        // Nutrition (Total Calories)
+        // Nutrition (Daily Totals + Per-Meal Food Items)
         if (nutritionEvents.length > 0) {
-            let totalCals = 0;
+            const dailyTotals = nutritionEvents.find(e => e.dailyTotals)?.dailyTotals || null;
+            const hasMealCalories = nutritionEvents.some(e => e.calories !== null && e.calories !== undefined && e.calories > 0);
+            const totalFoodCount = nutritionEvents.reduce((sum, e) => sum + (e.foods ? e.foods.length : 0), 0);
+
+            let totalCals = null;
             let totalFat = 0;
             let totalCarbs = 0;
             let totalProtein = 0;
-            nutritionEvents.forEach(e => {
-                totalCals += e.calories || 0;
-                totalFat += e.fat_g || 0;
-                totalCarbs += e.carbs_g || 0;
-                totalProtein += e.protein_g || 0;
-            });
-            // Sort meals: Breakfast, Lunch, Snacks, Dinner
-            const mealOrder = { 'Breakfast': 0, 'Lunch': 1, 'Snacks': 2, 'Dinner': 3 };
-            const sorted = [...nutritionEvents].sort((a, b) =>
-                (mealOrder[a.meal_group] ?? 99) - (mealOrder[b.meal_group] ?? 99)
+
+            if (dailyTotals) {
+                totalCals = dailyTotals.calories;
+                totalFat = dailyTotals.fat_g || 0;
+                totalCarbs = dailyTotals.carbs_g || 0;
+                totalProtein = dailyTotals.protein_g || 0;
+            } else if (hasMealCalories) {
+                totalCals = 0;
+                nutritionEvents.forEach(e => {
+                    totalCals += e.calories || 0;
+                    totalFat += e.fat_g || 0;
+                    totalCarbs += e.carbs_g || 0;
+                    totalProtein += e.protein_g || 0;
+                });
+            }
+
+            // Sort meals: Breakfast, Lunch, Snacks, Dinner, Uncategorized
+            const mealOrder = { 'Breakfast': 0, 'Lunch': 1, 'Snacks': 2, 'Dinner': 3, 'Uncategorized': 98 };
+            const mealsWithContent = nutritionEvents.filter(e => e.meal_group || (e.foods && e.foods.length > 0));
+            const sorted = [...mealsWithContent].sort((a, b) =>
+                (mealOrder[a.meal_group] ?? 50) - (mealOrder[b.meal_group] ?? 50)
             );
 
             const formatAmount = (amount) => {
@@ -216,22 +231,35 @@ export class TimelineDay extends HTMLElement {
                 return amount;
             };
 
+            const summaryLabel = totalCals !== null
+                ? `${Math.round(totalCals)} kcal`
+                : `${totalFoodCount} item${totalFoodCount === 1 ? '' : 's'}`;
+            const hasMacros = totalCals !== null && (totalFat > 0 || totalCarbs > 0 || totalProtein > 0 || dailyTotals !== null);
+            const nutritionNote = (dailyTotals && dailyTotals.note) || nutritionEvents.find(e => e.note)?.note || null;
+
             stats.push({
                 icon: 'nutrition',
                 label: 'Nutrition',
-                value: `${Math.round(totalCals)} kcal`,
-                linkId: `nutrition-toggle-${date}`,
-                expandHtml: `<div class="stat-details-collapsible" id="nutrition-toggle-${date}" hidden>
-                    <div class="nutrition-macros">Fat: ${Math.round(totalFat)}g · Carbs: ${Math.round(totalCarbs)}g · Protein: ${Math.round(totalProtein)}g</div>
-                    ${sorted.map(meal => `
+                value: summaryLabel,
+                note: sorted.length === 0 && !hasMacros ? nutritionNote : null,
+                linkId: (hasMacros || sorted.length > 0) ? `nutrition-toggle-${date}` : undefined,
+                expandHtml: (hasMacros || sorted.length > 0) ? `<div class="stat-details-collapsible" id="nutrition-toggle-${date}" hidden>
+                    ${hasMacros ? `<div class="nutrition-macros">Fat: ${Math.round(totalFat)}g · Carbs: ${Math.round(totalCarbs)}g · Protein: ${Math.round(totalProtein)}g</div>` : ''}
+                    ${sorted.map(meal => {
+                        const mealCalSuffix = meal.calories !== null && meal.calories !== undefined
+                            ? ` (${Math.round(meal.calories)} kcal)`
+                            : '';
+                        return `
                         <div class="nutrition-meal">
-                            <strong>${escapeHtml(meal.meal_group)} (${meal.calories} kcal)</strong>
-                            <ul class="nutrition-foods">${meal.foods.map(f =>
-                                `<li>${escapeHtml(f.name)} (${escapeHtml(formatAmount(f.amount))})${f.note ? ` — <span class="timeline-inline-note">${escapeHtml(f.note)}</span>` : ''}</li>`
-                            ).join('')}</ul>
-                        </div>
-                    `).join('')}
-                </div>`
+                            ${meal.meal_group ? `<strong>${escapeHtml(meal.meal_group)}${escapeHtml(mealCalSuffix)}</strong>` : ''}
+                            ${meal.foods && meal.foods.length > 0 ? `<ul class="nutrition-foods">${meal.foods.map(f => {
+                                const amt = formatAmount(f.amount);
+                                const amtText = amt ? ` (${escapeHtml(amt)})` : '';
+                                return `<li>${escapeHtml(f.name)}${amtText}${f.note ? ` — <span class="timeline-inline-note">${escapeHtml(f.note)}</span>` : ''}</li>`;
+                            }).join('')}</ul>` : ''}
+                        </div>`;
+                    }).join('')}
+                </div>` : undefined
             });
         }
 
