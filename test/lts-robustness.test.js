@@ -25,6 +25,11 @@ import {
     updateRecord
 } from '../src/services/data-repository.js';
 import { CSVParser } from '../src/utils/csv-parser.js';
+import {
+    computeNextStoredScheme,
+    metaColorSchemeContent,
+    resolveActiveScheme
+} from '../src/utils/color-scheme.js';
 import { getCurrencyDecimals, minorUnitsToMajor, parseMinorUnits } from '../src/utils/currency.js';
 import { parseFlexibleTimestamp } from '../src/utils/date-parser.js';
 import { formatLocalDate } from '../src/utils/day-range.js';
@@ -767,5 +772,35 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         walkBrowserFiles('src');
         walkBrowserFiles('themes');
         walkBrowserFiles('vendor');
+    });
+
+    it('implements the two-state dark mode toggle over a three-state system/override model', () => {
+        // Scenario 1 from https://lea.verou.me/blog/2026/dark-mode-toggles/ :
+        // 1. OS is light, nothing stored -> follows OS (light), meta = "light dark"
+        let os = 'light';
+        let stored = null;
+        assert.strictEqual(resolveActiveScheme({ storedScheme: stored, systemScheme: os }), 'light');
+        assert.strictEqual(metaColorSchemeContent(stored), 'light dark');
+
+        // 2. User toggles -> target is dark (!== OS light) -> stores 'dark'
+        stored = computeNextStoredScheme({ storedScheme: stored, systemScheme: os });
+        assert.strictEqual(stored, 'dark');
+        assert.strictEqual(resolveActiveScheme({ storedScheme: stored, systemScheme: os }), 'dark');
+        assert.strictEqual(metaColorSchemeContent(stored), 'dark');
+
+        // 3. OS switches to dark -> stored override ('dark') is KEPT (not cleared!)
+        os = 'dark';
+        assert.strictEqual(stored, 'dark');
+        assert.strictEqual(resolveActiveScheme({ storedScheme: stored, systemScheme: os }), 'dark');
+
+        // 4. OS switches back to light -> page stays dark because override was kept
+        os = 'light';
+        assert.strictEqual(resolveActiveScheme({ storedScheme: stored, systemScheme: os }), 'dark');
+
+        // 5. User toggles -> target is light (=== OS light) -> override removed (null), follows OS again
+        stored = computeNextStoredScheme({ storedScheme: stored, systemScheme: os });
+        assert.strictEqual(stored, null);
+        assert.strictEqual(resolveActiveScheme({ storedScheme: stored, systemScheme: os }), 'light');
+        assert.strictEqual(metaColorSchemeContent(stored), 'light dark');
     });
 });

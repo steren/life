@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-Gcx4f9JLnoQ2tDGzeqa+YOzNyiWbmvyuVloNIhGwIEo='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
     <title>Life Dashboard</title>
@@ -43,8 +44,20 @@
         <div class="header-right">
             <date-range-picker id="global-date-picker"></date-range-picker>
             <div id="db-status" class="status-indicator" role="status" aria-live="polite"></div>
-            <button id="settings-btn" class="icon-btn" popovertarget="settings-panel" aria-label="Settings">
-                <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+            <button id="theme-toggle-btn" class="icon-btn theme-toggle-btn" type="button"
+                aria-label="Switch to dark theme" title="Switch to dark theme">
+                <svg class="theme-icon-light" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2" />
+                    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" />
+                </svg>
+                <svg class="theme-icon-dark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                        stroke-linejoin="round" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
+                </svg>
+            </button>
+            <button id="settings-btn" class="icon-btn" type="button" popovertarget="settings-panel" aria-label="Settings" title="Settings">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path fill="currentColor"
                         d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.56-1.63.94l-2.39-.96a.49.49 0 0 0-.59.22L2.72 8.87c-.12.21-.07.47.12.61l2.03 1.58c-.05.31-.07.63-.07.94s.02.63.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.04.7 1.63.94l.36 2.54c.04.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.63-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z" />
                 </svg>
@@ -55,19 +68,13 @@
                     <option value="cozy">Cozy</option>
                     <option value="pixel">Pixel</option>
                 </select>
-                <label for="appearance-select">Appearance</label>
-                <select id="appearance-select" class="select-input">
-                    <option value="system">System</option>
-                    <option value="light">Light</option>
-                    <option value="dark">Dark</option>
-                </select>
                 <label for="map-tile-select">Map Tiles</label>
                 <select id="map-tile-select" class="select-input">
                     <option value="osm">OpenStreetMap</option>
                     <option value="offline">Offline (No remote tiles)</option>
                     <option value="custom">Custom URL</option>
                 </select>
-                <input type="url" id="map-tile-custom-url" class="select-input"
+                <input type="url" id="map-tile-custom-url" class="text-input settings-full-row"
                     placeholder="https://.../{z}/{x}/{y}.png" aria-label="Custom map tile URL template" hidden>
             </div>
         </div>

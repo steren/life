@@ -2,6 +2,12 @@ import { dbService } from './src/db.js';
 import * as dataRepository from './src/services/data-repository.js';
 import { FileStorage } from './src/utils/file-storage.js';
 import { describeDbStatus } from './src/utils/db-status.js';
+import {
+    computeNextStoredScheme,
+    metaColorSchemeContent,
+    normalizeStoredScheme,
+    resolveActiveScheme
+} from './src/utils/color-scheme.js';
 import { getMapTileConfig, setMapTileConfig } from './src/utils/map-tiles.js';
 import {
     clearOpfsWorkingDraft,
@@ -27,24 +33,26 @@ import './src/components/data-view/data-view.js';
 // Visual themes in themes/*.css. The first one is the default.
 const SKINS = ['cozy', 'pixel'];
 
-// Light/dark preference. 'system' follows the OS and is stored as no value at all.
-const APPEARANCES = ['system', 'light', 'dark'];
-
 function systemTheme() {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-function storedAppearance() {
-    const stored = localStorage.getItem('theme');
-    return stored === 'light' || stored === 'dark' ? stored : 'system';
+function readStoredScheme() {
+    try {
+        return normalizeStoredScheme(localStorage.getItem('theme'));
+    } catch {
+        return null;
+    }
 }
+
+const initialStoredScheme = readStoredScheme();
 
 const state = {
     // db is now managed by dbService, but we might keep track of loaded status here
     isDbLoaded: false,
     currentView: 'map',
-    appearance: storedAppearance(),
-    theme: storedAppearance() === 'system' ? systemTheme() : storedAppearance(),
+    storedScheme: initialStoredScheme,
+    theme: resolveActiveScheme({ storedScheme: initialStoredScheme, systemScheme: systemTheme() }),
     skin: SKINS.includes(localStorage.getItem('skin')) ? localStorage.getItem('skin') : SKINS[0],
     isDirty: false,
     isSaving: false,
@@ -63,7 +71,8 @@ const elements = {
     datePicker: document.getElementById('global-date-picker'),
     settingsPanel: document.getElementById('settings-panel'),
     themeSelect: document.getElementById('theme-select'),
-    appearanceSelect: document.getElementById('appearance-select'),
+    themeToggleBtn: document.getElementById('theme-toggle-btn'),
+    colorSchemeMeta: document.querySelector('meta[name="color-scheme"]'),
     mapTileSelect: document.getElementById('map-tile-select'),
     mapTileCustomInput: document.getElementById('map-tile-custom-url'),
     themeStylesheet: document.getElementById('theme-stylesheet')
@@ -116,7 +125,7 @@ function scheduleAutoSave(delayMs = 400) {
 // Initialization
 async function init() {
     applySkin(state.skin);
-    applyAppearance(state.appearance);
+    syncColorScheme(state.storedScheme);
 
     // Initialize Date Picker
     if (elements.datePicker) {
@@ -355,10 +364,24 @@ function setupEventListeners() {
         });
     }
 
-    // Settings: light / dark / system appearance
-    if (elements.appearanceSelect) {
-        elements.appearanceSelect.addEventListener('change', (e) => {
-            applyAppearance(APPEARANCES.includes(e.target.value) ? e.target.value : 'system');
+    // Two-state light/dark toggle backed by a 3-state model (null = system, 'light', 'dark').
+    // Divergence against OS preference is checked ONLY on user click, never when OS shifts.
+    if (elements.themeToggleBtn) {
+        elements.themeToggleBtn.addEventListener('click', () => {
+            const nextStored = computeNextStoredScheme({
+                storedScheme: state.storedScheme,
+                systemScheme: systemTheme()
+            });
+            try {
+                if (nextStored === null) {
+                    localStorage.removeItem('theme');
+                } else {
+                    localStorage.setItem('theme', nextStored);
+                }
+            } catch {
+                // Ignore storage restrictions; apply in-memory scheme regardless
+            }
+            syncColorScheme(nextStored);
         });
     }
 
@@ -394,11 +417,22 @@ function setupEventListeners() {
         }
     });
 
-    // System Theme Listener because why not
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
-        if (state.appearance === 'system') {
-            state.theme = e.matches ? 'dark' : 'light';
-            applyTheme(state.theme);
+    // OS color-scheme listener: never clear a stored override when the OS changes
+    // (users with day/night OS schedules keep their explicit override until they toggle back).
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+        if (state.storedScheme === null) {
+            syncColorScheme(null);
+        }
+    });
+
+    // Cross-tab sync for theme override and visual skin
+    window.addEventListener('storage', (e) => {
+        if (e.key === 'theme' || e.key === null) {
+            syncColorScheme(readStoredScheme());
+        }
+        if ((e.key === 'skin' || e.key === null) && e.newValue && SKINS.includes(e.newValue)) {
+            state.skin = e.newValue;
+            applySkin(e.newValue);
         }
     });
 
@@ -533,27 +567,29 @@ function applySkin(skin) {
     elements.themeStylesheet.setAttribute('href', href);
 }
 
-// 'system' is stored as the absence of a preference, so the app keeps
-// following the OS after a reload.
-function applyAppearance(appearance) {
-    state.appearance = appearance;
+// Applies a stored color-scheme override ('light' | 'dark') or null (follow OS).
+function syncColorScheme(storedScheme) {
+    state.storedScheme = normalizeStoredScheme(storedScheme);
+    state.theme = resolveActiveScheme({
+        storedScheme: state.storedScheme,
+        systemScheme: systemTheme()
+    });
 
-    if (appearance === 'system') {
-        localStorage.removeItem('theme');
-    } else {
-        localStorage.setItem('theme', appearance);
+    if (elements.colorSchemeMeta) {
+        elements.colorSchemeMeta.setAttribute('content', metaColorSchemeContent(state.storedScheme));
     }
 
-    if (elements.appearanceSelect) {
-        elements.appearanceSelect.value = appearance;
-    }
-
-    state.theme = appearance === 'system' ? systemTheme() : appearance;
     applyTheme(state.theme);
 }
 
 function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
+
+    if (elements.themeToggleBtn) {
+        const nextLabel = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+        elements.themeToggleBtn.setAttribute('aria-label', nextLabel);
+        elements.themeToggleBtn.setAttribute('title', nextLabel);
+    }
 
     // Notify current view if it supports theme updates
     if (state.currentViewInstance && typeof state.currentViewInstance.updateTheme === 'function') {

@@ -94,12 +94,6 @@ export class RawDataView extends DataView {
             import-view {
                 padding: 0 !important;
             }
-            import-view .file-input {
-                display: inline-block !important;
-                opacity: 1 !important;
-                width: auto !important;
-                border: none !important;
-            }
             import-view .import-actions {
                 display: flex;
                 align-items: center;
@@ -107,7 +101,8 @@ export class RawDataView extends DataView {
                 flex-wrap: wrap;
             }
             import-view .file-input-wrapper {
-                display: inline-block;
+                display: inline-flex;
+                align-items: center;
             }
             .note-cell-container {
                 display: flex;
@@ -141,12 +136,15 @@ export class RawDataView extends DataView {
             }
             .note-edit-input, .row-inline-input {
                 width: 100%;
-                min-width: 90px;
-                padding: 4px;
-                font-family: inherit;
-                font-size: inherit;
-                border: 1px solid var(--border-color);
-                background: var(--bg-color);
+                min-width: 96px;
+                height: 32px;
+                min-height: 32px;
+                padding: 0 0.5rem;
+                font-family: var(--font-ui);
+                font-size: 0.85rem;
+                border: var(--border-width) solid var(--border-color);
+                border-radius: var(--radius);
+                background: var(--card-bg);
                 color: var(--text-color);
             }
             .row-actions-cell {

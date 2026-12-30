@@ -35,6 +35,7 @@ const PRECACHE_URLS = [
     './src/services/data-importer.js',
     './src/services/data-repository.js',
     './src/utils/archive-filter.js',
+    './src/utils/color-scheme.js',
     './src/utils/csv-parser.js',
     './src/utils/currency.js',
     './src/utils/date-parser.js',

@@ -43,13 +43,19 @@
     padding: 0;
 }
 
-/* Tells the browser which appearance its own widgets should render in: without
-   it the date input's calendar icon stays black on a dark background. */
+/* Tells the browser which appearance its own widgets should render in: defaults
+   to following the OS (`light dark`), overridden when a scheme is explicitly pinned. */
 :root {
+    color-scheme: light dark;
+}
+
+:root[data-theme="light"],
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
     color-scheme: light;
 }
 
-[data-theme="dark"] {
+:root[data-theme="dark"],
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
 }
 
@@ -191,8 +197,8 @@ body {
     inset: auto 1rem auto auto;
     top: calc(var(--header-height) + 4px);
     margin: 0;
-    grid-template-columns: max-content minmax(0, 10rem);
-    gap: 0.5rem 1rem;
+    grid-template-columns: max-content minmax(11.5rem, 14rem);
+    gap: 0.65rem 1rem;
     align-items: center;
     padding: 1rem;
     background: var(--card-bg);
@@ -200,6 +206,10 @@ body {
     border: var(--border-width) solid var(--border-color);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-pop);
+}
+
+.settings-panel .settings-full-row {
+    grid-column: 1 / -1;
 }
 
 /* The UA stylesheet hides a closed popover; only reveal it when open. */
@@ -258,29 +268,278 @@ body {
 }
 
 .icon-btn {
-    padding: 4px;
-    min-width: 32px;
-    min-height: 32px;
+    padding: 0;
+    width: var(--control-height);
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+}
+
+/* Two-state header color-scheme toggle (shows current resolved scheme icon) */
+[data-theme="dark"] .theme-icon-light {
+    display: none;
+}
+
+:root:not([data-theme="dark"]) .theme-icon-dark {
+    display: none;
 }
 
 /* Form Elements */
 .select-input,
+.text-input,
 .date-input,
-.file-input,
 input[type="text"],
 input[type="number"],
+input[type="url"],
+input[type="search"],
+input[type="email"],
 input[type="date"],
 input[type="datetime-local"],
+textarea,
 select {
     height: var(--control-height);
-    padding: 0 8px;
+    min-height: var(--control-height);
+    padding: 0 0.65rem;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+    background-color: var(--card-bg);
+    color: var(--text-color);
+    font-family: var(--font-ui);
+    font-size: 0.875rem;
+    line-height: normal;
+    vertical-align: middle;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+textarea {
+    height: auto;
+    min-height: calc(var(--control-height) * 2);
+    padding: 0.5rem 0.65rem;
+    resize: vertical;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 0.75;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled,
+button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+input:not([type="range"]):user-invalid,
+select:user-invalid,
+textarea:user-invalid {
+    border-color: var(--chart-red);
+}
+
+/* Select dropdowns: vertically centered trigger & themed picker menu via modern
+   `appearance: base-select`, with a clean CSS chevron fallback for other engines. */
+select,
+.select-input {
+    cursor: pointer;
+    min-inline-size: 8.5rem;
+}
+
+.settings-panel select,
+.add-row-form select,
+.add-row-form input {
+    width: 100%;
+}
+
+@supports (appearance: base-select) {
+    select,
+    .select-input,
+    select::picker(select),
+    .select-input::picker(select) {
+        appearance: base-select;
+    }
+
+    select,
+    .select-input {
+        display: inline-flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding-inline: 0.65rem;
+    }
+
+    select::picker-icon,
+    .select-input::picker-icon {
+        color: var(--text-muted);
+        transition: rotate 0.15s ease;
+    }
+
+    select:open::picker-icon,
+    .select-input:open::picker-icon {
+        rotate: 180deg;
+    }
+
+    select::picker(select),
+    .select-input::picker(select) {
+        margin-block: 4px;
+        padding: 0.25rem;
+        background: var(--card-bg);
+        color: var(--text-color);
+        border: var(--border-width) solid var(--border-color);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow-pop);
+        font-family: var(--font-ui);
+        font-size: 0.875rem;
+    }
+
+    select option,
+    .select-input option {
+        padding: 0.4rem 0.6rem;
+        border-radius: calc(var(--radius) * 0.75);
+        color: var(--text-color);
+        cursor: pointer;
+    }
+
+    select option:hover,
+    .select-input option:hover,
+    select option:focus-visible,
+    .select-input option:focus-visible {
+        background-color: var(--hover-surface);
+    }
+
+    select option:checked,
+    .select-input option:checked {
+        font-weight: var(--weight-strong);
+    }
+
+    select option::checkmark,
+    .select-input option::checkmark {
+        color: var(--primary-color);
+    }
+}
+
+@supports not (appearance: base-select) {
+    select,
+    .select-input {
+        appearance: none;
+        padding-inline: 0.65rem 2rem;
+        line-height: calc(var(--control-height) - 2 * var(--border-width));
+        background-image:
+            linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+            linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+        background-position:
+            calc(100% - 14px) 50%,
+            calc(100% - 9px) 50%;
+        background-size: 5px 5px, 5px 5px;
+        background-repeat: no-repeat;
+    }
+}
+
+/* Date & datetime-local inputs: keep value digits and picker icon vertically centered */
+input[type="date"],
+input[type="datetime-local"] {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+}
+
+input[type="date"]::-webkit-datetime-edit,
+input[type="datetime-local"]::-webkit-datetime-edit {
+    display: inline-flex;
+    align-items: center;
+    padding: 0;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+    opacity: 0.75;
+    margin-inline-start: 0.25rem;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+    opacity: 1;
+}
+
+/* File inputs: remove outer box and style ::file-selector-button identically to .secondary-btn */
+input[type="file"],
+.file-input {
+    display: inline-flex;
+    align-items: center;
+    height: auto;
+    min-height: var(--control-height);
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 0.85rem;
+    cursor: pointer;
+}
+
+input[type="file"]::file-selector-button {
+    height: var(--control-height);
+    padding: 0 1rem;
+    margin-inline-end: 0.75rem;
     border: var(--border-width) solid var(--border-color);
     border-radius: var(--radius);
     background: var(--card-bg);
     color: var(--text-color);
     font-family: var(--font-ui);
-    font-size: 0.9rem;
-    vertical-align: middle;
+    font-weight: var(--weight-strong);
+    font-size: 0.8rem;
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+input[type="file"]::file-selector-button:hover {
+    background-color: var(--hover-surface);
+}
+
+/* Checkboxes: themed custom appearance preserving native semantics & keyboard focus */
+input[type="checkbox"] {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    inline-size: 1.1rem;
+    block-size: 1.1rem;
+    margin: 0;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: calc(var(--radius) * 0.65);
+    background-color: var(--card-bg);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+input[type="checkbox"]:hover:not(:disabled) {
+    border-color: var(--primary-color);
+    background-color: var(--hover-surface);
+}
+
+input[type="checkbox"]::before {
+    content: "";
+    inline-size: 0.32rem;
+    block-size: 0.58rem;
+    border-style: solid;
+    border-color: var(--primary-text);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg) scale(0);
+    transition: transform 0.12s ease;
+}
+
+input[type="checkbox"]:checked {
+    background-color: var(--primary-color);
+    border-color: var(--primary-border, var(--primary-color));
+}
+
+input[type="checkbox"]:checked::before {
+    transform: translateY(-1px) rotate(45deg) scale(1);
 }
 
 /* Focus Indicators */
@@ -293,11 +552,19 @@ select {
     outline-offset: -2px;
 }
 
-.select-input:focus,
-.date-input:focus,
-input:focus {
+.select-input:focus-visible,
+.text-input:focus-visible,
+.date-input:focus-visible,
+input:not([type="checkbox"]):not([type="file"]):focus-visible,
+select:focus-visible,
+textarea:focus-visible {
     outline: 2px solid var(--focus-color);
     outline-offset: 1px;
+}
+
+input[type="file"]:focus-visible::file-selector-button {
+    outline: 2px solid var(--focus-color);
+    outline-offset: 2px;
 }
 
 /* Main Content */
@@ -1232,9 +1499,11 @@ chart-card canvas {
 .checkbox-label {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
+    gap: 0.5rem;
+    min-height: var(--control-height);
     cursor: pointer;
     font-size: 0.85rem;
+    user-select: none;
 }
 
 .welcome-controls {
