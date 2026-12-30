@@ -3,6 +3,12 @@ import * as dataRepository from './src/services/data-repository.js';
 import { FileStorage } from './src/utils/file-storage.js';
 import { describeDbStatus } from './src/utils/db-status.js';
 import { getMapTileConfig, setMapTileConfig } from './src/utils/map-tiles.js';
+import {
+    clearOpfsWorkingDraft,
+    getOpfsWorkingDraftInfo,
+    loadOpfsWorkingDraft,
+    saveOpfsWorkingDraft
+} from './src/utils/opfs-backup.js';
 import { MapView } from './src/views/map-view.js';
 import { TimelineView } from './src/views/timeline-view.js';
 import { HealthView } from './src/views/health-view.js';
@@ -43,6 +49,7 @@ const state = {
     isDirty: false,
     isSaving: false,
     lastSavedTime: null,
+    pendingDraft: null,
     startDate: new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // Default 1 year
     endDate: new Date().toISOString().split('T')[0]
 };
@@ -63,9 +70,28 @@ const elements = {
 };
 
 let autoSaveTimer = null;
+let draftSaveTimer = null;
+
+function scheduleWorkingDraftSave(delayMs = 1200) {
+    if (dbService.fileHandle || dbService.isReadOnlyNewerSchema) return;
+    if (draftSaveTimer) clearTimeout(draftSaveTimer);
+    draftSaveTimer = setTimeout(async () => {
+        draftSaveTimer = null;
+        if (!state.isDirty || dbService.fileHandle || !dbService.driver) return;
+        try {
+            await saveOpfsWorkingDraft(dbService.export());
+        } catch (err) {
+            console.warn('OPFS draft checkpoint failed:', err);
+        }
+    }, delayMs);
+}
 
 function scheduleAutoSave(delayMs = 400) {
-    if (!dbService.fileHandle || dbService.isReadOnlyNewerSchema || dbService.hasExternalConflict) return;
+    if (!dbService.fileHandle) {
+        scheduleWorkingDraftSave();
+        return;
+    }
+    if (dbService.isReadOnlyNewerSchema || dbService.hasExternalConflict) return;
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(async () => {
         autoSaveTimer = null;
@@ -211,6 +237,8 @@ async function handleManualSave() {
             dbService.setFileHandle(handle);
             await dbService.recordHandleDiskMeta(handle);
             state.isDirty = false;
+            state.pendingDraft = null;
+            await clearOpfsWorkingDraft();
             updateStatus();
 
             // Remembering the file only affects the next session, so a failure
@@ -243,13 +271,21 @@ function downloadDatabase() {
     URL.revokeObjectURL(url);
 
     state.isDirty = false;
+    state.pendingDraft = null;
+    clearOpfsWorkingDraft();
     updateStatus();
 }
 
 async function checkStoredDatabase() {
     try {
+        state.pendingDraft = await getOpfsWorkingDraftInfo();
         const handle = await FileStorage.get();
-        if (!handle) return;
+        if (!handle) {
+            if (state.pendingDraft) {
+                renderView(state.currentView);
+            }
+            return;
+        }
 
         console.log('Found stored database handle');
 
@@ -415,6 +451,14 @@ function setupEventListeners() {
             } else if (e.target.id === 'manual-save-btn') {
                 e.preventDefault();
                 await handleManualSave();
+            } else if (e.target.id === 'recover-draft-btn') {
+                e.preventDefault();
+                await recoverWorkingDraft();
+            } else if (e.target.id === 'discard-draft-btn') {
+                e.preventDefault();
+                await clearOpfsWorkingDraft();
+                state.pendingDraft = null;
+                await renderView(state.currentView);
             } else if (e.target.id === 'reload-app-btn') {
                 e.preventDefault();
                 window.location.reload();
@@ -601,30 +645,22 @@ async function renderView(viewName) {
                 `;
             }
 
+            const draftBanner = state.pendingDraft ? `
+                <div class="resume-container">
+                    <button id="recover-draft-btn" class="primary-btn">Recover Unsaved Session (${new Date(state.pendingDraft.timestamp).toLocaleString()})</button>
+                    <button id="discard-draft-btn" class="secondary-btn text-small">Discard Draft</button>
+                </div>
+            ` : '';
+
             elements.viewContainer.innerHTML = `
                 <div class="placeholder-message">
                     <h2>Welcome to Life Dashboard</h2>
                     <p>Please select a database file to get started.</p>
                     <div class="welcome-controls">
+                        ${draftBanner}
                         ${actionButtons}
                     </div>
                 </div>
-                <style>
-                    .welcome-controls {
-                        display: flex;
-                        flex-direction: column;
-                        align-items: center;
-                        gap: 1rem;
-                        margin-top: 2rem;
-                    }
-                    .file-input-wrapper input[type="file"] {
-                        display: none;
-                    }
-                    .text-small {
-                        font-size: 0.85rem;
-                        padding: 0.3rem 0.8rem;
-                    }
-                </style>
             `;
 
             // Event listener is handled via delegation in setupEventListeners
@@ -700,6 +736,8 @@ async function loadDatabase(file) {
 
         await dbService.connect(file);
         state.isDbLoaded = true;
+        state.pendingDraft = null;
+        await clearOpfsWorkingDraft();
         updateStatus(); // Update status on load
 
         console.log('Database loaded successfully');
@@ -736,6 +774,44 @@ async function loadDatabase(file) {
                 <button id="retry-db-btn" class="primary-btn">Try Again</button>
             `;
         }
+    }
+}
+
+async function recoverWorkingDraft() {
+    try {
+        const bytes = await loadOpfsWorkingDraft();
+        if (!bytes || bytes.byteLength === 0) {
+            await clearOpfsWorkingDraft();
+            state.pendingDraft = null;
+            await renderView(state.currentView);
+            return;
+        }
+        await dbService.connectBytes(bytes);
+        state.isDbLoaded = true;
+        state.isDirty = true;
+        state.pendingDraft = null;
+        updateStatus();
+
+        const bounds = dataRepository.getDataDateBounds();
+        if (bounds && bounds.maxTimestamp) {
+            const startDateObj = new Date(bounds.maxTimestamp);
+            startDateObj.setFullYear(startDateObj.getFullYear() - 1);
+            state.endDate = bounds.maxDate;
+            state.startDate = `${startDateObj.getFullYear()}-${String(startDateObj.getMonth() + 1).padStart(2, '0')}-${String(startDateObj.getDate()).padStart(2, '0')}`;
+            if (elements.datePicker) {
+                if (typeof elements.datePicker.setDataBounds === 'function') {
+                    elements.datePicker.setDataBounds(bounds.minDate, bounds.maxDate);
+                }
+                elements.datePicker.startDate = state.startDate;
+                elements.datePicker.endDate = state.endDate;
+            }
+        }
+        await renderView(state.currentView);
+    } catch (err) {
+        console.error('Failed to recover working draft:', err);
+        await clearOpfsWorkingDraft();
+        state.pendingDraft = null;
+        await renderView(state.currentView);
     }
 }
 

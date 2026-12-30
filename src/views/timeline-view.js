@@ -145,20 +145,60 @@ export class TimelineView extends DataView {
 
         const events = [];
 
-        // 1. Fetch Location GPS points
+        // 1. Fetch Location GPS points (coalescing dense un-noted pings within 30-min windows per day
+        //    so 1-minute GPS logs never flood the DOM with thousands of cards)
         try {
-            read('location').forEach(row => {
+            const rawLocations = read('location');
+            const GPS_COALESCE_MS = 30 * 60 * 1000;
+            let activeCluster = null;
+
+            const flushCluster = () => {
+                if (!activeCluster) return;
+                const { lead, count } = activeCluster;
                 events.push({
-                    timestamp: row.timestamp,
+                    timestamp: lead.timestamp,
                     type: 'location',
-                    lat: row.lat,
-                    lng: row.lng,
-                    activity_type: row.activity_type,
-                    title: 'Location Update',
-                    details: `${row.lat.toFixed(4)}, ${row.lng.toFixed(4)}`,
-                    note: row.note
+                    lat: lead.lat,
+                    lng: lead.lng,
+                    activity_type: lead.activity_type,
+                    title: count > 1 ? `Location Update (${count} pts)` : 'Location Update',
+                    details: `${lead.lat.toFixed(4)}, ${lead.lng.toFixed(4)}`,
+                    note: lead.note
                 });
-            });
+                activeCluster = null;
+            };
+
+            // `rawLocations` is ordered DESC by timestamp
+            for (const row of rawLocations) {
+                if (row.note) {
+                    flushCluster();
+                    events.push({
+                        timestamp: row.timestamp,
+                        type: 'location',
+                        lat: row.lat,
+                        lng: row.lng,
+                        activity_type: row.activity_type,
+                        title: 'Location Update',
+                        details: `${row.lat.toFixed(4)}, ${row.lng.toFixed(4)}`,
+                        note: row.note
+                    });
+                    continue;
+                }
+
+                const dayKey = toDayKey(row.timestamp);
+                if (
+                    activeCluster &&
+                    activeCluster.dayKey === dayKey &&
+                    (activeCluster.lastTs - row.timestamp) <= GPS_COALESCE_MS
+                ) {
+                    activeCluster.count++;
+                    activeCluster.lastTs = row.timestamp;
+                } else {
+                    flushCluster();
+                    activeCluster = { lead: row, dayKey, lastTs: row.timestamp, count: 1 };
+                }
+            }
+            flushCluster();
         } catch (e) { console.warn('Location fetch failed', e); }
 
         // 1b. Fetch Place Visits (expanding multi-day stays across every overlapped day)

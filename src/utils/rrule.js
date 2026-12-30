@@ -2,9 +2,10 @@ import { ICSParser } from './ics-parser.js';
 import { getZonedParts, resolveZonedDateTime } from './timezone.js';
 
 const WEEKDAY_INDEX = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+const SUPPORTED_FREQS = new Set(['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']);
 
 /**
- * Parses an RFC 5545 RRULE string (e.g. "FREQ=YEARLY;BYMONTH=3;INTERVAL=1")
+ * Parses an RFC 5545 RRULE string (e.g. "FREQ=MONTHLY;BYDAY=2TU")
  * into a structured rule object.
  */
 export function parseRRule(rruleStr) {
@@ -36,6 +37,80 @@ export function parseRRule(rruleStr) {
     return rule.freq ? rule : null;
 }
 
+function parseByDayToken(token) {
+    const match = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(token);
+    if (!match) return null;
+    const ordinal = match[1] ? parseInt(match[1], 10) : null;
+    if (ordinal === 0 || Number.isNaN(ordinal)) return null;
+    return { ordinal, dow: WEEKDAY_INDEX[match[2]] };
+}
+
+/**
+ * Resolves all matching day-of-month numbers (1..31) in `(year, month0)` for a list
+ * of RFC 5545 `BYDAY` tokens such as `["2TU"]` (2nd Tuesday), `["-1FR"]` (last Friday),
+ * or `["MO", "WE"]` (every Monday and Wednesday).
+ */
+function resolveByDayInMonth(year, month0, byDayTokens) {
+    const daysInMonth = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
+    const byDow = [[], [], [], [], [], [], []];
+    for (let d = 1; d <= daysInMonth; d++) {
+        const dow = new Date(Date.UTC(year, month0, d)).getUTCDay();
+        byDow[dow].push(d);
+    }
+
+    const matchedDays = new Set();
+    for (const rawToken of byDayTokens) {
+        const parsed = parseByDayToken(rawToken);
+        if (!parsed) continue;
+        const list = byDow[parsed.dow];
+        if (parsed.ordinal === null) {
+            for (const d of list) matchedDays.add(d);
+        } else if (parsed.ordinal > 0) {
+            if (parsed.ordinal <= list.length) {
+                matchedDays.add(list[parsed.ordinal - 1]);
+            }
+        } else {
+            const idx = list.length + parsed.ordinal;
+            if (idx >= 0 && idx < list.length) {
+                matchedDays.add(list[idx]);
+            }
+        }
+    }
+    return Array.from(matchedDays).sort((a, b) => a - b);
+}
+
+/**
+ * Resolves `BYDAY` tokens across an entire year (when `FREQ=YEARLY` has `BYDAY` without `BYMONTH`,
+ * e.g. `BYDAY=20MO` = 20th Monday of the year, or `BYDAY=-1SU` = last Sunday of the year).
+ */
+function resolveByDayInYear(year, byDayTokens) {
+    const byDow = [[], [], [], [], [], [], []];
+    const cursor = new Date(Date.UTC(year, 0, 1));
+    while (cursor.getUTCFullYear() === year) {
+        byDow[cursor.getUTCDay()].push({
+            month1: cursor.getUTCMonth() + 1,
+            day: cursor.getUTCDate()
+        });
+        cursor.setUTCDate(cursor.getUTCDate() + 1);
+    }
+
+    const results = [];
+    for (const rawToken of byDayTokens) {
+        const parsed = parseByDayToken(rawToken);
+        if (!parsed) continue;
+        const list = byDow[parsed.dow];
+        if (parsed.ordinal === null) {
+            results.push(...list);
+        } else if (parsed.ordinal > 0) {
+            if (parsed.ordinal <= list.length) results.push(list[parsed.ordinal - 1]);
+        } else {
+            const idx = list.length + parsed.ordinal;
+            if (idx >= 0 && idx < list.length) results.push(list[idx]);
+        }
+    }
+    return results;
+}
+
 function parseExdatesSet(exdatesJson, overriddenTimestamps) {
     const excluded = new Set();
     if (exdatesJson) {
@@ -60,7 +135,7 @@ function parseExdatesSet(exdatesJson, overriddenTimestamps) {
 
 /**
  * Expands a calendar_events row carrying an `rrule` across `[rangeStartTs, rangeEndTs]`,
- * respecting `exdates_json`, `RECURRENCE-ID` overrides, and original `tzid` wall-clock time.
+ * respecting `exdates_json`, `RECURRENCE-ID` overrides, ordinal `BYDAY` rules, and `tzid`.
  */
 export function expandRecurringEvent(event, rangeStartTs, rangeEndTs, overriddenTimestamps = null) {
     if (!event.rrule) {
@@ -71,7 +146,7 @@ export function expandRecurringEvent(event, rangeStartTs, rangeEndTs, overridden
     }
 
     const rule = parseRRule(event.rrule);
-    if (!rule) {
+    if (!rule || !SUPPORTED_FREQS.has(rule.freq)) {
         return (event.timestamp >= rangeStartTs && event.timestamp <= rangeEndTs) ? [event] : [];
     }
 
@@ -128,7 +203,6 @@ export function expandRecurringEvent(event, rangeStartTs, rangeEndTs, overridden
 }
 
 function makeTimestamp(year, month1Based, day, originParts, tzid) {
-    // Normalize calendar arithmetic (e.g. day = 45 rolls into next month) using UTC Date math
     const cal = new Date(Date.UTC(year, month1Based - 1, day));
     return resolveZonedDateTime({
         year: cal.getUTCFullYear(),
@@ -139,6 +213,19 @@ function makeTimestamp(year, month1Based, day, originParts, tzid) {
         second: originParts.second,
         tzid
     }).timestamp;
+}
+
+function resolveMonthDays(year, month0, byMonthDays, fallbackDay) {
+    const daysInMonth = new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
+    if (!byMonthDays || byMonthDays.length === 0) {
+        return fallbackDay <= daysInMonth ? [fallbackDay] : [];
+    }
+    const valid = new Set();
+    for (const raw of byMonthDays) {
+        const d = raw > 0 ? raw : daysInMonth + 1 + raw;
+        if (d >= 1 && d <= daysInMonth) valid.add(d);
+    }
+    return Array.from(valid).sort((a, b) => a - b);
 }
 
 function buildStepCandidates(originParts, tzid, rule, step) {
@@ -158,10 +245,9 @@ function buildStepCandidates(originParts, tzid, rule, step) {
         const baseM = weekBaseCal.getUTCMonth() + 1;
         const results = [];
         for (const token of rule.byDay) {
-            const code = token.slice(-2);
-            const dow = WEEKDAY_INDEX[code];
-            if (dow === undefined) continue;
-            results.push(makeTimestamp(baseY, baseM, sundayDay + dow, originParts, tzid));
+            const parsed = parseByDayToken(token);
+            if (!parsed) continue;
+            results.push(makeTimestamp(baseY, baseM, sundayDay + parsed.dow, originParts, tzid));
         }
         return results.sort((a, b) => a - b);
     }
@@ -170,23 +256,36 @@ function buildStepCandidates(originParts, tzid, rule, step) {
         const targetZeroMonth = (originParts.month - 1) + offset;
         const year = originParts.year + Math.floor(targetZeroMonth / 12);
         const month0 = ((targetZeroMonth % 12) + 12) % 12;
-        const dayOfMonth = (rule.byMonthDay && rule.byMonthDay[0]) || originParts.day;
-        const check = new Date(Date.UTC(year, month0, dayOfMonth));
-        if (check.getUTCMonth() !== month0) return [];
-        return [makeTimestamp(year, month0 + 1, dayOfMonth, originParts, tzid)];
+
+        const days = (rule.byDay && rule.byDay.length > 0)
+            ? resolveByDayInMonth(year, month0, rule.byDay)
+            : resolveMonthDays(year, month0, rule.byMonthDay, originParts.day);
+
+        return days.map(d => makeTimestamp(year, month0 + 1, d, originParts, tzid));
     }
 
     if (rule.freq === 'YEARLY') {
         const year = originParts.year + offset;
+
+        if (rule.byDay && rule.byDay.length > 0 && (!rule.byMonth || rule.byMonth.length === 0)) {
+            return resolveByDayInYear(year, rule.byDay)
+                .map(({ month1, day }) => makeTimestamp(year, month1, day, originParts, tzid))
+                .sort((a, b) => a - b);
+        }
+
         const months1 = (rule.byMonth && rule.byMonth.length > 0)
             ? rule.byMonth
             : [originParts.month];
-        const dayOfMonth = (rule.byMonthDay && rule.byMonthDay[0]) || originParts.day;
+
         const results = [];
         for (const m1 of months1) {
-            const check = new Date(Date.UTC(year, m1 - 1, dayOfMonth));
-            if (check.getUTCMonth() !== m1 - 1) continue;
-            results.push(makeTimestamp(year, m1, dayOfMonth, originParts, tzid));
+            const month0 = m1 - 1;
+            const days = (rule.byDay && rule.byDay.length > 0)
+                ? resolveByDayInMonth(year, month0, rule.byDay)
+                : resolveMonthDays(year, month0, rule.byMonthDay, originParts.day);
+            for (const d of days) {
+                results.push(makeTimestamp(year, m1, d, originParts, tzid));
+            }
         }
         return results.sort((a, b) => a - b);
     }

@@ -2,6 +2,29 @@
 export const APP_APPLICATION_ID = 0x4c494645;
 export const APP_SCHEMA_VERSION = 1;
 
+/**
+ * Declarative versioned schema migration registry (`targetVersion -> (dbService) => void`).
+ * Future schema upgrades (`2`, `3`, ...) execute sequentially inside atomic transactions
+ * so decade-old `.sqlite` files upgrade deterministically without ad-hoc startup patches.
+ */
+export const SCHEMA_MIGRATIONS = {
+    1(service) {
+        service.refreshTables();
+        if (service.tables.includes('blood_pressure') && !service.tables.includes('heart')) {
+            service.query('ALTER TABLE blood_pressure RENAME TO heart');
+            service.query('DROP INDEX IF EXISTS idx_blood_pressure_timestamp');
+            service.refreshTables();
+        }
+        for (const table of service.tables) {
+            if (table === 'import_batches') continue;
+            const cols = service.driver.queryAll(`PRAGMA table_info("${table}")`).map(c => c.name);
+            if (!cols.includes('import_batch_id')) {
+                service.query(`ALTER TABLE "${table}" ADD COLUMN import_batch_id INTEGER`);
+            }
+        }
+    }
+};
+
 export class DiskConflictError extends Error {
     constructor(message) {
         super(message);
@@ -404,13 +427,49 @@ class DatabaseService {
         }
     }
 
-    createSchema() {
+    /**
+     * Runs sequential versioned migrations from the database's current `PRAGMA user_version`
+     * up to `targetVersion`, wrapping each version step in an atomic transaction.
+     */
+    runSchemaMigrations({ targetVersion = APP_SCHEMA_VERSION, migrations = SCHEMA_MIGRATIONS } = {}) {
+        if (!this.driver || this.isReadOnlyNewerSchema) return 0;
+
         this.refreshTables();
-        if (this.tables.includes('blood_pressure') && !this.tables.includes('heart')) {
-            this.query('ALTER TABLE blood_pressure RENAME TO heart');
-            this.query('DROP INDEX IF EXISTS idx_blood_pressure_timestamp');
-            this.refreshTables();
+        let currentVersion = this.getUserVersion();
+        if (this.tables.length === 0 || currentVersion >= targetVersion) {
+            return 0;
         }
+
+        let appliedSteps = 0;
+        for (let nextVersion = currentVersion + 1; nextVersion <= targetVersion; nextVersion++) {
+            const migrateFn = migrations[nextVersion];
+            this.driver.run('BEGIN TRANSACTION');
+            try {
+                if (typeof migrateFn === 'function') {
+                    migrateFn(this);
+                }
+                this.driver.run(`PRAGMA user_version = ${nextVersion}`);
+                this.driver.run('COMMIT');
+                this.schemaVersion = nextVersion;
+                currentVersion = nextVersion;
+                appliedSteps++;
+            } catch (err) {
+                try {
+                    this.driver.run('ROLLBACK');
+                } catch {
+                    // Ignore rollback failure if SQLite already rolled back
+                }
+                throw err;
+            }
+        }
+
+        this.refreshTables();
+        return appliedSteps;
+    }
+
+    createSchema() {
+        // Apply any pending versioned upgrades on existing pre-current databases first
+        this.runSchemaMigrations();
 
         // Note: keep column definitions free of commas inside CHECK(...) expressions so
         // schema-doc and demo-db column parsers split cleanly on column commas.
@@ -609,16 +668,7 @@ class DatabaseService {
         ];
 
         schemas.forEach(sql => this.query(sql));
-
-        // Ensure legacy tables created before import_batch_id existed have the column
         this.refreshTables();
-        for (const table of this.tables) {
-            if (table === 'import_batches') continue;
-            const cols = this.driver.queryAll(`PRAGMA table_info("${table}")`).map(c => c.name);
-            if (!cols.includes('import_batch_id')) {
-                this.query(`ALTER TABLE "${table}" ADD COLUMN import_batch_id INTEGER`);
-            }
-        }
 
         const indexes = [
             `CREATE INDEX IF NOT EXISTS idx_location_timestamp ON location (timestamp)`,
@@ -668,6 +718,15 @@ class DatabaseService {
         ];
 
         indexes.forEach(sql => this.query(sql));
+
+        // Partial indexes on import_batch_id make batch rollbacks O(log N) on multi-million-row tables
+        // while occupying zero space for manually added rows (where import_batch_id IS NULL).
+        for (const table of this.tables) {
+            if (table === 'import_batches') continue;
+            this.query(
+                `CREATE INDEX IF NOT EXISTS "idx_${table}_batch_id" ON "${table}" (import_batch_id) WHERE import_batch_id IS NOT NULL`
+            );
+        }
 
         if (this.getApplicationId() !== APP_APPLICATION_ID) {
             this.driver.run(`PRAGMA application_id = ${APP_APPLICATION_ID}`);

@@ -110,9 +110,42 @@ body {
     font-weight: var(--weight-heading);
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 1360px) {
     .header-left h1 {
         display: none;
+    }
+
+    .nav-btn {
+        padding: 0 0.7rem;
+        font-size: 0.85rem;
+    }
+
+    .header-right {
+        gap: 0.5rem;
+    }
+
+    .date-controls-wrapper .date-input {
+        padding: 0 4px;
+        font-size: 0.8rem;
+    }
+}
+
+@media (max-width: 1120px) {
+    .app-header {
+        height: auto;
+        min-height: var(--header-height);
+        flex-wrap: wrap;
+        padding: 0.25rem 0.75rem;
+        gap: 0.25rem 0.5rem;
+    }
+
+    .nav-btn {
+        min-height: 36px;
+    }
+
+    .header-right {
+        margin-left: auto;
+        flex-wrap: wrap;
     }
 }
 
@@ -1202,6 +1235,31 @@ chart-card canvas {
     gap: 0.35rem;
     cursor: pointer;
     font-size: 0.85rem;
+}
+
+.welcome-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    margin-top: 2rem;
+}
+
+.resume-container {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    justify-content: center;
+}
+
+.welcome-controls .file-input-wrapper input[type="file"] {
+    display: none;
+}
+
+.text-small {
+    font-size: 0.85rem;
+    padding: 0.3rem 0.8rem;
 }
 
 /* Reduced Motion Accessibility */

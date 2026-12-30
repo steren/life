@@ -1,5 +1,6 @@
 import { BaseImporter } from '../base-importer.js';
 import { extractDateKey } from '../../utils/day-range.js';
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 const NUTRIENT_MAP = {
     'Energy (kcal)': 'energy_kcal',
@@ -139,9 +140,8 @@ export class CronometerImporter extends BaseImporter {
         // 2. Servings
         if ('Day' in row && 'Time' in row) {
             const data = mapNutrients(row);
-            const timeStr = row.Time || '00:00 AM';
-            const dateStr = `${row.Day} ${timeStr}`;
-            data.timestamp = new Date(dateStr).getTime();
+            const timeStr = row.Time || '00:00';
+            data.timestamp = parseFlexibleTimestamp(`${row.Day} ${timeStr}`);
 
             data.meal_group = row.Group;
             data.food_name = row['Food Name'];

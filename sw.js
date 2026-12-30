@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v1';
+const CACHE_NAME = 'life-dashboard-shell-v2';
 
 const PRECACHE_URLS = [
     './',
@@ -8,58 +8,113 @@ const PRECACHE_URLS = [
     './app.js',
     './themes/cozy.css',
     './themes/pixel.css',
+    './vendor/chart.js',
+    './vendor/jszip.js',
+    './vendor/jszip.min.js',
+    './vendor/leaflet.css',
+    './vendor/leaflet.js',
     './vendor/sql-wasm.js',
     './vendor/sql-wasm.wasm',
-    './vendor/chart.js',
-    './vendor/leaflet.js',
-    './vendor/leaflet.css',
-    './vendor/jszip.js',
-    './vendor/jszip.min.js'
+    './src/components/chart-card/chart-card.js',
+    './src/components/data-view/data-view.js',
+    './src/components/date-range-picker/date-range-picker.js',
+    './src/components/timeline-day.js',
+    './src/db.js',
+    './src/importers/base-importer.js',
+    './src/importers/calendar/google-calendar.js',
+    './src/importers/energy/pge.js',
+    './src/importers/energy/tesla.js',
+    './src/importers/finance/sfcu.js',
+    './src/importers/health/cronometer.js',
+    './src/importers/health/dive-logs.js',
+    './src/importers/health/withings.js',
+    './src/importers/location/google-timeline.js',
+    './src/importers/music/spotify.js',
+    './src/importers/social/twitter.js',
+    './src/importers/water/flume.js',
+    './src/services/data-importer.js',
+    './src/services/data-repository.js',
+    './src/utils/archive-filter.js',
+    './src/utils/csv-parser.js',
+    './src/utils/currency.js',
+    './src/utils/date-parser.js',
+    './src/utils/day-range.js',
+    './src/utils/db-status.js',
+    './src/utils/dive-coordinates.js',
+    './src/utils/file-decoder.js',
+    './src/utils/file-storage.js',
+    './src/utils/html.js',
+    './src/utils/ics-parser.js',
+    './src/utils/map-tiles.js',
+    './src/utils/math.js',
+    './src/utils/opfs-backup.js',
+    './src/utils/rrule.js',
+    './src/utils/style.js',
+    './src/utils/timeline-scroll.js',
+    './src/utils/timezone.js',
+    './src/views/energy-view.js',
+    './src/views/finance-view.js',
+    './src/views/health/activity-view.js',
+    './src/views/health/body-view.js',
+    './src/views/health/dashboard-view.js',
+    './src/views/health/dives-view.js',
+    './src/views/health/heart-view.js',
+    './src/views/health/nutrition-view.js',
+    './src/views/health/sleep-view.js',
+    './src/views/health-view.js',
+    './src/views/import-view.js',
+    './src/views/map-view.js',
+    './src/views/music-view.js',
+    './src/views/raw-data-view.js',
+    './src/views/timeline-view.js',
+    './src/workers/import-worker.js'
 ];
 
-self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then(cache => cache.addAll(PRECACHE_URLS))
-            .then(() => self.skipWaiting())
-            .catch(() => {})
-    );
-});
+if (typeof self !== 'undefined' && typeof self.addEventListener === 'function' && 'caches' in self) {
+    self.addEventListener('install', (event) => {
+        event.waitUntil(
+            caches.open(CACHE_NAME)
+                .then(cache => cache.addAll(PRECACHE_URLS))
+                .then(() => self.skipWaiting())
+                .catch(() => {})
+        );
+    });
 
-self.addEventListener('activate', (event) => {
-    event.waitUntil(
-        caches.keys()
-            .then(keys => Promise.all(
-                keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
-            ))
-            .then(() => self.clients.claim())
-    );
-});
+    self.addEventListener('activate', (event) => {
+        event.waitUntil(
+            caches.keys()
+                .then(keys => Promise.all(
+                    keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
+                ))
+                .then(() => self.clients.claim())
+        );
+    });
 
-/**
- * Network-first with cache fallback for same-origin GET assets:
- * online loads always get the freshest code immediately, while offline
- * launches fall back seamlessly to the cached application shell.
- */
-self.addEventListener('fetch', (event) => {
-    const req = event.request;
-    if (req.method !== 'GET') return;
+    /**
+     * Network-first with cache fallback for same-origin GET assets:
+     * online loads always get the freshest code immediately, while offline
+     * launches fall back seamlessly to the cached application shell.
+     */
+    self.addEventListener('fetch', (event) => {
+        const req = event.request;
+        if (req.method !== 'GET') return;
 
-    const url = new URL(req.url);
-    if (url.origin !== self.location.origin) return;
-    if (url.pathname.endsWith('.sqlite') || url.pathname.endsWith('.db') || url.pathname.endsWith('.sqlite3')) {
-        return;
-    }
+        const url = new URL(req.url);
+        if (url.origin !== self.location.origin) return;
+        if (url.pathname.endsWith('.sqlite') || url.pathname.endsWith('.db') || url.pathname.endsWith('.sqlite3')) {
+            return;
+        }
 
-    event.respondWith(
-        fetch(req)
-            .then(res => {
-                if (res && res.ok) {
-                    const copy = res.clone();
-                    caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {});
-                }
-                return res;
-            })
-            .catch(() => caches.match(req))
-    );
-});
+        event.respondWith(
+            fetch(req)
+                .then(res => {
+                    if (res && res.ok) {
+                        const copy = res.clone();
+                        caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {});
+                    }
+                    return res;
+                })
+                .catch(() => caches.match(req))
+        );
+    });
+}

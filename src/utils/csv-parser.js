@@ -147,20 +147,59 @@ export class CSVParser {
 
         if (rows.length === 0) return [];
 
-        const headerNames = rows[0].map(h => h.trim());
-        const headerLen = headerNames.length;
-        const result = new Array(rows.length - 1);
+        let headerRowIdx = 0;
+        if (options.skipPreamble !== false) {
+            headerRowIdx = CSVParser._detectHeaderRowIndex(rows);
+        }
 
-        for (let r = 1; r < rows.length; r++) {
+        const headerNames = rows[headerRowIdx].map(h => h.trim());
+        const headerLen = headerNames.length;
+        const dataRowCount = rows.length - headerRowIdx - 1;
+        if (dataRowCount <= 0) return [];
+        const result = new Array(dataRowCount);
+
+        for (let r = headerRowIdx + 1; r < rows.length; r++) {
             const row = rows[r];
             const obj = {};
             const limit = row.length < headerLen ? row.length : headerLen;
             for (let c = 0; c < limit; c++) {
                 obj[headerNames[c]] = row[c];
             }
-            result[r - 1] = obj;
+            result[r - headerRowIdx - 1] = obj;
         }
 
         return result;
+    }
+
+    /**
+     * Detects metadata preambles (such as PG&E Green Button `Name,...`, `Address,...`
+     * key-value rows) preceding a wider tabular header row.
+     */
+    static _detectHeaderRowIndex(rows) {
+        const countNonEmpty = (r) => {
+            let n = r.length;
+            while (n > 0 && r[n - 1].trim() === '') n--;
+            return n;
+        };
+
+        const firstWidth = countNonEmpty(rows[0]);
+        if (firstWidth > 2 || rows.length < 3) return 0;
+
+        const scanLimit = Math.min(rows.length - 1, 20);
+        for (let i = 1; i < scanLimit; i++) {
+            const width = countNonEmpty(rows[i]);
+            const nextWidth = countNonEmpty(rows[i + 1]);
+            if (width >= Math.max(4, firstWidth + 2) && nextWidth >= width - 1) {
+                const candidate = rows[i].slice(0, width);
+                const looksLikeHeader = candidate.every(cell => {
+                    const s = cell.trim();
+                    return s.length > 0 && !/^[+-]?\d+(?:\.\d+)?$/.test(s);
+                });
+                if (looksLikeHeader) {
+                    return i;
+                }
+            }
+        }
+        return 0;
     }
 }

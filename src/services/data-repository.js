@@ -453,25 +453,145 @@ export function getSpatialData(tableName, startDate, endDate, limit = 2000) {
     const tables = getTables();
     if (!tables.includes(tableName)) return [];
 
-    let query = `SELECT * FROM "${tableName}"`;
+    let where = '';
     const params = [];
 
     if (startDate && endDate) {
         const startTs = new Date(startDate + 'T00:00:00').getTime();
         const endTs = new Date(endDate + 'T23:59:59.999').getTime();
         if (tableName === 'place_visits') {
-            query += ' WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
+            where = ' WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
             params.push(endTs, startTs);
         } else {
-            query += ' WHERE timestamp >= ? AND timestamp <= ?';
+            where = ' WHERE timestamp >= ? AND timestamp <= ?';
             params.push(startTs, endTs);
         }
     }
 
-    query += ' ORDER BY timestamp DESC';
+    if (limit && limit > 0) {
+        const countRows = dbService.query(`SELECT COUNT(*) AS count FROM "${tableName}"${where}`, params);
+        const total = countRows.length > 0 ? Number(countRows[0].count || 0) : 0;
+        if (total > limit) {
+            const stride = limit > 1 ? Math.ceil((total - 1) / (limit - 1)) : total;
+            return dbService.query(
+                `SELECT * FROM (
+                    SELECT *, ROW_NUMBER() OVER (ORDER BY timestamp ASC) AS _rn
+                    FROM "${tableName}"${where}
+                )
+                WHERE (_rn - 1) % ? = 0 OR _rn = ?
+                ORDER BY timestamp DESC
+                LIMIT ?`,
+                [...params, stride, total, limit]
+            );
+        }
+    }
+
+    let query = `SELECT * FROM "${tableName}"${where} ORDER BY timestamp DESC`;
     if (limit) query += ` LIMIT ${limit}`;
 
     return dbService.query(query, params);
+}
+
+// --- Music (Multi-Decade SQL Aggregates) ---
+
+export function getMusicAggregates(startDate, endDate, topLimit = 10) {
+    const tables = getTables();
+    if (!tables.includes('music')) {
+        return {
+            totalMs: 0,
+            dailyMinutes: [],
+            topArtists: [],
+            topAlbums: [],
+            topTracks: [],
+            topPodcasts: []
+        };
+    }
+
+    const baseConds = [];
+    const baseParams = [];
+    if (startDate && endDate) {
+        baseConds.push('timestamp >= ?', 'timestamp <= ?');
+        baseParams.push(
+            new Date(startDate + 'T00:00:00').getTime(),
+            new Date(endDate + 'T23:59:59.999').getTime()
+        );
+    }
+
+    const buildWhere = (...extraConds) => {
+        const all = [...baseConds, ...extraConds];
+        return all.length > 0 ? ` WHERE ${all.join(' AND ')}` : '';
+    };
+
+    const totalRow = dbService.query(
+        `SELECT COALESCE(SUM(duration_ms), 0) AS total_ms FROM music${buildWhere()}`,
+        baseParams
+    );
+    const totalMs = totalRow.length > 0 ? Number(totalRow[0].total_ms || 0) : 0;
+
+    // 15-minute slot grouping reduces 300k+ plays to compact numeric buckets while
+    // mapping unambiguously to local calendar midnights across every IANA timezone.
+    const slotRows = dbService.query(
+        `SELECT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts,
+                SUM(COALESCE(duration_ms, 0)) AS sum_ms
+         FROM music${buildWhere('timestamp IS NOT NULL')}
+         GROUP BY slot_ts
+         ORDER BY slot_ts ASC`,
+        baseParams
+    );
+
+    const dailyMap = new Map();
+    for (const r of slotRows) {
+        const d = new Date(r.slot_ts);
+        d.setHours(0, 0, 0, 0);
+        const dayTs = d.getTime();
+        dailyMap.set(dayTs, (dailyMap.get(dayTs) || 0) + Number(r.sum_ms || 0) / 60000);
+    }
+    const dailyMinutes = Array.from(dailyMap.entries(), ([timestamp, duration]) => ({ timestamp, duration }));
+
+    const topArtists = dbService.query(
+        `SELECT artist_name AS name, COUNT(*) AS count
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'artist_name IS NOT NULL', "artist_name != ''")}
+         GROUP BY artist_name
+         ORDER BY count DESC, name ASC
+         LIMIT ?`,
+        [...baseParams, topLimit]
+    ).map(r => [r.name, r.count]);
+
+    const topAlbums = dbService.query(
+        `SELECT album_name AS name, COUNT(*) AS count
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'album_name IS NOT NULL', "album_name != ''")}
+         GROUP BY album_name
+         ORDER BY count DESC, name ASC
+         LIMIT ?`,
+        [...baseParams, topLimit]
+    ).map(r => [r.name, r.count]);
+
+    const topTracks = dbService.query(
+        `SELECT track_name AS name, COALESCE(artist_name, '') AS artist, COUNT(*) AS count
+         FROM music${buildWhere("COALESCE(content_type, 'track') = 'track'", 'track_name IS NOT NULL', "track_name != ''")}
+         GROUP BY track_name, COALESCE(artist_name, '')
+         ORDER BY count DESC, name ASC
+         LIMIT ?`,
+        [...baseParams, topLimit]
+    );
+
+    const topPodcasts = dbService.query(
+        `SELECT COALESCE(NULLIF(artist_name, ''), track_name) AS name, COUNT(*) AS count
+         FROM music${buildWhere("content_type = 'podcast'", "COALESCE(NULLIF(artist_name, ''), track_name) IS NOT NULL", "COALESCE(NULLIF(artist_name, ''), track_name) != ''")}
+         GROUP BY COALESCE(NULLIF(artist_name, ''), track_name)
+         ORDER BY count DESC, name ASC
+         LIMIT ?`,
+        [...baseParams, topLimit]
+    ).map(r => [r.name, r.count]);
+
+    return {
+        totalMs,
+        dailyMinutes,
+        topArtists,
+        topAlbums,
+        topTracks,
+        topPodcasts
+    };
 }
 
 // --- Timeline / General ---

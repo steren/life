@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 
 import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, DiskConflictError, dbService } from '../src/db.js';
@@ -15,6 +16,8 @@ import {
     getCalendarEventsInRange,
     getDataDateBounds,
     getLatestDataDate,
+    getMusicAggregates,
+    getSpatialData,
     getTransactionsPage,
     insertRecord,
     optimizeDatabase,
@@ -22,7 +25,12 @@ import {
     updateRecord
 } from '../src/services/data-repository.js';
 import { CSVParser } from '../src/utils/csv-parser.js';
+import { getCurrencyDecimals, minorUnitsToMajor, parseMinorUnits } from '../src/utils/currency.js';
+import { parseFlexibleTimestamp } from '../src/utils/date-parser.js';
+import { formatLocalDate } from '../src/utils/day-range.js';
+import { decodeImportBytes, decodeTextBytes } from '../src/utils/file-decoder.js';
 import { escapeHtml } from '../src/utils/html.js';
+import { expandRecurringEvent } from '../src/utils/rrule.js';
 import { extractIsoOffsetMinutes, recordedStartOfDayMs, resolveZonedDateTime } from '../src/utils/timezone.js';
 import { isSupportedArchiveEntry } from '../src/utils/archive-filter.js';
 
@@ -492,5 +500,272 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         assert.strictEqual(exportCode, 0);
         const exportedWater = decoder.decode(files.get('/virtual/out/water_daily.jsonl')).trim();
         assert.strictEqual(JSON.parse(exportedWater).date, '2025-06-01');
+    });
+
+    it('skips real-world CSV metadata preambles, decompresses .gz streams, and decodes UTF-16LE / Windows-1252', async () => {
+        await dbService.connectBytes(null);
+
+        const realPgeGreenButton = [
+            'Name,JANE DOE',
+            'Address,"123 MAIN ST, SAN FRANCISCO CA"',
+            'Account Number,9876543210',
+            'Service,Electric',
+            '',
+            'TYPE,DATE,START TIME,END TIME,USAGE (kWh),COST,NOTES',
+            'Electric usage,2025-07-01,8:00,8:59,1.25,$0.42,',
+            'Electric usage,2025-07-01,13:00,13:59,-2.50,-$0.30,Solar net export'
+        ].join('\r\n');
+
+        const pgeRes = await DataImporter.import('pge_electric_interval_data.csv', realPgeGreenButton);
+        assert.strictEqual(pgeRes.success, 2);
+        const elecRows = dbService.query('SELECT grid_import_kwh, grid_export_kwh, cost_usd FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(elecRows.length, 2);
+        assert.strictEqual(elecRows[0].grid_import_kwh, 1.25);
+        assert.strictEqual(elecRows[0].grid_export_kwh, 0);
+        assert.strictEqual(elecRows[1].grid_import_kwh, 0);
+        assert.strictEqual(elecRows[1].grid_export_kwh, 2.5);
+
+        // .csv.gz support via DecompressionStream('gzip')
+        assert.strictEqual(isSupportedArchiveEntry('Takeout/flume.csv.gz'), true);
+        assert.strictEqual(isSupportedArchiveEntry('Photos/IMG_001.jpg.gz'), false);
+        assert.strictEqual(isSupportedArchiveEntry('backup.tar.gz'), false);
+
+        const gzBytes = new Uint8Array(zlib.gzipSync('datetime,liters\n2025-08-01 00:00:00,333.0\n'));
+        const decodedGz = await decodeImportBytes(gzBytes, 'flume.csv.gz');
+        assert.strictEqual(decodedGz.filename, 'flume.csv');
+        assert.match(decodedGz.text, /333\.0/);
+
+        // UTF-16LE with BOM (FF FE)
+        const utf16Sample = 'Spot,City\nBlue Hole,Belize';
+        const utf16LeBytes = new Uint8Array(2 + utf16Sample.length * 2);
+        utf16LeBytes[0] = 0xff;
+        utf16LeBytes[1] = 0xfe;
+        for (let i = 0; i < utf16Sample.length; i++) {
+            const code = utf16Sample.charCodeAt(i);
+            utf16LeBytes[2 + i * 2] = code & 0xff;
+            utf16LeBytes[2 + i * 2 + 1] = code >> 8;
+        }
+        assert.strictEqual(decodeTextBytes(utf16LeBytes), utf16Sample);
+
+        // Windows-1252 bytes: "Café €12" -> C a f 0xE9 ' ' 0x80 1 2
+        const win1252Bytes = new Uint8Array([0x43, 0x61, 0x66, 0xe9, 0x20, 0x80, 0x31, 0x32]);
+        assert.strictEqual(decodeTextBytes(win1252Bytes), 'Café €12');
+    });
+
+    it('parses deterministic timestamps across engines and rejects impossible calendar dates', () => {
+        const singleDigitHour = parseFlexibleTimestamp('2025-04-10 8:05');
+        assert.strictEqual(singleDigitHour, new Date(2025, 3, 10, 8, 5, 0, 0).getTime());
+
+        const cronometerZeroAm = parseFlexibleTimestamp('2025-04-10 00:00 AM');
+        assert.strictEqual(cronometerZeroAm, new Date(2025, 3, 10, 0, 0, 0, 0).getTime());
+
+        const twelvePm = parseFlexibleTimestamp('2025-04-10 12:30 PM');
+        assert.strictEqual(twelvePm, new Date(2025, 3, 10, 12, 30, 0, 0).getTime());
+
+        const usSlash = parseFlexibleTimestamp('04/10/2025');
+        assert.strictEqual(usSlash, new Date(2025, 3, 10, 0, 0, 0, 0).getTime());
+
+        const isoOffset = parseFlexibleTimestamp('2025-01-07T08:28:43-08:00');
+        assert.strictEqual(isoOffset, Date.UTC(2025, 0, 7, 16, 28, 43));
+
+        assert.ok(Number.isNaN(parseFlexibleTimestamp('2025-02-31')));
+        assert.ok(Number.isNaN(parseFlexibleTimestamp('2025-13-01 10:00')));
+    });
+
+    it('handles multi-currency ISO 4217 minor-unit exponents, accounting formats, and currency-aware account fallback', async () => {
+        assert.strictEqual(getCurrencyDecimals('USD'), 2);
+        assert.strictEqual(getCurrencyDecimals('EUR'), 2);
+        assert.strictEqual(getCurrencyDecimals('JPY'), 0);
+        assert.strictEqual(getCurrencyDecimals('KWD'), 3);
+
+        assert.strictEqual(parseMinorUnits('($1,234.56)', 'USD'), -123456);
+        assert.strictEqual(parseMinorUnits('1.234,56-', 'EUR'), -123456);
+        assert.strictEqual(parseMinorUnits('¥15,800', 'JPY'), 15800);
+        assert.strictEqual(parseMinorUnits('12.345', 'KWD'), 12345);
+        assert.strictEqual(minorUnitsToMajor(15800, 'JPY'), 15800);
+        assert.strictEqual(minorUnitsToMajor(12345, 'KWD'), 12.345);
+
+        await dbService.connectBytes(null);
+        dbService.query(
+            'INSERT INTO accounts (name, type, currency, balance_cents, source) VALUES (?, ?, ?, ?, ?)',
+            ['US Checking', 'checking', 'USD', 50000, 'sfcu']
+        );
+
+        const eurCsv = [
+            'Account Number,Post Date,Description,Debit,Credit,Status,Balance,Currency',
+            ',05/12/2025,Boulangerie Paris,(14.50),,Posted,"1.250,00",EUR'
+        ].join('\n');
+
+        const res = await DataImporter.import('paris-bank.csv', eurCsv);
+        assert.strictEqual(res.success, 1);
+        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM account_balances')[0].c, 1);
+
+        const accounts = dbService.query('SELECT id, name, currency, balance_cents FROM accounts ORDER BY id ASC');
+        assert.strictEqual(accounts.length, 2, 'EUR transaction must not attach to existing USD account');
+        assert.strictEqual(accounts[1].currency, 'EUR');
+        assert.strictEqual(accounts[1].balance_cents, 125000);
+
+        const tx = dbService.query('SELECT account_id, amount_cents, currency FROM transactions')[0];
+        assert.strictEqual(tx.account_id, accounts[1].id);
+        assert.strictEqual(tx.amount_cents, -1450);
+        assert.strictEqual(tx.currency, 'EUR');
+    });
+
+    it('computes SQL music aggregates and uniform multi-year spatial stride samples without full-table bias', async () => {
+        await dbService.connectBytes(null);
+
+        const baseTs = new Date(2025, 0, 1, 12, 0, 0).getTime();
+        dbService.query('BEGIN TRANSACTION');
+        for (let i = 0; i < 100; i++) {
+            dbService.query(
+                'INSERT INTO location (timestamp, lat, lng, source) VALUES (?, ?, ?, ?)',
+                [baseTs + i * 86400000, 37.0 + i * 0.01, -122.0, 'gps']
+            );
+        }
+        dbService.query(
+            'INSERT INTO music (timestamp, content_type, track_name, artist_name, album_name, duration_ms, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [baseTs, 'track', 'Veridis Quo', 'Daft Punk', 'Discovery', 345000, 'spotify']
+        );
+        dbService.query(
+            'INSERT INTO music (timestamp, content_type, track_name, artist_name, album_name, duration_ms, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [baseTs + 3600000, 'track', 'Veridis Quo', 'Daft Punk', 'Discovery', 345000, 'spotify']
+        );
+        dbService.query(
+            'INSERT INTO music (timestamp, content_type, track_name, artist_name, album_name, duration_ms, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [baseTs + 7200000, 'podcast', 'Ep 42', 'Syntax', null, 1800000, 'spotify']
+        );
+        dbService.query('COMMIT');
+
+        const sampled = getSpatialData('location', null, null, 10);
+        assert.strictEqual(sampled.length, 10);
+        const sampledTimestamps = sampled.map(r => r.timestamp).sort((a, b) => a - b);
+        assert.strictEqual(sampledTimestamps[0], baseTs, 'Uniform sample includes earliest timestamp');
+        assert.strictEqual(sampledTimestamps[sampledTimestamps.length - 1], baseTs + 99 * 86400000, 'Uniform sample includes latest timestamp');
+
+        const musicAgg = getMusicAggregates(null, null, 10);
+        assert.strictEqual(musicAgg.totalMs, 2490000);
+        assert.deepStrictEqual(musicAgg.topArtists, [['Daft Punk', 2]]);
+        assert.deepStrictEqual(musicAgg.topAlbums, [['Discovery', 2]]);
+        assert.strictEqual(musicAgg.topTracks[0].name, 'Veridis Quo');
+        assert.strictEqual(musicAgg.topTracks[0].count, 2);
+        assert.deepStrictEqual(musicAgg.topPodcasts, [['Syntax', 1]]);
+        assert.strictEqual(musicAgg.dailyMinutes.length, 1);
+    });
+
+    it('expands RFC 5545 ordinal BYDAY rules (2TU, -1FR, yearly 4TH) and exits immediately on unsupported FREQ', () => {
+        // 2nd Tuesday of every month starting Jan 14, 2025 10:00 UTC -> Jan 14, Feb 11, Mar 11
+        const secondTuesday = expandRecurringEvent(
+            {
+                timestamp: Date.UTC(2025, 0, 14, 10, 0, 0),
+                end_timestamp: Date.UTC(2025, 0, 14, 11, 0, 0),
+                rrule: 'FREQ=MONTHLY;BYDAY=2TU;COUNT=3',
+                tzid: 'UTC'
+            },
+            Date.UTC(2025, 0, 1),
+            Date.UTC(2025, 3, 1)
+        );
+        assert.deepStrictEqual(
+            secondTuesday.map(e => new Date(e.timestamp).toISOString().slice(0, 10)),
+            ['2025-01-14', '2025-02-11', '2025-03-11']
+        );
+
+        // Last Friday of every month (-1FR): Jan 31, Feb 28, Mar 28, 2025
+        const lastFriday = expandRecurringEvent(
+            {
+                timestamp: Date.UTC(2025, 0, 31, 9, 0, 0),
+                rrule: 'FREQ=MONTHLY;BYDAY=-1FR;COUNT=3',
+                tzid: 'UTC'
+            },
+            Date.UTC(2025, 0, 1),
+            Date.UTC(2025, 3, 1)
+        );
+        assert.deepStrictEqual(
+            lastFriday.map(e => new Date(e.timestamp).toISOString().slice(0, 10)),
+            ['2025-01-31', '2025-02-28', '2025-03-28']
+        );
+
+        // 4th Thursday of November (US Thanksgiving, all-day local midnight per ICSParser): 2025-11-27 and 2026-11-26
+        const thanksgiving = expandRecurringEvent(
+            {
+                timestamp: new Date(2025, 10, 27, 0, 0, 0).getTime(),
+                all_day: 1,
+                rrule: 'FREQ=YEARLY;BYMONTH=11;BYDAY=4TH;COUNT=2'
+            },
+            new Date(2025, 0, 1, 0, 0, 0).getTime(),
+            new Date(2026, 11, 31, 23, 59, 59).getTime()
+        );
+        assert.deepStrictEqual(
+            thanksgiving.map(e => formatLocalDate(e.timestamp)),
+            ['2025-11-27', '2026-11-26']
+        );
+
+        // Unsupported FREQ=HOURLY returns fast without spinning
+        const unsupported = expandRecurringEvent(
+            { timestamp: Date.UTC(2025, 0, 1, 9, 0, 0), rrule: 'FREQ=HOURLY' },
+            Date.UTC(2025, 0, 1),
+            Date.UTC(2025, 0, 2)
+        );
+        assert.strictEqual(unsupported.length, 1);
+    });
+
+    it('runs transactional versioned schema migrations with atomic rollback and verifies full Service Worker precache coverage', async () => {
+        await dbService.connectBytes(null);
+        assert.strictEqual(dbService.getUserVersion(), 1);
+
+        const applied = dbService.runSchemaMigrations({
+            targetVersion: 2,
+            migrations: {
+                2(svc) {
+                    svc.driver.run('ALTER TABLE weight ADD COLUMN bmi REAL');
+                }
+            }
+        });
+        assert.strictEqual(applied, 1);
+        assert.strictEqual(dbService.getUserVersion(), 2);
+        assert.ok(dbService.query('PRAGMA table_info("weight")').some(c => c.name === 'bmi'));
+
+        // Failing migration v3 must roll back atomically and leave user_version at 2
+        assert.throws(() => {
+            dbService.runSchemaMigrations({
+                targetVersion: 3,
+                migrations: {
+                    3(svc) {
+                        svc.driver.run("INSERT INTO weight (timestamp, weight_kg, source) VALUES (1735689600000, 70.0, 'mig-test')");
+                        svc.driver.run('INVALID SQL SYNTAX THAT FAILS');
+                    }
+                }
+            });
+        });
+        assert.strictEqual(dbService.getUserVersion(), 2);
+        assert.strictEqual(dbService.query("SELECT COUNT(*) AS c FROM weight WHERE source = 'mig-test'")[0].c, 0);
+
+        // Verify sw.js parses as a valid classic script AND precaches every browser runtime asset
+        const root = path.resolve(import.meta.dirname, '..');
+        const swSource = fs.readFileSync(path.join(root, 'sw.js'), 'utf-8');
+        const extractPrecache = new Function(`${swSource}\nreturn PRECACHE_URLS;`);
+        const precacheSet = new Set(extractPrecache());
+
+        for (const topFile of ['./index.html', './manifest.webmanifest', './app.css', './app.js']) {
+            assert.ok(precacheSet.has(topFile), `sw.js PRECACHE_URLS must include ${topFile}`);
+        }
+
+        const walkBrowserFiles = (relDir) => {
+            const absDir = path.join(root, relDir);
+            for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+                const childRel = `${relDir}/${entry.name}`;
+                if (entry.isDirectory()) {
+                    walkBrowserFiles(childRel);
+                } else if (
+                    !entry.name.endsWith('.test.js') &&
+                    !entry.name.endsWith('.md') &&
+                    childRel !== 'src/utils/cli-host.js'
+                ) {
+                    assert.ok(precacheSet.has(`./${childRel}`), `sw.js PRECACHE_URLS missing ./${childRel}`);
+                }
+            }
+        };
+        walkBrowserFiles('src');
+        walkBrowserFiles('themes');
+        walkBrowserFiles('vendor');
     });
 });

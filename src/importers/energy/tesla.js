@@ -1,4 +1,5 @@
 import { BaseImporter } from '../base-importer.js';
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 export class TeslaImporter extends BaseImporter {
     static get source() {
@@ -15,7 +16,7 @@ export class TeslaImporter extends BaseImporter {
         const timeStr = row['Date time'];
         if (!timeStr) return null;
 
-        const isoTime = new Date(timeStr).getTime();
+        const isoTime = parseFlexibleTimestamp(timeStr);
         if (Number.isNaN(isoTime)) return null;
 
         const data = {

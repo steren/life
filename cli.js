@@ -2,6 +2,7 @@ import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, dbService } from './src/db.js';
 import { DataImporter } from './src/services/data-importer.js';
 import { rollbackImportBatch } from './src/services/data-repository.js';
 import { isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from './src/utils/archive-filter.js';
+import { decodeImportBytes } from './src/utils/file-decoder.js';
 import {
     applyExitCode,
     baseName,
@@ -41,11 +42,12 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
 }
 
 async function processFile(host, filePath, options = {}) {
-    const content = await host.readText(filePath);
-    const filename = baseName(filePath);
+    const rawBytes = await host.readBytes(filePath);
+    const rawName = baseName(filePath);
+    const { filename, text } = await decodeImportBytes(rawBytes, rawName);
 
-    const result = await DataImporter.import(filename, content, options);
-    console.log(result.message || `Processed ${filename}`);
+    const result = await DataImporter.import(filename, text, options);
+    console.log(result.message || `Processed ${rawName}`);
     return result.errors || 0;
 }
 

@@ -1,12 +1,6 @@
 import { BaseImporter } from '../base-importer.js';
-
-function parseCents(value) {
-    if (value === undefined || value === null || value === '') return null;
-    const cleaned = value.toString().replace(/[$,\s]/g, '');
-    if (!cleaned) return null;
-    const parsed = parseFloat(cleaned);
-    return Number.isNaN(parsed) ? null : Math.round(parsed * 100);
-}
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
+import { parseMinorUnits } from '../../utils/currency.js';
 
 export class SfcuImporter extends BaseImporter {
     static get source() {
@@ -23,28 +17,32 @@ export class SfcuImporter extends BaseImporter {
         const dateStr = row['Post Date'];
         if (!dateStr) return null;
 
-        const isoDate = new Date(dateStr).getTime();
+        const isoDate = parseFlexibleTimestamp(dateStr);
         if (Number.isNaN(isoDate)) return null;
 
         const description = row['Description'];
+        const currency = ((row['Currency'] && row['Currency'].toString().trim()) || 'USD').toUpperCase();
 
         let amountCents = 0;
         if (row['Debit']) {
-            const debit = parseCents(row['Debit']);
+            const debit = parseMinorUnits(row['Debit'], currency);
             if (debit === null) return null;
-            amountCents = -debit;
+            amountCents = -Math.abs(debit);
         } else if (row['Credit']) {
-            const credit = parseCents(row['Credit']);
+            const credit = parseMinorUnits(row['Credit'], currency);
             if (credit === null) return null;
             amountCents = credit;
+        } else if (row['Amount']) {
+            const amt = parseMinorUnits(row['Amount'], currency);
+            if (amt === null) return null;
+            amountCents = amt;
         }
 
-        const balanceCents = parseCents(row['Balance']);
+        const balanceCents = parseMinorUnits(row['Balance'], currency);
         const accountNumber = row['Account Number'] ? row['Account Number'].toString().trim() || null : null;
         const checkId = row['Check'] ? row['Check'].toString().trim() || null : null;
         const status = row['Status'] ? row['Status'].toString().trim() || null : null;
         const category = row['Category'] ? row['Category'].toString().trim() || null : null;
-        const currency = (row['Currency'] && row['Currency'].toString().trim()) || 'USD';
 
         return {
             table: 'transactions',

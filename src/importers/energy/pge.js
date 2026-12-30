@@ -1,5 +1,6 @@
 import { BaseImporter } from '../base-importer.js';
 import { extractDateKey } from '../../utils/day-range.js';
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 export class PgeImporter extends BaseImporter {
     static get source() {
@@ -18,19 +19,31 @@ export class PgeImporter extends BaseImporter {
         const type = row['TYPE'] || row['Type'];
 
         if (type === 'Electric usage') {
-            const dateStr = row['DATE'];
-            const timeStr = row['START TIME'];
+            const dateStr = row['DATE'] || row['Date'];
+            const timeStr = row['START TIME'] || row['Start Time'];
             if (!dateStr || !timeStr) return null;
 
-            const isoTime = new Date(`${dateStr} ${timeStr}`).getTime();
+            const isoTime = parseFlexibleTimestamp(`${dateStr} ${timeStr}`);
             if (Number.isNaN(isoTime)) return null;
-            const costStr = (row['COST'] || '').replace(/[$,]/g, '');
+            const costStr = (row['COST'] || row['Cost'] || '').replace(/[$,]/g, '');
+
+            let importKwh = 0;
+            let exportKwh = 0;
+            if ('IMPORT (kWh)' in row || 'EXPORT (kWh)' in row) {
+                importKwh = parseFloat(row['IMPORT (kWh)']) || 0;
+                exportKwh = parseFloat(row['EXPORT (kWh)']) || 0;
+            } else if ('USAGE (kWh)' in row || 'USAGE' in row) {
+                const net = parseFloat(row['USAGE (kWh)'] ?? row['USAGE']) || 0;
+                if (net >= 0) importKwh = net;
+                else exportKwh = Math.abs(net);
+            }
+
             return {
                 table: 'electricity_hourly',
                 data: {
                     timestamp: isoTime,
-                    grid_import_kwh: parseFloat(row['IMPORT (kWh)']) || 0,
-                    grid_export_kwh: parseFloat(row['EXPORT (kWh)']) || 0,
+                    grid_import_kwh: importKwh,
+                    grid_export_kwh: exportKwh,
                     cost_usd: parseFloat(costStr) || 0
                 }
             };

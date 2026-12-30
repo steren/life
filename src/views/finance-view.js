@@ -2,6 +2,7 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
 import { parseLocalDate, shiftLocalDays } from '../utils/day-range.js';
+import { minorUnitsToMajor } from '../utils/currency.js';
 import { escapeHtml } from '../utils/html.js';
 
 const TX_PAGE_SIZE = 50;
@@ -183,7 +184,9 @@ export class FinanceView extends DataView {
                 }
                 const point = { timestamp: dayTs };
                 for (const cur of currencyList) {
-                    point[`bal_${cur}`] = sumsByCur[cur] !== undefined ? Math.round(sumsByCur[cur]) / 100 : null;
+                    point[`bal_${cur}`] = sumsByCur[cur] !== undefined
+                        ? minorUnitsToMajor(Math.round(sumsByCur[cur]), cur)
+                        : null;
                 }
                 chartData.push(point);
             }
@@ -242,9 +245,9 @@ export class FinanceView extends DataView {
             tbody.innerHTML = transactions.map(t => {
                 const date = escapeHtml(new Date(t.timestamp).toLocaleDateString());
                 const desc = escapeHtml(t.description || 'Unknown');
-                const amount = Number(t.amount_cents || 0) / 100;
-                const amountClass = amount >= 0 ? '' : 'accent-color';
                 const currency = (t.currency || 'USD').toUpperCase();
+                const amount = minorUnitsToMajor(t.amount_cents, currency);
+                const amountClass = amount >= 0 ? '' : 'accent-color';
 
                 return `
                     <tr>
@@ -283,7 +286,7 @@ export class FinanceView extends DataView {
         }
         const ordered = Array.from(currencyMap.keys()).sort((a, b) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)));
         el.textContent = ordered
-            .map(cur => this.formatCurrency((currencyMap.get(cur) || 0) / 100, cur))
+            .map(cur => this.formatCurrency(minorUnitsToMajor(currencyMap.get(cur) || 0, cur), cur))
             .join(' + ');
     }
 

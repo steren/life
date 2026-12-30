@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
 import { escapeHtml } from '../utils/html.js';
 import { isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
+import { decodeImportBytes } from '../utils/file-decoder.js';
 import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 
 function createImportWorkerBridge() {
@@ -286,7 +287,7 @@ export class ImportView extends HTMLElement {
 
                         filesToProcess.push({
                             name: entry.name,
-                            text: () => entry.async('string')
+                            bytes: () => entry.async('uint8array')
                         });
                         extractedCount++;
                     }
@@ -326,19 +327,22 @@ export class ImportView extends HTMLElement {
                 }
 
                 try {
-                    const text = await file.text();
+                    const rawBytes = typeof file.bytes === 'function'
+                        ? await file.bytes()
+                        : new Uint8Array(await file.arrayBuffer());
+                    const { filename: effectiveName, text } = await decodeImportBytes(rawBytes, file.name);
                     let result;
                     if (workerBridge) {
                         try {
-                            const parsed = await workerBridge.parse(file.name, text, options);
+                            const parsed = await workerBridge.parse(effectiveName, text, options);
                             result = parsed.abortedResult
                                 ? parsed.abortedResult
-                                : await DataImporter.commitParsedImport(file.name, parsed, options);
+                                : await DataImporter.commitParsedImport(effectiveName, parsed, options);
                         } catch {
-                            result = await DataImporter.import(file.name, text, options);
+                            result = await DataImporter.import(effectiveName, text, options);
                         }
                     } else {
-                        result = await DataImporter.import(file.name, text, options);
+                        result = await DataImporter.import(effectiveName, text, options);
                     }
 
                     logItem.insertAdjacentHTML('beforeend', `<div class="${result.success > 0 ? 'import-log-success' : 'import-log-warning'} import-log-item">

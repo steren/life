@@ -446,14 +446,23 @@ export class DataImporter {
             return created[0].id;
         }
 
-        const fallback = dbService.query('SELECT id FROM accounts ORDER BY id ASC LIMIT 1');
+        const txCurrency = (tx.currency || 'USD').toUpperCase();
+        const fallback = dbService.query(
+            `SELECT id FROM accounts WHERE UPPER(IFNULL(currency, 'USD')) = ? ORDER BY CASE WHEN IFNULL(source, '') = ? THEN 0 ELSE 1 END, id ASC LIMIT 1`,
+            [txCurrency, src]
+        );
         if (fallback.length > 0) {
             return fallback[0].id;
         }
 
+        const anyAccounts = dbService.query('SELECT COUNT(*) AS count FROM accounts');
+        const defaultName = (anyAccounts[0]?.count > 0 && txCurrency !== 'USD')
+            ? `Checking (${txCurrency})`
+            : 'Checking';
+
         dbService.query(
             'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-            ['Checking', 'checking', tx.currency || 'USD', tx.balance_cents ?? 0, batchId, tx.source || null]
+            [defaultName, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
         );
         const created = dbService.query('SELECT last_insert_rowid() AS id');
         return created[0].id;

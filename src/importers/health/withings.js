@@ -1,6 +1,7 @@
 import { BaseImporter } from '../base-importer.js';
 import { extractDateKey } from '../../utils/day-range.js';
 import { extractIsoOffsetMinutes } from '../../utils/timezone.js';
+import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 const KNOWN_ACTIVITY_DATA_KEYS = new Set([
     'calories', 'manual_calories', 'distance', 'manual_distance',
@@ -60,11 +61,14 @@ export class WithingsImporter extends BaseImporter {
                 const activityType = row['Activity type'];
 
                 if (activityType && activityType !== 'Multi Sport') {
+                    const startTs = parseFlexibleTimestamp(row.from);
+                    const endTs = parseFlexibleTimestamp(row.to);
+                    if (Number.isNaN(startTs)) return null;
                     return {
                         table: 'activities',
                         data: {
-                            timestamp: new Date(row.from).getTime(),
-                            end_timestamp: new Date(row.to).getTime(),
+                            timestamp: startTs,
+                            end_timestamp: Number.isNaN(endTs) ? null : endTs,
                             type: activityType,
                             calories_kcal: parseFloat(data.calories || data.manual_calories || 0),
                             distance_meters: parseFloat(data.distance || data.manual_distance || 0),
@@ -102,10 +106,12 @@ export class WithingsImporter extends BaseImporter {
 
         // 3. Blood Pressure & Heart Rate
         if ('Systolic' in row && 'Diastolic' in row && (row.Systolic || row.Diastolic || row['Heart rate'])) {
+            const ts = parseFlexibleTimestamp(row.Date);
+            if (Number.isNaN(ts)) return null;
             return {
                 table: 'heart',
                 data: {
-                    timestamp: new Date(row.Date).getTime(),
+                    timestamp: ts,
                     systolic_mmhg: row.Systolic ? parseInt(row.Systolic, 10) : null,
                     diastolic_mmhg: row.Diastolic ? parseInt(row.Diastolic, 10) : null,
                     heart_rate_bpm: row['Heart rate'] ? parseInt(row['Heart rate'], 10) : null,
@@ -117,10 +123,12 @@ export class WithingsImporter extends BaseImporter {
 
         // 4. Height
         if ('Height (m)' in row && row['Height (m)']) {
+            const ts = parseFlexibleTimestamp(row.Date);
+            if (Number.isNaN(ts)) return null;
             return {
                 table: 'height',
                 data: {
-                    timestamp: new Date(row.Date).getTime(),
+                    timestamp: ts,
                     height_m: parseFloat(row['Height (m)']),
                     note: row.Comments ? row.Comments.trim() : null
                 }
@@ -129,10 +137,12 @@ export class WithingsImporter extends BaseImporter {
 
         // 5. Weight
         if ('Weight (kg)' in row && row['Weight (kg)']) {
+            const ts = parseFlexibleTimestamp(row.Date);
+            if (Number.isNaN(ts)) return null;
             return {
                 table: 'weight',
                 data: {
-                    timestamp: new Date(row.Date).getTime(),
+                    timestamp: ts,
                     weight_kg: parseFloat(row['Weight (kg)']),
                     fat_mass_kg: parseFloat(row['Fat mass (kg)'] || 0),
                     bone_mass_kg: parseFloat(row['Bone mass (kg)'] || 0),
@@ -151,8 +161,12 @@ export class WithingsImporter extends BaseImporter {
             const awake = parseInt(row['awake (s)'] || 0, 10);
             let totalSeconds = light + deep + rem;
 
-            if (totalSeconds === 0 && row.from && row.to) {
-                const intervalSeconds = (new Date(row.to).getTime() - new Date(row.from).getTime()) / 1000;
+            const startTs = parseFlexibleTimestamp(row.from);
+            const endTs = parseFlexibleTimestamp(row.to);
+            if (Number.isNaN(endTs)) return null;
+
+            if (totalSeconds === 0 && !Number.isNaN(startTs)) {
+                const intervalSeconds = (endTs - startTs) / 1000;
                 if (intervalSeconds > 0) {
                     totalSeconds = Math.round(intervalSeconds) - awake;
                 }
@@ -162,8 +176,8 @@ export class WithingsImporter extends BaseImporter {
                 return {
                     table: 'sleep',
                     data: {
-                        timestamp: new Date(row.to).getTime(),
-                        start_timestamp: new Date(row.from).getTime(),
+                        timestamp: endTs,
+                        start_timestamp: Number.isNaN(startTs) ? null : startTs,
                         duration_hours: parseFloat((totalSeconds / 3600).toFixed(2)),
                         light_seconds: light,
                         deep_seconds: deep,
@@ -187,10 +201,12 @@ export class WithingsImporter extends BaseImporter {
 
         // 7. Body Temperature
         if ('value (°C)' in row && row['value (°C)']) {
+            const ts = parseFlexibleTimestamp(row.date);
+            if (Number.isNaN(ts)) return null;
             return {
                 table: 'body_temperature',
                 data: {
-                    timestamp: new Date(row.date).getTime(),
+                    timestamp: ts,
                     temperature_c: parseFloat(row['value (°C)'])
                 }
             };
