@@ -57,6 +57,16 @@ test('SgImporter (Société Générale)', async (t) => {
         const sepaMapped = SgImporter.mapRow(rows[4], { rows });
         assert.strictEqual(sepaMapped.data.amount_cents, -6890);
         assert.strictEqual(sepaMapped.data.category, 'Direct Debit');
+
+        // Uses "Détail de l'écriture" directly as description even when it doesn't start with "Libellé",
+        // and detects Google Sheets SG CSV exports using "Date" + "Détail de l'écriture"
+        const sheetRows = CSVParser.parse([
+            "Date,Libellé,Détail de l'écriture,Montant de l'opération,Devise",
+            '2025-10-14,VIREMENT RECU,EMPLOYEUR PAIE OCTOBRE,2800.00,EUR'
+        ].join('\n'));
+        assert.strictEqual(SgImporter.detect(sheetRows), true);
+        const sheetMapped = SgImporter.mapRow(sheetRows[0], { rows: sheetRows });
+        assert.strictEqual(sheetMapped.data.description, 'EMPLOYEUR PAIE OCTOBRE');
     });
 
     await t.test('merges overlapping SG exports across 16-digit and 11-digit account formats with exact EUR running balances', async () => {

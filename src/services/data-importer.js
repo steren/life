@@ -119,6 +119,7 @@ export class DataImporter {
                 return {
                     abortedResult: {
                         success: 0,
+                        validRows: 0,
                         skipped: 0,
                         errors: mapped.errorCount,
                         errorDetails: mapped.errorDetails || [],
@@ -126,6 +127,22 @@ export class DataImporter {
                         importerName: 'CustomCsvMapper',
                         importerSource: mapped.source,
                         message: 'No valid rows matched the selected column mapping.'
+                    }
+                };
+            }
+
+            if (mapped.errorCount > 0 && !options.skipInvalidRows) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        validRows: mapped.items.length,
+                        skipped: 0,
+                        errors: mapped.errorCount,
+                        errorDetails: mapped.errorDetails || [],
+                        reason: 'row_errors_aborted',
+                        importerName: 'CustomCsvMapper',
+                        importerSource: mapped.source,
+                        message: `Not imported (0 rows written) — ${mapped.errorCount.toLocaleString()} row${mapped.errorCount === 1 ? ' has an error' : 's have errors'} (${mapped.items.length.toLocaleString()} valid row${mapped.items.length === 1 ? '' : 's'} ready).`
                     }
                 };
             }
@@ -141,7 +158,8 @@ export class DataImporter {
                 importerSource: mapped.source,
                 sha256,
                 itemsByTable: { [mapped.table]: mapped.items },
-                errorCount: mapped.errorCount,
+                errorCount: 0,
+                skippedInvalidRows: mapped.errorCount || 0,
                 errorDetails: mapped.errorDetails || []
             };
         }
@@ -315,12 +333,33 @@ export class DataImporter {
             }
         }
 
+        if (errorCount > 0 && !options.skipInvalidRows) {
+            const validRows = Object.entries(itemsByTable).reduce(
+                (sum, [tbl, list]) => sum + (tbl.startsWith('_') ? 0 : (Array.isArray(list) ? list.length : 0)),
+                0
+            );
+            return {
+                abortedResult: {
+                    success: 0,
+                    validRows,
+                    skipped: 0,
+                    errors: errorCount,
+                    errorDetails,
+                    reason: 'row_errors_aborted',
+                    importerName: ImporterClass.name,
+                    importerSource: ImporterClass.source || source || null,
+                    message: `Not imported (0 rows written) — ${errorCount.toLocaleString()} row${errorCount === 1 ? ' has an error' : 's have errors'} (${validRows.toLocaleString()} valid row${validRows === 1 ? '' : 's'} ready).`
+                }
+            };
+        }
+
         return {
             importerName: ImporterClass.name,
             importerSource: ImporterClass.source || source || null,
             sha256,
             itemsByTable,
-            errorCount,
+            errorCount: 0,
+            skippedInvalidRows: errorCount,
             errorDetails
         };
     }
@@ -364,6 +403,7 @@ export class DataImporter {
 
         const { importerName, importerSource, sha256, itemsByTable } = parsed;
         let errorCount = parsed.errorCount || 0;
+        let skippedInvalidRows = parsed.skippedInvalidRows || 0;
         const errorDetails = Array.isArray(parsed.errorDetails)
             ? parsed.errorDetails.slice(0, MAX_ERROR_DETAILS)
             : [];
@@ -744,6 +784,27 @@ export class DataImporter {
                 successCount += this._attachSleepStageRuns(sleepStageRunPayloads, scope);
             }
 
+            if (errorCount > 0 && !options.skipInvalidRows) {
+                dbService.query('ROLLBACK');
+                return {
+                    batchId: null,
+                    importerName,
+                    importerSource,
+                    success: 0,
+                    validRows: successCount,
+                    skipped: 0,
+                    errors: errorCount,
+                    errorDetails,
+                    reason: 'row_errors_aborted',
+                    message: `Not imported (0 rows written) — ${errorCount.toLocaleString()} row${errorCount === 1 ? ' has an error' : 's have errors'} (${successCount.toLocaleString()} valid row${successCount === 1 ? '' : 's'} ready).`
+                };
+            }
+
+            if (errorCount > 0 && options.skipInvalidRows) {
+                skippedInvalidRows += errorCount;
+                errorCount = 0;
+            }
+
             if (batchId !== null) {
                 scope.run(
                     'UPDATE import_batches SET rows_processed = ?, errors_count = ? WHERE id = ?',
@@ -764,15 +825,20 @@ export class DataImporter {
             dbService.notifyModification();
         }
 
+        const skipInvalidMsg = skippedInvalidRows > 0
+            ? ` (${skippedInvalidRows.toLocaleString()} invalid row${skippedInvalidRows === 1 ? '' : 's'} skipped)`
+            : '';
+
         return {
             batchId,
             importerName,
             importerSource,
             success: successCount,
             skipped: skippedCount,
+            skippedInvalidRows,
             errors: errorCount,
             errorDetails,
-            message: `Type: ${importerName}. Processed: ${successCount}. Errors: ${errorCount}`
+            message: `Type: ${importerName}. Processed: ${successCount}.${skipInvalidMsg} Errors: ${errorCount}`
         };
     }
 

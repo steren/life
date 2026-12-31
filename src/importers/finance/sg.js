@@ -132,12 +132,13 @@ export class SgImporter extends BaseImporter {
 
         const normKeys = Object.keys(first).map(normalizeHeader);
         const hasDateOp = normKeys.some(k => k === "date de l'operation" || k === 'date operation');
+        const hasGenericDateWithSgDetail = normKeys.includes('date') && normKeys.includes("detail de l'ecriture");
         const hasLibelle = normKeys.includes('libelle');
         const hasDetailOrMontant = normKeys.some(
             k => k === "detail de l'ecriture" || k.startsWith("montant de l'operation") || k.startsWith('montant(')
         );
 
-        return hasDateOp && hasLibelle && hasDetailOrMontant;
+        return (hasDateOp || hasGenericDateWithSgDetail) && hasLibelle && hasDetailOrMontant;
     }
 
     static detectConfidence(rows, context = {}) {
@@ -148,31 +149,39 @@ export class SgImporter extends BaseImporter {
         if (!row || typeof row !== 'object') return null;
 
         const getField = buildRowFieldAccessor(row);
-        const dateStr = getField(["date de l'operation", 'date operation', 'date']);
-        if (!dateStr) return null;
+        const rawDate = getField(["date de l'operation", 'date operation', 'date']);
+        const dateStr = rawDate !== undefined && rawDate !== null ? String(rawDate).trim() : '';
+        const rawMontant = getField(["montant de l'operation", 'montant(', 'montant']);
+        const montantStr = rawMontant !== undefined && rawMontant !== null ? String(rawMontant).trim() : '';
+        const libelle = String(getField(['libelle']) ?? '').trim().replace(/\s+/g, ' ');
+        const detail = String(getField(["detail de l'ecriture", 'detail']) ?? '').trim().replace(/\s+/g, ' ');
+
+        // Completely blank grid rows are skipped silently
+        if (!dateStr && !montantStr && !libelle && !detail) {
+            return null;
+        }
+        if (!dateStr) {
+            throw new Error(`Missing transaction date (${detail || libelle || 'empty row'})`);
+        }
 
         const timestamp = parseMappedTimestamp(dateStr, { dateOrder: 'dmy' });
-        if (Number.isNaN(timestamp)) return null;
+        if (Number.isNaN(timestamp)) {
+            throw new Error(`Invalid transaction date "${dateStr}" (${detail || libelle || 'SG row'})`);
+        }
 
         const preamble = context?.rows ? parseSgPreamble(context.rows) : null;
         const rawDevise = getField(['devise', 'currency']);
         const currency = (String(rawDevise ?? '').trim() || preamble?.currency || 'EUR').toUpperCase();
 
-        const rawMontant = getField(["montant de l'operation", 'montant(', 'montant']);
-        const amountCents = parseMinorUnits(rawMontant, currency);
-        if (amountCents === null) return null;
-
-        const libelle = String(getField(['libelle']) ?? '').trim().replace(/\s+/g, ' ');
-        const detail = String(getField(["detail de l'ecriture", 'detail']) ?? '').trim().replace(/\s+/g, ' ');
-
-        let description = '';
-        if (detail) {
-            description = (!libelle || detail.toLowerCase().startsWith(libelle.toLowerCase()))
-                ? detail
-                : `${libelle} — ${detail}`;
-        } else {
-            description = libelle;
+        const amountCents = parseMinorUnits(montantStr, currency);
+        if (amountCents === null) {
+            const labelHint = detail || libelle;
+            throw new Error(
+                `Missing or invalid transaction amount ${montantStr ? `"${montantStr}"` : '(empty)'} (Date: "${dateStr}"${labelHint ? `, Description: "${labelHint}"` : ''})`
+            );
         }
+
+        const description = detail || libelle;
         if (!description) return null;
 
         const explicitCat = String(getField(['categorie', 'category']) ?? '').trim();

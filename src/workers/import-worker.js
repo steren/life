@@ -31,7 +31,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
     await dbService.connectBytes(initialBytes);
     await dbService.ensureInitialized();
 
-    let dbModified = !initialBytes;
+    let dbModified = false;
     const workQueue = [];
 
     try {

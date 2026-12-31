@@ -19,7 +19,7 @@ import {
 import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 import { SUPPORTED_SOURCE_GROUPS } from '../utils/supported-sources.js';
 
-const SAVED_MAPPINGS_KEY = 'life_csv_mappings_v1';
+const SAVED_MAPPINGS_KEY = 'life_csv_mappings_v2';
 
 function buildHeaderSignature(headers) {
     return (headers || []).map(h => String(h).trim().toLowerCase()).join('|');
@@ -177,28 +177,40 @@ function classifyImportResult(result) {
     }
 
     if (result.errors > 0) {
+        const validRows = Number(result.validRows || 0);
+        const isAbortedRowErrors = result.reason === 'row_errors_aborted';
         const detail = result.reason === 'parse_error'
             ? result.message
-            : (result.success > 0
-                ? `${result.errors.toLocaleString()} row error${result.errors === 1 ? '' : 's'} (${result.success.toLocaleString()} rows imported)`
-                : (result.message || `${result.errors.toLocaleString()} error${result.errors === 1 ? '' : 's'}`));
+            : (isAbortedRowErrors
+                ? `Not imported (0 rows written) — ${result.errors.toLocaleString()} row${result.errors === 1 ? ' has an error' : 's have errors'}${validRows > 0 ? ` (${validRows.toLocaleString()} valid row${validRows === 1 ? '' : 's'} ready)` : ''}`
+                : (result.success > 0
+                    ? `${result.errors.toLocaleString()} row error${result.errors === 1 ? '' : 's'} (${result.success.toLocaleString()} rows imported)`
+                    : (result.message || `${result.errors.toLocaleString()} error${result.errors === 1 ? '' : 's'}`)));
         return {
             kind: 'error',
-            badge: result.success > 0 ? 'Partial Error' : 'Error',
+            badge: isAbortedRowErrors ? 'Not Imported' : (result.success > 0 ? 'Partial Error' : 'Error'),
             provider,
             rows: result.success || 0,
+            validRows,
+            canImportValid: isAbortedRowErrors && validRows > 0,
             detail,
             errorDetails
         };
     }
 
     if (result.success > 0) {
+        const skippedInvalid = Number(result.skippedInvalidRows || 0);
+        const detail = skippedInvalid > 0
+            ? `Imported ${result.success.toLocaleString()} valid row${result.success === 1 ? '' : 's'} (${skippedInvalid.toLocaleString()} invalid row${skippedInvalid === 1 ? '' : 's'} skipped)`
+            : '';
         return {
             kind: 'success',
             badge: 'Imported',
             provider,
             rows: result.success,
-            detail: ''
+            skippedInvalidRows: skippedInvalid,
+            detail,
+            errorDetails: skippedInvalid > 0 ? errorDetails : []
         };
     }
 
@@ -300,6 +312,8 @@ export class ImportView extends HTMLElement {
         super();
         this._activeFilter = 'all';
         this._unrecognizedFiles = new Map();
+        this._retryableFiles = new Map();
+        this._batchZipFiles = [];
         this._mapperState = null;
         this._onDocumentPaste = (e) => this.handleDocumentPaste(e);
     }
@@ -482,6 +496,13 @@ export class ImportView extends HTMLElement {
         const statusArea = this.querySelector('#status-area');
         if (statusArea) {
             statusArea.addEventListener('click', (e) => {
+                const validBtn = e.target.closest('[data-import-valid-file]');
+                if (validBtn) {
+                    const key = validBtn.dataset.importValidFile;
+                    validBtn.disabled = true;
+                    this.retryImportValidRows(key);
+                    return;
+                }
                 const mapBtn = e.target.closest('[data-map-file]');
                 if (!mapBtn) return;
                 const key = mapBtn.dataset.mapFile;
@@ -1411,6 +1432,38 @@ export class ImportView extends HTMLElement {
         }
     }
 
+    async retryImportValidRows(filename) {
+        const saved = this._retryableFiles.get(filename);
+        if (saved && saved.file) {
+            await this.processFiles([saved.file], {
+                customMapping: saved.customMapping || null,
+                skipInvalidRows: true
+            });
+            return;
+        }
+
+        // Support retrying an individual file entry extracted from a .zip archive
+        for (const zipFile of this._batchZipFiles) {
+            try {
+                const zipInput = zipFile.blob
+                    ? await zipFile.blob.arrayBuffer()
+                    : (typeof zipFile.arrayBuffer === 'function' ? await zipFile.arrayBuffer() : zipFile);
+                const zip = await JSZip.loadAsync(zipInput);
+                const entry = zip.files[filename];
+                if (entry && !entry.dir) {
+                    const bytes = await entry.async('uint8array');
+                    await this.processFiles(
+                        [{ name: filename, bytes: () => Promise.resolve(bytes) }],
+                        { skipInvalidRows: true }
+                    );
+                    return;
+                }
+            } catch (err) {
+                console.warn('Could not extract zip entry for retry:', err);
+            }
+        }
+    }
+
     async processFiles(files, extraOptions = {}) {
         const status = this.querySelector('#status-area');
         const typeSelect = this.querySelector('#type-select');
@@ -1420,9 +1473,20 @@ export class ImportView extends HTMLElement {
         const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         this._activeFilter = 'all';
         this._unrecognizedFiles.clear();
+        this._retryableFiles.clear();
+        this._batchZipFiles = [];
         for (const f of files) {
-            if (f && f.name && isMappableTabularFilename(f.name)) {
-                this._unrecognizedFiles.set(f.name, f);
+            if (!f || !f.name) continue;
+            if (f.name.toLowerCase().endsWith('.zip')) {
+                this._batchZipFiles.push(f);
+            } else {
+                this._retryableFiles.set(f.name, {
+                    file: f,
+                    customMapping: extraOptions.customMapping || null
+                });
+                if (isMappableTabularFilename(f.name)) {
+                    this._unrecognizedFiles.set(f.name, f);
+                }
             }
         }
 
@@ -1473,7 +1537,8 @@ export class ImportView extends HTMLElement {
             type: typeSelect.value,
             provider: extraOptions.customMapping ? '' : providerSelect.value,
             skipUnchangedFiles: Boolean(skipCheckbox && skipCheckbox.checked),
-            customMapping: extraOptions.customMapping || null
+            customMapping: extraOptions.customMapping || null,
+            skipInvalidRows: Boolean(extraOptions.skipInvalidRows)
         };
 
         let successFiles = 0;
@@ -1498,7 +1563,7 @@ export class ImportView extends HTMLElement {
                     <strong>${successFiles}</strong> imported${importedRows > 0 ? ` (${importedRows.toLocaleString()} rows)` : ''}
                 </span>`,
                 `<span class="import-kpi ${errorFiles > 0 ? 'is-error' : ''}">
-                    <strong>${errorFiles}</strong> error${errorFiles === 1 ? '' : 's'}
+                    <strong>${errorFiles}</strong> ${errorFiles > 0 ? `not imported (error${errorFiles === 1 ? '' : 's'})` : 'errors'}
                 </span>`,
                 `<span class="import-kpi ${warningFiles > 0 ? 'is-warning' : ''}">
                     <strong>${warningFiles}</strong> warning${warningFiles === 1 ? '' : 's'}
@@ -1519,7 +1584,7 @@ export class ImportView extends HTMLElement {
                     <div class="import-callout is-error" role="alert">
                         <div class="import-callout-header">
                             <span aria-hidden="true">⚠</span>
-                            <span>${errorRecords.length} Error${errorRecords.length === 1 ? '' : 's'} During Import</span>
+                            <span>${errorRecords.length} File${errorRecords.length === 1 ? '' : 's'} Not Imported Due to Errors</span>
                         </div>
                         <ul class="import-issue-list">
                             ${errorRecords.map(rec => `
@@ -1528,7 +1593,11 @@ export class ImportView extends HTMLElement {
                                         <span class="import-issue-file">${escapeHtml(rec.base)}</span>
                                         ${rec.dir ? `<span class="import-issue-path">${escapeHtml(rec.dir)}</span>` : ''}
                                     </div>
-                                    <span class="import-issue-reason">${escapeHtml(rec.detail)}</span>
+                                    <div class="import-issue-actions">
+                                        <span class="import-issue-reason">${escapeHtml(rec.detail)}</span>
+                                        ${rec.canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(rec.fullName)}">Edit Mapping…</button>` : ''}
+                                        ${rec.canImportValid ? `<button type="button" class="primary-btn text-small" data-import-valid-file="${escapeHtml(rec.fullName)}">Import ${rec.validRows.toLocaleString()} valid row${rec.validRows === 1 ? '' : 's'}</button>` : ''}
+                                    </div>
                                     ${renderRowErrorListHtml(rec.errorDetails, rec.totalErrors, { inlineLimit: 3 })}
                                 </li>
                             `).join('')}
@@ -1631,7 +1700,7 @@ export class ImportView extends HTMLElement {
             });
         };
 
-        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, provider, rows, detail, errorDetails = [], totalErrors = 0 }) => {
+        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, canImportValid, validRows = 0, provider, rows, detail, errorDetails = [], totalErrors = 0 }) => {
             const li = document.createElement('li');
             li.className = `import-file-row is-${kind}`;
             li.dataset.kind = kind;
@@ -1640,16 +1709,18 @@ export class ImportView extends HTMLElement {
             }
 
             const rowCountText = rows > 0 ? `${rows.toLocaleString()} row${rows === 1 ? '' : 's'}` : '';
+            const inlineErrLimit = kind === 'success' ? 0 : 2;
             li.innerHTML = `
                 <span class="import-status-badge is-${kind}">${escapeHtml(badge)}</span>
                 <div class="import-file-main">
                     <span class="import-file-name" title="${escapeHtml(dir ? `${dir}/${base}` : base)}">${escapeHtml(base)}</span>
                     ${dir ? `<span class="import-file-dir" title="${escapeHtml(dir)}">${escapeHtml(dir)}</span>` : ''}
                     ${detail ? `<span class="import-file-detail">${escapeHtml(detail)}</span>` : ''}
-                    ${renderRowErrorListHtml(errorDetails, totalErrors, { inlineLimit: 2 })}
+                    ${renderRowErrorListHtml(errorDetails, totalErrors, { inlineLimit: inlineErrLimit })}
                 </div>
                 <div class="import-file-meta">
-                    ${canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(fullName)}">Map Columns…</button>` : ''}
+                    ${canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(fullName)}">${kind === 'error' ? 'Edit Mapping…' : 'Map Columns…'}</button>` : ''}
+                    ${canImportValid ? `<button type="button" class="primary-btn text-small" data-import-valid-file="${escapeHtml(fullName)}">Import ${validRows.toLocaleString()} valid row${validRows === 1 ? '' : 's'}</button>` : ''}
                     ${provider ? `<span class="import-provider-badge">${escapeHtml(provider)}</span>` : ''}
                     ${rowCountText ? `<span class="import-row-count">${escapeHtml(rowCountText)}</span>` : ''}
                 </div>
@@ -1661,18 +1732,24 @@ export class ImportView extends HTMLElement {
         const recordFileResult = (filename, result) => {
             const { dir, base } = splitFilePath(filename);
             const classified = classifyImportResult(result);
+            const hasMappableFile = this._unrecognizedFiles.has(filename);
             const canMapCsv = Boolean(
-                classified.kind === 'warning' &&
-                result &&
-                result.reason === 'unknown_format' &&
-                this._unrecognizedFiles.has(filename)
+                hasMappableFile && (
+                    (classified.kind === 'warning' && result && result.reason === 'unknown_format') ||
+                    (classified.kind === 'error' && result && result.reason === 'row_errors_aborted')
+                )
             );
+            const canImportValid = Boolean(classified.canImportValid && (this._retryableFiles.has(filename) || this._batchZipFiles.length > 0));
             if (classified.kind === 'error') {
                 errorFiles++;
                 importedRows += classified.rows;
                 errorRecords.push({
                     base,
                     dir,
+                    fullName: filename,
+                    canMapCsv,
+                    canImportValid,
+                    validRows: classified.validRows || 0,
                     detail: classified.detail,
                     errorDetails: classified.errorDetails || [],
                     totalErrors: result?.errors || 0
@@ -1696,11 +1773,13 @@ export class ImportView extends HTMLElement {
                 dir,
                 fullName: filename,
                 canMapCsv,
+                canImportValid,
+                validRows: classified.validRows || 0,
                 provider: classified.provider,
                 rows: classified.rows,
                 detail: classified.detail,
                 errorDetails: classified.errorDetails || [],
-                totalErrors: result?.errors || 0
+                totalErrors: (result?.errors || result?.skippedInvalidRows || 0)
             });
         };
 
@@ -2004,8 +2083,10 @@ export class ImportView extends HTMLElement {
         const spinner = status.querySelector('#import-spinner');
         if (spinner) spinner.remove();
 
-        if (errorFiles > 0) {
-            summaryHeading.textContent = `Import finished with ${errorFiles} error${errorFiles === 1 ? '' : 's'}`;
+        if (errorFiles > 0 && successFiles === 0) {
+            summaryHeading.textContent = `Not imported — ${errorFiles} file${errorFiles === 1 ? '' : 's'} had errors (0 rows written)`;
+        } else if (errorFiles > 0) {
+            summaryHeading.textContent = `Import finished — ${errorFiles} file${errorFiles === 1 ? '' : 's'} not imported due to errors`;
         } else if (warningFiles > 0 && successFiles === 0) {
             summaryHeading.textContent = 'No supported records imported';
         } else if (warningFiles > 0) {

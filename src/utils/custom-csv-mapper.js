@@ -405,8 +405,15 @@ export const CUSTOM_CSV_TABLES = [
         overflowCol: null,
         keywords: ['transaction', 'debit', 'credit', 'amount', 'montant', 'libelle', 'merchant', 'payee', 'post date', 'balance', 'amex', 'account', 'card'],
         fields: [
-            { key: 'timestamp', label: 'Transaction Date', type: 'datetime', required: true, aliases: ['post date', 'posting date', 'transaction date', 'date', 'date operation', 'date de valeur', 'value date'] },
-            { key: 'description', label: 'Description / Merchant', type: 'text', required: true, aliases: ['description', 'merchant', 'payee', 'libelle', 'libellé', 'detail', 'name', 'narration'] },
+            { key: 'timestamp', label: 'Transaction Date', type: 'datetime', required: true, aliases: ['post date', 'posting date', 'transaction date', 'date', 'date operation', "date de l'operation", 'date de valeur', 'value date'] },
+            {
+                key: 'description',
+                label: 'Description / Merchant',
+                type: 'text',
+                required: true,
+                preferredAliases: ["detail de l'ecriture", 'transaction details', 'full description'],
+                aliases: ['description', 'merchant', 'payee', "detail de l'ecriture", 'libelle', 'libellé', 'detail', 'name', 'narration']
+            },
             { key: '_amount_major', label: 'Amount (signed: -expense / +income)', type: 'currency', aliases: ['amount', 'montant', 'montant (eur)', 'net amount', 'value'] },
             { key: '_amount_major_inverted', label: 'Amount (inverted: +charge / -credit, e.g. Amex)', type: 'currency', aliases: ['charge', 'card amount'] },
             { key: '_debit_major', label: 'Debit / Expense Column', type: 'currency', aliases: ['debit', 'débit', 'withdrawal', 'outflow', 'expense'] },
@@ -635,6 +642,7 @@ function normalizeHeaderToken(str) {
     return String(str ?? '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[’‘`']/g, "'")
         .toLowerCase()
         .replace(/[_\-/]+/g, ' ')
         .replace(/\s+/g, ' ')
@@ -963,6 +971,14 @@ function scoreFieldMatch(field, colAnalysis) {
     }
 
     let bestAliasScore = 0;
+    if (Array.isArray(field.preferredAliases)) {
+        for (const pref of field.preferredAliases) {
+            const normPref = normalizeHeaderToken(pref);
+            if (normPref && h === normPref) {
+                bestAliasScore = Math.max(bestAliasScore, 110);
+            }
+        }
+    }
     const candidates = [keyNorm, ...field.aliases.map(normalizeHeaderToken)];
 
     for (const alias of candidates) {

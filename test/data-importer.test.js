@@ -409,26 +409,43 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         });
         // Note: comma delimiter with unquoted "-12,50" splits columns; use semicolon like French SG sheet
         const sgSheetCsv = [
-            'Date;Libellé;Montant',
-            '2025-09-10;BOULANGERIE;-12,50',
-            '2025-09-11;SALAIRE;2500,00',
-            ';TOTAL SELON SOGE;2487,50'
+            'Date;Libellé;Détail de l\'écriture;Montant',
+            '2025-09-10;CARTE X4410;CARTE X4410 BOULANGERIE PARIS;-12,50',
+            '2025-09-11;VIR RECU;VIR RECU SALAIRE SEPTEMBRE;2500,00',
+            '2025-09-12;Missing data;;'
         ].join('\n');
         const sgCfg = buildTableMappingConfigForCsv(sgSheetCsv, 'transactions', {
             defaultCurrency: 'EUR',
             accountName: 'SG Checking'
         });
         assert.strictEqual(sgCfg.ok, true);
-        const partialRes = await DataImporter.import('sg-sheet.csv', sgSheetCsv, { customMapping: sgCfg.config });
-        assert.strictEqual(partialRes.success, 2);
-        assert.strictEqual(partialRes.errors, 1);
-        assert.ok(Array.isArray(partialRes.errorDetails) && partialRes.errorDetails.length === 1);
-        assert.match(partialRes.errorDetails[0], /Row 4: Invalid date\/time \(empty\) in "Date".*TOTAL SELON SOGE/);
+        assert.strictEqual(sgCfg.config.columnMap["Détail de l'écriture"], 'description', 'Should prefer Détail de l\'écriture over Libellé as description');
+
+        // Default atomic validation: when 1 row fails, 0 rows are committed and validRows count is returned
+        const abortedRes = await DataImporter.import('sg-sheet.csv', sgSheetCsv, { customMapping: sgCfg.config });
+        assert.strictEqual(abortedRes.reason, 'row_errors_aborted');
+        assert.strictEqual(abortedRes.success, 0);
+        assert.strictEqual(abortedRes.validRows, 2);
+        assert.strictEqual(abortedRes.errors, 1);
+        assert.ok(Array.isArray(abortedRes.errorDetails) && abortedRes.errorDetails.length === 1);
+        assert.match(abortedRes.errorDetails[0], /Row 4: Missing or invalid transaction amount \(empty\).*Missing data/);
+        assert.strictEqual(dbService.query('SELECT COUNT(*) AS cnt FROM transactions')[0].cnt, 0, 'Atomic default must not write partial rows');
+
+        // Opting into skipInvalidRows ("Import 2 valid rows") commits valid rows and skips the invalid row
+        const validOnlyRes = await DataImporter.import('sg-sheet.csv', sgSheetCsv, {
+            customMapping: sgCfg.config,
+            skipInvalidRows: true
+        });
+        assert.strictEqual(validOnlyRes.success, 2);
+        assert.strictEqual(validOnlyRes.skippedInvalidRows, 1);
+        assert.strictEqual(validOnlyRes.errors, 0);
 
         const sortedAsc = getTablePage('transactions', { sortBy: 'amount_cents', sortDir: 'ASC' });
         assert.strictEqual(sortedAsc.rows[0].amount_cents, -1250);
+        assert.strictEqual(sortedAsc.rows[0].description, 'CARTE X4410 BOULANGERIE PARIS');
         const sortedDesc = getTablePage('transactions', { sortBy: 'amount_cents', sortDir: 'DESC' });
         assert.strictEqual(sortedDesc.rows[0].amount_cents, 250000);
+        assert.strictEqual(sortedDesc.rows[0].description, 'VIR RECU SALAIRE SEPTEMBRE');
 
         // 7. Listening duration breakdown (days + hours when >= 24h, hours + min when < 24h)
         assert.deepStrictEqual(formatDurationBreakdown(1497.4 * 3600000), [

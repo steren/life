@@ -70,6 +70,7 @@ Options:
 - `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
 - `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
+- `--skip-errors`: Import valid rows and skip invalid rows when a file has row-level errors (by default, files with any row error are rejected atomically with `0` rows written).
 - `--backup`: Write `<db_path>.bak` before modifying an existing database.
 - `--demo`: Seeds the `accounts` table with standard demo accounts and adds custom note annotations for 2025 records.
 

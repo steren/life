@@ -69,14 +69,20 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
                     console.error(`  - ${detail}`);
                 }
             }
+            if (result.reason === 'row_errors_aborted' && (result.validRows || 0) > 0) {
+                console.error(`  Tip: Pass --skip-errors to import the ${result.validRows} valid row${result.validRows === 1 ? '' : 's'} and skip invalid rows.`);
+            }
             return { errors: Math.max(1, result.errors || 0), imported: 0 };
         }
+        const skipNote = result.skippedInvalidRows > 0
+            ? `, skipped ${result.skippedInvalidRows} invalid row${result.skippedInvalidRows === 1 ? '' : 's'}`
+            : '';
         console.log(
-            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${mappingBuild.config.source}", errors: ${result.errors || 0}).`
+            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${mappingBuild.config.source}"${skipNote}, errors: ${result.errors || 0}).`
         );
         if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
             for (const detail of result.errorDetails.slice(0, 5)) {
-                console.warn(`  Row error: ${detail}`);
+                console.warn(`  Skipped row: ${detail}`);
             }
         }
         return { errors: result.errors || 0, imported: result.success || 0 };
@@ -85,8 +91,12 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
     const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
     console.log(displayLabel !== filename ? `${displayLabel}: ${result.message || 'Processed'}` : (result.message || `Processed ${displayLabel}`));
     if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
+        const prefix = result.skippedInvalidRows > 0 ? 'Skipped row' : 'Row error';
         for (const detail of result.errorDetails.slice(0, 5)) {
-            console.warn(`  Row error: ${detail}`);
+            console.warn(`  ${prefix}: ${detail}`);
+        }
+        if (result.reason === 'row_errors_aborted' && (result.validRows || 0) > 0) {
+            console.warn(`  Tip: Pass --skip-errors to import the ${result.validRows} valid row${result.validRows === 1 ? '' : 's'} and skip invalid rows.`);
         }
     }
     return { errors: result.errors || 0, imported: result.success || 0 };
@@ -445,6 +455,7 @@ function parseImportCliArgs(rawArgs) {
     let location = '';
     let demo = false;
     let skipUnchangedFiles = false;
+    let skipInvalidRows = false;
     let backup = false;
     let useStdin = false;
 
@@ -478,6 +489,10 @@ function parseImportCliArgs(rawArgs) {
         }
         if (flag === '--skip-unchanged') {
             skipUnchangedFiles = true;
+            continue;
+        }
+        if (flag === '--skip-errors') {
+            skipInvalidRows = true;
             continue;
         }
         if (flag === '--backup') {
@@ -526,6 +541,7 @@ function parseImportCliArgs(rawArgs) {
         location,
         demo,
         skipUnchangedFiles,
+        skipInvalidRows,
         backup,
         useStdin: useStdin || inputPath === '-'
     };
@@ -553,6 +569,7 @@ async function importCmd(host, rawArgs) {
         location,
         demo,
         skipUnchangedFiles,
+        skipInvalidRows,
         backup,
         useStdin
     } = parsed;
@@ -655,7 +672,8 @@ async function importCmd(host, rawArgs) {
             location,
             columnOverrides,
             demo,
-            skipUnchangedFiles
+            skipUnchangedFiles,
+            skipInvalidRows
         };
 
         const outcome = useStdin
@@ -770,6 +788,7 @@ Import Options:
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
   --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
+  --skip-errors         Import valid rows and skip invalid rows when a file contains row errors
   --backup              Copy <db_path> to <db_path>.bak before importing
   --demo                Seed demo accounts and generate 2025 demo notes
 `);
