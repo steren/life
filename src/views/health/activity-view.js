@@ -54,7 +54,7 @@ export class HealthActivityView extends DataView {
             </div>
         `;
 
-        this.createChart('activity-steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate);
+        this.createChart('activity-steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate, 'steps');
         this.createActiveTimeChart(startDate, endDate);
         this.renderActivityList(startDate, endDate);
     }
@@ -101,10 +101,11 @@ export class HealthActivityView extends DataView {
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(data, {
             series: [{
-                label: 'Active Time (h)',
+                label: 'Active Time',
                 key: 'active_hours',
                 color: ChartColors.Orange
             }],
+            unit: 'h',
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'
@@ -203,7 +204,7 @@ export class HealthActivityView extends DataView {
         }
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -223,6 +224,7 @@ export class HealthActivityView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'

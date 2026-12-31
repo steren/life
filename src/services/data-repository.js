@@ -8,6 +8,7 @@ import {
     toDayKey
 } from '../utils/day-range.js';
 import { expandRecurringEvent } from '../utils/rrule.js';
+import { estimateOffsetMinutesFromCoords, resolveOffsetMinutesFromTzid } from '../utils/timezone.js';
 
 const METADATA_TABLES = new Set(['import_batches']);
 
@@ -711,6 +712,157 @@ export function getActivities({ startDate, endDate, type, limit } = {}) {
     }
 
     return dbService.query(query, params);
+}
+
+function findNearestByTs(sortedList, targetTs, maxDeltaMs) {
+    if (!sortedList || sortedList.length === 0) return null;
+    let lo = 0;
+    let hi = sortedList.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (sortedList[mid].ts < targetTs) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    let best = null;
+    let bestDiff = Infinity;
+    for (const idx of [hi, lo]) {
+        if (idx >= 0 && idx < sortedList.length) {
+            const diff = Math.abs(sortedList[idx].ts - targetTs);
+            if (diff < bestDiff) {
+                bestDiff = diff;
+                best = sortedList[idx];
+            }
+        }
+    }
+    return best && bestDiff <= maxDeltaMs ? best : null;
+}
+
+/**
+ * Returns sleep records in `[startDate, endDate]` enriched with their true local
+ * `tz_offset_minutes` where the user physically slept. Withings `sleep.csv` exports
+ * every timestamp in the account's home offset rather than travel timezones, so nearby
+ * `activities` IANA timezones, `place_visits`, and 4-hour bucketed `location` coordinates
+ * are consulted when available.
+ */
+export function getSleepWithLocalOffsets(startDate, endDate, orderBy = 'ASC') {
+    const sleepRows = getTimeSeriesData('sleep', startDate, endDate, orderBy);
+    return enrichSleepRowsWithLocalOffsets(sleepRows);
+}
+
+export function enrichSleepRowsWithLocalOffsets(sleepRows) {
+    if (!sleepRows || sleepRows.length === 0) return [];
+
+    const tables = getTables();
+    let minTs = Infinity;
+    let maxTs = -Infinity;
+    for (const r of sleepRows) {
+        if (r.timestamp < minTs) minTs = r.timestamp;
+        if (r.timestamp > maxTs) maxTs = r.timestamp;
+    }
+
+    const activitySignals = [];
+    if (tables.includes('activities')) {
+        const actPad = 10 * 86400000;
+        const actRows = dbService.query(
+            'SELECT timestamp, tz_offset_minutes, extra_json FROM activities WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC',
+            [minTs - actPad, maxTs + actPad]
+        );
+        for (const a of actRows) {
+            let tzid = null;
+            if (a.extra_json && a.extra_json.includes('timezone')) {
+                try {
+                    tzid = JSON.parse(a.extra_json)?.timezone || null;
+                } catch {
+                    tzid = null;
+                }
+            }
+            if (tzid || typeof a.tz_offset_minutes === 'number') {
+                activitySignals.push({
+                    ts: a.timestamp,
+                    tzid,
+                    offset: a.tz_offset_minutes
+                });
+            }
+        }
+    }
+
+    const visitSignals = [];
+    if (tables.includes('place_visits')) {
+        const visitPad = 36 * 3600000;
+        const visits = dbService.query(
+            'SELECT timestamp, COALESCE(end_timestamp, timestamp) AS end_ts, lat, lng FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND lat IS NOT NULL AND lng IS NOT NULL ORDER BY timestamp ASC',
+            [maxTs + visitPad, minTs - visitPad]
+        );
+        for (const v of visits) {
+            visitSignals.push({
+                ts: Math.round((v.timestamp + v.end_ts) / 2),
+                startTs: v.timestamp,
+                endTs: v.end_ts,
+                lat: v.lat,
+                lng: v.lng
+            });
+        }
+    }
+
+    const locSignals = [];
+    if (tables.includes('location')) {
+        const locPad = 36 * 3600000;
+        const buckets = dbService.query(
+            'SELECT (timestamp / 14400000) * 14400000 AS bucket_ts, AVG(lat) AS lat, AVG(lng) AS lng FROM location WHERE timestamp >= ? AND timestamp <= ? AND lat IS NOT NULL AND lng IS NOT NULL GROUP BY bucket_ts ORDER BY bucket_ts ASC',
+            [minTs - locPad, maxTs + locPad]
+        );
+        for (const b of buckets) {
+            locSignals.push({ ts: b.bucket_ts + 7200000, lat: b.lat, lng: b.lng });
+        }
+    }
+
+    if (activitySignals.length === 0 && visitSignals.length === 0 && locSignals.length === 0) {
+        return sleepRows;
+    }
+
+    return sleepRows.map(row => {
+        let resolvedOffset = null;
+
+        // 1. Direct nearby activity within ±24h with explicit IANA timezone
+        const nearAct = findNearestByTs(activitySignals, row.timestamp, 24 * 3600000);
+        if (nearAct && nearAct.tzid) {
+            resolvedOffset = resolveOffsetMinutesFromTzid(row.timestamp, nearAct.tzid);
+        }
+
+        // 2. Overlapping or nearby place_visit within ±18h
+        if (resolvedOffset === null && visitSignals.length > 0) {
+            const nearVisit = findNearestByTs(visitSignals, row.timestamp, 18 * 3600000);
+            if (nearVisit) {
+                resolvedOffset = estimateOffsetMinutesFromCoords(row.timestamp, nearVisit.lat, nearVisit.lng);
+            }
+        }
+
+        // 3. Nearby 4-hour GPS location bucket within ±24h
+        if (resolvedOffset === null && locSignals.length > 0) {
+            const nearLoc = findNearestByTs(locSignals, row.timestamp, 24 * 3600000);
+            if (nearLoc) {
+                resolvedOffset = estimateOffsetMinutesFromCoords(row.timestamp, nearLoc.lat, nearLoc.lng);
+            }
+        }
+
+        // 4. Multi-day stay bracketed by activities with matching timezone offset within ±7 days
+        if (resolvedOffset === null && activitySignals.length > 0) {
+            const weekAct = findNearestByTs(activitySignals, row.timestamp, 7 * 86400000);
+            if (weekAct && weekAct.tzid) {
+                resolvedOffset = resolveOffsetMinutesFromTzid(row.timestamp, weekAct.tzid);
+            } else if (nearAct && typeof nearAct.offset === 'number') {
+                resolvedOffset = nearAct.offset;
+            }
+        }
+
+        if (resolvedOffset === null) {
+            return row;
+        }
+        return {
+            ...row,
+            tz_offset_minutes: resolvedOffset
+        };
+    });
 }
 
 export function getSteps({ startDate, endDate, type } = {}) {

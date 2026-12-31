@@ -183,3 +183,80 @@ export function recordedStartOfDayMs(timestamp, tzOffsetMinutes = null) {
     const local = new Date(timestamp);
     return new Date(local.getFullYear(), local.getMonth(), local.getDate()).getTime();
 }
+
+/**
+ * Infers a representative IANA timezone from geographic coordinates `(lat, lng)`
+ * so travel records exported without an explicit timezone (such as Withings `sleep.csv`)
+ * can be displayed in the DST-accurate local wall-clock time where they occurred.
+ */
+export function estimateTzidFromCoords(lat, lng) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+    // Hawaii & Polynesia
+    if (lat >= -25 && lat <= 25 && lng >= -165 && lng <= -145) return 'Pacific/Honolulu';
+    // Alaska
+    if (lat >= 54 && lng >= -170 && lng < -130) return 'America/Anchorage';
+
+    // USA & Canada
+    if (lat >= 24 && lat <= 72 && lng >= -130 && lng <= -52) {
+        if (lat >= 31.3 && lat < 37 && lng >= -114.8 && lng < -109.05) return 'America/Phoenix';
+        if (lng < -114.5) return 'America/Los_Angeles';
+        if (lng < -102) return 'America/Denver';
+        if (lng < -86) return 'America/Chicago';
+        if (lng < -60) return 'America/New_York';
+        return 'America/Halifax';
+    }
+
+    // Mexico, Central America & Caribbean
+    if (lat >= 7 && lat < 24 && lng >= -118 && lng <= -58) {
+        if (lng >= -75) return 'America/Santo_Domingo';
+        if (lng >= -85) return lat >= 19 ? 'America/New_York' : 'America/Panama';
+        if (lng >= -105) return 'America/Mexico_City';
+        return 'America/Tijuana';
+    }
+
+    // South America
+    if (lat >= -56 && lat < 12 && lng >= -82 && lng <= -34) {
+        if (lng < -67) return 'America/Lima';
+        if (lng < -55) return lat < -18 ? 'America/Santiago' : 'America/Caracas';
+        return 'America/Sao_Paulo';
+    }
+
+    // Europe
+    if (lat >= 35 && lat <= 72 && lng >= -25 && lng <= 40) {
+        if (lng < -12 && lat >= 62) return 'Atlantic/Reykjavik';
+        if ((lng < -6 && lat < 44) || (lng < 1.8 && lat >= 50 && !(lat < 51.1 && lng > 1.3))) {
+            return 'Europe/London';
+        }
+        if (lng < 23.5) return 'Europe/Paris';
+        if (lng >= 26 && lat < 42) return 'Europe/Istanbul';
+        return 'Europe/Athens';
+    }
+
+    // Middle East, Asia & Oceania
+    if (lat >= 12 && lat < 42 && lng > 34 && lng < 60) {
+        return lng < 40 ? 'Asia/Jerusalem' : 'Asia/Dubai';
+    }
+    if (lat >= 6 && lat <= 36 && lng >= 68 && lng <= 90) return 'Asia/Kolkata';
+    if (lat >= -11 && lat <= 24 && lng > 95 && lng < 110) return 'Asia/Bangkok';
+    if (lat >= -35 && lat <= 50 && lng >= 110 && lng < 126) return 'Asia/Singapore';
+    if (lat >= 24 && lat <= 46 && lng >= 126 && lng <= 146) return 'Asia/Tokyo';
+    if (lat >= -45 && lat < -10 && lng >= 141 && lng <= 155) return 'Australia/Sydney';
+    if (lat < -33 && lng >= 166 && lng <= 180) return 'Pacific/Auckland';
+
+    return null;
+}
+
+/**
+ * Estimates the local UTC offset in minutes at `(utcMs, lat, lng)`, using IANA DST rules
+ * where mapped and falling back to solar 15°-longitude bands elsewhere.
+ */
+export function estimateOffsetMinutesFromCoords(utcMs, lat, lng) {
+    if (!Number.isFinite(utcMs) || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+    const tzid = estimateTzidFromCoords(lat, lng);
+    if (tzid) {
+        const resolved = resolveOffsetMinutesFromTzid(utcMs, tzid);
+        if (resolved !== null) return resolved;
+    }
+    return Math.round(lng / 15) * 60;
+}

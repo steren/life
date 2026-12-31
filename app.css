@@ -577,7 +577,7 @@ input[type="file"]:focus-visible::file-selector-button {
     align-items: center;
     justify-content: center;
     width: 100%;
-    max-width: 440px;
+    max-width: 540px;
     text-align: center;
     gap: 0.75rem;
     background: var(--card-bg);
@@ -596,7 +596,7 @@ input[type="file"]:focus-visible::file-selector-button {
 .placeholder-message p {
     color: var(--text-muted);
     font-size: 0.92rem;
-    max-width: 34ch;
+    max-width: 44ch;
 }
 
 /* Generic Tables */
@@ -906,56 +906,53 @@ map-view {
     gap: 0.5rem;
 }
 
-/* Pixel icons from icons/*.svg. The artwork is black; the dark theme
-   inverts it to stay legible on a dark background. */
+/* Vector icons from icons/*.svg rendered via CSS mask so they automatically
+   adopt theme text and note colors across light and dark modes. */
 .icon {
+    --icon-url: none;
     display: inline-block;
-    width: 1.1em;
-    height: 1.1em;
-    vertical-align: -0.2em;
-    background-position: center;
-    background-size: contain;
-    background-repeat: no-repeat;
+    width: 1.15em;
+    height: 1.15em;
+    vertical-align: -0.22em;
+    background-color: currentColor;
+    -webkit-mask: var(--icon-url) center / contain no-repeat;
+    mask: var(--icon-url) center / contain no-repeat;
 }
 
-.icon-steps { background-image: url('icons/steps.svg'); }
-.icon-sleep { background-image: url('icons/sleep.svg'); }
-.icon-nutrition { background-image: url('icons/nutrition.svg'); }
-.icon-weight { background-image: url('icons/weight.svg'); }
-.icon-music { background-image: url('icons/music.svg'); }
-.icon-dive { background-image: url('icons/dive.svg'); }
-.icon-running { background-image: url('icons/running.svg'); }
-.icon-cycling { background-image: url('icons/cycling.svg'); }
-.icon-swimming { background-image: url('icons/swimming.svg'); }
-.icon-hiking { background-image: url('icons/hiking.svg'); }
-.icon-ski { background-image: url('icons/ski.svg'); }
-.icon-multisport { background-image: url('icons/multisport.svg'); }
-.icon-workout { background-image: url('icons/workout.svg'); }
-.icon-calendar { background-image: url('icons/calendar.svg'); }
-.icon-post { background-image: url('icons/post.svg'); }
+.icon-steps { --icon-url: url('icons/steps.svg'); }
+.icon-sleep { --icon-url: url('icons/sleep.svg'); }
+.icon-nutrition { --icon-url: url('icons/nutrition.svg'); }
+.icon-weight { --icon-url: url('icons/weight.svg'); }
+.icon-music { --icon-url: url('icons/music.svg'); }
+.icon-dive { --icon-url: url('icons/dive.svg'); }
+.icon-running { --icon-url: url('icons/running.svg'); }
+.icon-cycling { --icon-url: url('icons/cycling.svg'); }
+.icon-swimming { --icon-url: url('icons/swimming.svg'); }
+.icon-hiking { --icon-url: url('icons/hiking.svg'); }
+.icon-ski { --icon-url: url('icons/ski.svg'); }
+.icon-multisport { --icon-url: url('icons/multisport.svg'); }
+.icon-workout { --icon-url: url('icons/workout.svg'); }
+.icon-calendar { --icon-url: url('icons/calendar.svg'); }
+.icon-post { --icon-url: url('icons/post.svg'); }
 
 /* Note marker: decorative, always precedes note text. */
 .day-notes-header::before,
 .timeline-inline-note::before {
     content: '';
     display: inline-block;
-    width: 1.1em;
-    height: 1.1em;
-    vertical-align: -0.2em;
-    margin-right: 0.25em;
-    background: url('icons/note.svg') center / contain no-repeat;
-}
-
-[data-theme="dark"] .icon,
-[data-theme="dark"] .day-notes-header::before,
-[data-theme="dark"] .timeline-inline-note::before {
-    filter: invert(1);
+    width: 1.05em;
+    height: 1.05em;
+    vertical-align: -0.18em;
+    margin-right: 0.28em;
+    background-color: currentColor;
+    -webkit-mask: url('icons/note.svg') center / contain no-repeat;
+    mask: url('icons/note.svg') center / contain no-repeat;
 }
 
 .stat-icon {
     display: inline-flex;
     align-items: center;
-    color: var(--text-color);
+    color: var(--text-muted);
 }
 
 .stat-value {
@@ -2102,6 +2099,108 @@ chart-card canvas {
     height: 36px;
     font-size: 1.15rem;
     line-height: 1;
+}
+
+.welcome-sources {
+    width: 100%;
+    margin-top: 1.15rem;
+    padding-top: 1.1rem;
+    border-top: var(--border-width) solid var(--hairline-color);
+    text-align: left;
+}
+
+.welcome-sources-heading {
+    margin: 0 0 0.75rem;
+    font-size: 0.78rem;
+    font-weight: var(--weight-heading);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.welcome-sources-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 0.75rem 1rem;
+}
+
+.welcome-source-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.welcome-source-cat {
+    font-size: 0.76rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+}
+
+.welcome-source-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.welcome-source-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.18rem 0.55rem;
+    font-size: 0.78rem;
+    border-radius: var(--radius-pill);
+    background: var(--surface-muted);
+    border: var(--border-width) solid var(--border-color);
+    color: var(--text-color);
+}
+
+.supported-sources-details {
+    margin-top: 1rem;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+    background: var(--surface-muted);
+    padding: 0.65rem 0.9rem;
+}
+
+.supported-sources-summary {
+    cursor: pointer;
+    font-size: 0.85rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-color);
+    user-select: none;
+}
+
+.supported-sources-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 0.85rem 1.25rem;
+    margin-top: 0.75rem;
+    padding-top: 0.65rem;
+    border-top: var(--border-width) solid var(--hairline-color);
+}
+
+.supported-source-block h4 {
+    margin: 0 0 0.35rem;
+    font-size: 0.78rem;
+    font-weight: var(--weight-heading);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+}
+
+.supported-source-block ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.82rem;
+    color: var(--text-color);
+}
+
+.supported-source-block li span {
+    color: var(--text-muted);
 }
 
 .welcome-controls .file-input-wrapper input[type="file"] {

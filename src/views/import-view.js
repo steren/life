@@ -6,6 +6,7 @@ import { escapeHtml } from '../utils/html.js';
 import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
 import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
+import { SUPPORTED_SOURCE_GROUPS } from '../utils/supported-sources.js';
 
 const PROVIDER_LABELS = {
     pge: 'PG&E',
@@ -175,6 +176,25 @@ export class ImportView extends HTMLElement {
 
     render() {
         const supportsFileSystem = 'showDirectoryPicker' in window;
+        const isStandalone = !this.closest('raw-data-view');
+
+        const supportedListHtml = `
+            <details class="supported-sources-details" ${isStandalone ? 'open' : ''}>
+                <summary class="supported-sources-summary">Supported data sources &amp; file formats</summary>
+                <div class="supported-sources-list">
+                    ${SUPPORTED_SOURCE_GROUPS.map(group => `
+                        <div class="supported-source-block">
+                            <h4>${escapeHtml(group.category)}</h4>
+                            <ul>
+                                ${group.sources.map(src => `
+                                    <li><strong>${escapeHtml(src.name)}</strong> — <span>${escapeHtml(src.detail)}</span></li>
+                                `).join('')}
+                            </ul>
+                        </div>
+                    `).join('')}
+                </div>
+            </details>
+        `;
 
         this.innerHTML = `
             <div class="import-container">
@@ -220,6 +240,8 @@ export class ImportView extends HTMLElement {
 
                         <p class="import-drop-hint">Drop CSV, JSON, ICS, <code>.gz</code>, <code>.zip</code> archives, or folders anywhere in this box.</p>
                     </div>
+
+                    ${supportedListHtml}
 
                     <div id="status-area" class="import-status-area"></div>
                 </div>

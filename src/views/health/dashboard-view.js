@@ -33,9 +33,9 @@ export class HealthDashboardView extends DataView {
         // but since we just set innerHTML, they are fresh.
         // We can just call createChart.
 
-        this.createChart('weight-chart', 'Weight', 'weight', 'weight_kg', ChartColors.Cyan, startDate, endDate);
-        this.createChart('sleep-chart', 'Sleep Duration', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate);
-        this.createChart('steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate);
+        this.createChart('weight-chart', 'Weight', 'weight', 'weight_kg', ChartColors.Cyan, startDate, endDate, 'kg');
+        this.createChart('sleep-chart', 'Sleep Duration', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate, 'h');
+        this.createChart('steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate, 'steps');
         this.createNutritionChart('nutrition-chart', startDate, endDate);
     }
 
@@ -80,10 +80,11 @@ export class HealthDashboardView extends DataView {
 
         chartCard.setTimeSeriesData(transformedData, {
             series: [
-                { label: 'Fat (kcal)', key: 'fat_kcal', color: ChartColors.Orange },
-                { label: 'Protein (kcal)', key: 'protein_kcal', color: ChartColors.Red },
-                { label: 'Carbs (kcal)', key: 'carbs_kcal', color: ChartColors.Blue }
+                { label: 'Fat', key: 'fat_kcal', color: ChartColors.Orange },
+                { label: 'Protein', key: 'protein_kcal', color: ChartColors.Red },
+                { label: 'Carbs', key: 'carbs_kcal', color: ChartColors.Blue }
             ],
+            unit: 'kcal',
             startDate: startDate,
             endDate: endDate,
             interval: 'daily',
@@ -92,7 +93,7 @@ export class HealthDashboardView extends DataView {
         });
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -112,6 +113,7 @@ export class HealthDashboardView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily',

@@ -112,11 +112,12 @@
             <div class="welcome-screen">
                 <div class="placeholder-message">
                     <h2>Welcome to Life Dashboard</h2>
-                    <p>Select a local SQLite database file or load the demo dataset to explore.</p>
+                    <p>Start by importing your exported data to build a local SQLite database, open an existing file, or explore the demo.</p>
                     <div class="welcome-controls">
+                        <a href="#/import" id="start-import-btn" class="primary-btn">Import Your Data</a>
                         <div class="file-input-wrapper">
                             <input type="file" id="start-db-input" accept=".sqlite,.db,.sqlite3" class="file-input">
-                            <label for="start-db-input" class="secondary-btn">Open Database</label>
+                            <label for="start-db-input" class="secondary-btn">Open Existing Database</label>
                         </div>
                         <div class="welcome-actions">
                             <button id="load-demo-btn" class="secondary-btn" type="button">Load Demo Database</button>

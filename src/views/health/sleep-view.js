@@ -1,7 +1,23 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
+import { parseLocalDate } from '../../utils/day-range.js';
 import { recordedStartOfDayMs } from '../../utils/timezone.js';
+
+function localWakeDateKey(timestamp, tzOffsetMinutes) {
+    if (typeof tzOffsetMinutes === 'number' && !Number.isNaN(tzOffsetMinutes)) {
+        const shifted = new Date(timestamp + tzOffsetMinutes * 60000);
+        const y = shifted.getUTCFullYear();
+        const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+        const d = String(shifted.getUTCDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+    }
+    const local = new Date(timestamp);
+    const y = local.getFullYear();
+    const m = String(local.getMonth() + 1).padStart(2, '0');
+    const d = String(local.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
 
 export class HealthSleepView extends DataView {
     constructor() {
@@ -28,7 +44,7 @@ export class HealthSleepView extends DataView {
             </div>
         `;
 
-        this.createChart('sleep-duration-chart', 'Duration (Hours)', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate);
+        this.createChart('sleep-duration-chart', 'Duration', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate, 'h');
         this.renderScheduleChart('sleep-schedule-chart', startDate, endDate);
     }
 
@@ -36,19 +52,51 @@ export class HealthSleepView extends DataView {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
-        const rawData = dataRepository.getTimeSeriesData('sleep', startDate, endDate, 'ASC');
+        const rawData = dataRepository.getSleepWithLocalOffsets(startDate, endDate, 'ASC');
 
-        // Transform data to show bedtime and wake time as offsets from midnight
-        // in the timezone where the sleep was originally recorded (when available).
-        const processedData = rawData.map(row => {
+        // Group by local wake calendar day and pick the primary (longest) overnight sleep session
+        // per day so brief afternoon naps do not pull bedtime/wake-up averages into mid-afternoon.
+        const primaryByDay = new Map();
+        for (const row of rawData) {
+            if (!row.start_timestamp || !row.timestamp || row.timestamp <= row.start_timestamp) continue;
+
             const startOfDay = recordedStartOfDayMs(row.timestamp, row.tz_offset_minutes);
+            const wakeOffset = (row.timestamp - startOfDay) / 3600000;
+            const durationH = row.duration_hours ?? ((row.timestamp - row.start_timestamp) / 3600000);
 
-            return {
-                timestamp: row.timestamp,
-                bedtime_offset: (row.start_timestamp - startOfDay) / 3600000,
-                wake_offset: (row.timestamp - startOfDay) / 3600000
-            };
-        });
+            // Skip standalone brief daytime naps (< 3h waking between 11:30 and 22:30 local time)
+            if (durationH < 3 && wakeOffset >= 11.5 && wakeOffset <= 22.5) {
+                continue;
+            }
+
+            const dayKey = localWakeDateKey(row.timestamp, row.tz_offset_minutes);
+            const prev = primaryByDay.get(dayKey);
+            if (!prev || durationH > prev.durationH) {
+                let bedtimeOffset = (row.start_timestamp - startOfDay) / 3600000;
+                // Keep evening bedtimes on a continuous [-12, +12] axis around midnight (e.g. 22:30 -> -1.5)
+                while (bedtimeOffset > 12) bedtimeOffset -= 24;
+                while (bedtimeOffset < -12) bedtimeOffset += 24;
+
+                let normalizedWake = wakeOffset;
+                if (normalizedWake < bedtimeOffset) {
+                    normalizedWake += 24;
+                }
+
+                primaryByDay.set(dayKey, {
+                    durationH,
+                    point: {
+                        timestamp: parseLocalDate(dayKey).getTime(),
+                        note: row.note || null,
+                        bedtime_offset: bedtimeOffset,
+                        wake_offset: normalizedWake
+                    }
+                });
+            }
+        }
+
+        const processedData = Array.from(primaryByDay.values())
+            .map(entry => entry.point)
+            .sort((a, b) => a.timestamp - b.timestamp);
 
         const formatOffsetClock = (offsetHours) => {
             if (offsetHours === null || offsetHours === undefined || Number.isNaN(offsetHours)) return '';
@@ -72,7 +120,7 @@ export class HealthSleepView extends DataView {
         });
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -92,6 +140,7 @@ export class HealthSleepView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'

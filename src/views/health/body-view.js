@@ -29,10 +29,10 @@ export class HealthBodyView extends DataView {
             </div>
         `;
 
-        this.createChart('body-weight-chart', 'Weight (kg)', 'weight', 'weight_kg', ChartColors.Magenta, startDate, endDate);
+        this.createChart('body-weight-chart', 'Weight', 'weight', 'weight_kg', ChartColors.Magenta, startDate, endDate, 'kg');
         this.renderCompositionChart('body-composition-chart', startDate, endDate);
-        this.createChart('body-height-chart', 'Height (m)', 'height', 'height_m', ChartColors.Blue, startDate, endDate);
-        this.createChart('body-temp-chart', 'Temperature (°C)', 'body_temperature', 'temperature_c', ChartColors.Red, startDate, endDate);
+        this.createChart('body-height-chart', 'Height', 'height', 'height_m', ChartColors.Blue, startDate, endDate, 'm');
+        this.createChart('body-temp-chart', 'Temperature', 'body_temperature', 'temperature_c', ChartColors.Red, startDate, endDate, '°C');
     }
 
     async renderCompositionChart(chartId, startDate, endDate) {
@@ -49,6 +49,7 @@ export class HealthBodyView extends DataView {
                 { label: 'Bone', key: 'bone_mass_kg', color: ChartColors.Blue },
                 { label: 'Water', key: 'hydration_kg', color: ChartColors.Cyan }
             ],
+            unit: 'kg',
             startDate: startDate,
             endDate: endDate,
             interval: 'daily',
@@ -57,7 +58,7 @@ export class HealthBodyView extends DataView {
         });
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -77,6 +78,7 @@ export class HealthBodyView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'

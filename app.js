@@ -3,6 +3,7 @@ import * as dataRepository from './src/services/data-repository.js';
 import { FileStorage } from './src/utils/file-storage.js';
 import { describeDbStatus } from './src/utils/db-status.js';
 import { escapeHtml } from './src/utils/html.js';
+import { SUPPORTED_SOURCE_GROUPS } from './src/utils/supported-sources.js';
 import {
     computeNextStoredScheme,
     metaColorSchemeContent,
@@ -712,21 +713,21 @@ async function renderView(viewName) {
                 <span class="separator">or</span>
             ` : '';
 
-            const autoSaveBtnClass = hasResume ? 'secondary-btn' : 'primary-btn';
-            const autoSaveBtnLabel = hasResume ? 'Open Another Database' : 'Open Database (Auto-Save)';
-            const fileInputLabelClass = (!supportsFileSystem && !hasResume) ? 'primary-btn' : 'secondary-btn';
+            const autoSaveBtnLabel = hasResume ? 'Open Another Database' : 'Open Existing Database';
             const fileInputLabelText = supportsFileSystem
                 ? 'Open Read-Only'
-                : (hasResume ? 'Open Another Database' : 'Open Database');
+                : (hasResume ? 'Open Another Database' : 'Open Existing Database');
+            const importBtnClass = hasResume ? 'secondary-btn' : 'primary-btn';
 
             const actionButtons = `
                 ${resumeSection}
+                <a href="#/import" id="start-import-btn" class="${importBtnClass}">Import Your Data</a>
                 ${supportsFileSystem ? `
-                    <button id="auto-save-btn" type="button" class="${autoSaveBtnClass}">${autoSaveBtnLabel}</button>
+                    <button id="auto-save-btn" type="button" class="secondary-btn">${autoSaveBtnLabel}</button>
                 ` : ''}
                 <div class="file-input-wrapper">
                     <input type="file" id="start-db-input" accept=".sqlite,.db,.sqlite3" class="file-input">
-                    <label for="start-db-input" class="${fileInputLabelClass}">${fileInputLabelText}</label>
+                    <label for="start-db-input" class="secondary-btn">${fileInputLabelText}</label>
                 </div>
                 <div class="welcome-actions">
                     <button id="load-demo-btn" type="button" class="secondary-btn">Load Demo Database</button>
@@ -740,15 +741,32 @@ async function renderView(viewName) {
                 </div>
             ` : '';
 
+            const supportedHtml = `
+                <div class="welcome-sources">
+                    <h3 class="welcome-sources-heading">Supported Data Sources</h3>
+                    <div class="welcome-sources-grid">
+                        ${SUPPORTED_SOURCE_GROUPS.map(group => `
+                            <div class="welcome-source-group">
+                                <span class="welcome-source-cat">${escapeHtml(group.category)}</span>
+                                <div class="welcome-source-tags">
+                                    ${group.sources.map(src => `<span class="welcome-source-tag" title="${escapeHtml(src.detail)}">${escapeHtml(src.name)}</span>`).join('')}
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+
             elements.viewContainer.innerHTML = `
                 <div class="welcome-screen">
                     <div class="placeholder-message">
                         <h2>Welcome to Life Dashboard</h2>
-                        <p>Select a local SQLite database file or load the demo dataset to explore.</p>
+                        <p>Start by importing your exported data to build a local SQLite database, open an existing file, or explore the demo.</p>
                         <div class="welcome-controls">
                             ${draftBanner}
                             ${actionButtons}
                         </div>
+                        ${supportedHtml}
                     </div>
                 </div>
             `;

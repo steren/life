@@ -44,7 +44,8 @@ export class EnergyView extends DataView {
             startDate,
             endDate,
             'electricity_hourly',
-            'sum'
+            'sum',
+            'kWh'
         );
 
         const netGridData = hourlyData.map(row => ({
@@ -59,13 +60,14 @@ export class EnergyView extends DataView {
             startDate,
             endDate,
             'electricity_hourly',
-            'sum'
+            'sum',
+            'kWh'
         );
 
         await this.renderDailyCostChart(startDate, endDate, hourlyData);
 
-        await this.createSingleLineChart('gas-chart', 'Gas Import', 'gas_daily', 'usage_therms', ChartColors.Red, startDate, endDate);
-        await this.createSingleLineChart('water-chart', 'Water Usage', 'water_daily', 'usage_liters', ChartColors.Blue, startDate, endDate);
+        await this.createSingleLineChart('gas-chart', 'Gas Import', 'gas_daily', 'usage_therms', ChartColors.Red, startDate, endDate, 'therms');
+        await this.createSingleLineChart('water-chart', 'Water Usage', 'water_daily', 'usage_liters', ChartColors.Blue, startDate, endDate, 'L');
     }
 
     async renderDailyCostChart(startDate, endDate, hourlyData) {
@@ -97,9 +99,10 @@ export class EnergyView extends DataView {
         chartCard.setDateRange(startDate, endDate);
         chartCard.setTimeSeriesData(data, {
             series: [
-                { label: 'Electricity ($)', key: 'electricity_cost', color: ChartColors.Orange },
-                { label: 'Gas ($)', key: 'gas_cost', color: ChartColors.Red }
+                { label: 'Electricity', key: 'electricity_cost', color: ChartColors.Orange },
+                { label: 'Gas', key: 'gas_cost', color: ChartColors.Red }
             ],
+            unitPrefix: '$',
             startDate,
             endDate,
             interval: 'daily',
@@ -109,7 +112,7 @@ export class EnergyView extends DataView {
         });
     }
 
-    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '', aggregation = 'avg') {
+    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '', aggregation = 'avg', unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -123,6 +126,7 @@ export class EnergyView extends DataView {
                 color: cfg.color,
                 aggregation
             })),
+            unit,
             interval,
             aggregation,
             startDate,
@@ -130,7 +134,7 @@ export class EnergyView extends DataView {
         });
     }
 
-    async createSingleLineChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createSingleLineChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -151,6 +155,7 @@ export class EnergyView extends DataView {
                 color,
                 aggregation: 'sum'
             }],
+            unit,
             interval,
             aggregation: 'sum',
             startDate,

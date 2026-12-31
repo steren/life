@@ -360,10 +360,3 @@ input[type="file"]::file-selector-button {
 .leaflet-container {
     font-family: var(--font-ui) !important;
 }
-
-/* The pixel-art icons are heavy black artwork; ease them onto warm paper */
-.icon,
-.day-notes-header::before,
-.timeline-inline-note::before {
-    opacity: 0.75;
-}

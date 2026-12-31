@@ -44,7 +44,8 @@ export class MusicView extends DataView {
         if (!chartCard) return;
 
         chartCard.setTimeSeriesData(chartData, {
-            series: [{ label: 'Listening Time (min)', key: 'duration', color: ChartColors.Green }],
+            series: [{ label: 'Listening Time', key: 'duration', color: ChartColors.Green }],
+            unit: 'min',
             interval: 'daily',
             startDate: this.startDate,
             endDate: this.endDate,

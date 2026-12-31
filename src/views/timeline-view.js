@@ -277,9 +277,9 @@ export class TimelineView extends DataView {
             });
         } catch (e) { console.warn('Weight fetch failed', e); }
 
-        // 4. Fetch Sleep
+        // 4. Fetch Sleep (resolving local travel timezone offsets when available)
         try {
-            read('sleep').forEach(row => {
+            dataRepository.enrichSleepRowsWithLocalOffsets(read('sleep')).forEach(row => {
                 events.push({
                     timestamp: row.timestamp,
                     type: 'sleep',
@@ -289,6 +289,7 @@ export class TimelineView extends DataView {
                     light_seconds: row.light_seconds,
                     rem_seconds: row.rem_seconds,
                     awake_seconds: row.awake_seconds,
+                    tz_offset_minutes: row.tz_offset_minutes,
                     note: row.note
                 });
             });

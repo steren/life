@@ -4,6 +4,34 @@ import { getThemeColor } from '../../utils/style.js';
 import { shiftLocalDays, shiftLocalMonths, parseLocalDate } from '../../utils/day-range.js';
 import { escapeHtml } from '../../utils/html.js';
 
+function stripTrailingUnitFromLabel(label) {
+    if (!label || typeof label !== 'string') return '';
+    return label.replace(/\s*\((?:kg|g|m|cm|mm|km|h|hrs?|hours?|min|s|kcal|cal|kWh|Wh|therms?|L|ml|bpm|mmHg|°C|°F|\$|[A-Z]{3})\)\s*$/i, '').trim();
+}
+
+function formatNumericValue(val, { decimals = 2 } = {}) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
+    const num = Number(val);
+    const rounded = Number.isInteger(num) ? num : Number(num.toFixed(decimals));
+    return rounded.toLocaleString('en-US', {
+        maximumFractionDigits: decimals
+    });
+}
+
+function attachUnit(formattedNum, { unit = '', unitPrefix = '' } = {}) {
+    if (formattedNum === '') return '';
+    if (unitPrefix) {
+        if (formattedNum.startsWith('-')) {
+            return `-${unitPrefix}${formattedNum.slice(1)}`;
+        }
+        return `${unitPrefix}${formattedNum}`;
+    }
+    if (unit) {
+        return `${formattedNum} ${unit}`;
+    }
+    return formattedNum;
+}
+
 export class ChartCard extends HTMLElement {
     constructor() {
         super();
@@ -163,6 +191,8 @@ export class ChartCard extends HTMLElement {
             fill = false,
             stacked = false,
             showLegend,
+            unit = '',
+            unitPrefix = '',
             yTickFormatter = null,
             valueFormatter = null
         } = config;
@@ -309,9 +339,18 @@ export class ChartCard extends HTMLElement {
         const datasets = [];
         series.forEach(s => {
             const resolvedColor = this._resolveColor(s.color);
+            const cleanLabel = (unit || unitPrefix || s.unit || s.unitPrefix)
+                ? stripTrailingUnitFromLabel(s.label)
+                : s.label;
+            const seriesUnit = s.unit ?? unit;
+            const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
+            const seriesFormatter = s.valueFormatter || null;
             // Original Daily Data (Faded)
             const rawDataset = {
-                label: s.label,
+                label: cleanLabel,
+                _unit: seriesUnit,
+                _unitPrefix: seriesUnitPrefix,
+                _valueFormatter: seriesFormatter,
                 data: normalizedData[s.key],
                 borderColor: this._hexToRgba(resolvedColor, 0.2),
                 borderWidth: 1,
@@ -349,7 +388,10 @@ export class ChartCard extends HTMLElement {
                 : (effectiveInterval === 'weekly' ? '(4w Avg)' : '(7d Avg)');
             const avgSeries = movingAverages[s.key];
             const avgDataset = {
-                label: `${s.label} ${avgSuffix}`,
+                label: `${cleanLabel} ${avgSuffix}`,
+                _unit: seriesUnit,
+                _unitPrefix: seriesUnitPrefix,
+                _valueFormatter: seriesFormatter,
                 data: avgSeries,
                 borderColor: resolvedColor,
                 borderWidth: 2,
@@ -469,12 +511,16 @@ export class ChartCard extends HTMLElement {
                                 }
                                 if (context.parsed.y !== null && context.parsed.y !== undefined) {
                                     const val = context.parsed.y;
-                                    if (typeof valueFormatter === 'function') {
-                                        label += valueFormatter(val, context);
-                                    } else if (context.dataset.label && context.dataset.label.endsWith('Avg)')) {
-                                        label += Math.round(val * 10) / 10;
+                                    const dsFmt = context.dataset._valueFormatter || valueFormatter;
+                                    if (typeof dsFmt === 'function') {
+                                        label += dsFmt(val, context);
                                     } else {
-                                        label += Number.isInteger(val) ? val : Math.round(val * 100) / 100;
+                                        const isAvg = context.dataset.label && context.dataset.label.endsWith('Avg)');
+                                        const formatted = formatNumericValue(val, { decimals: isAvg ? 1 : 2 });
+                                        label += attachUnit(formatted, {
+                                            unit: context.dataset._unit || unit,
+                                            unitPrefix: context.dataset._unitPrefix || unitPrefix
+                                        });
                                     }
                                 }
                                 return label;
@@ -511,7 +557,11 @@ export class ChartCard extends HTMLElement {
                         ticks: {
                             display: true,
                             color: this._themeColors.textSecondary,
-                            ...(typeof yTickFormatter === 'function' ? { callback: yTickFormatter } : {})
+                            callback: typeof yTickFormatter === 'function'
+                                ? yTickFormatter
+                                : (unit || unitPrefix)
+                                    ? (val) => attachUnit(formatNumericValue(val, { decimals: 2 }), { unit, unitPrefix })
+                                    : undefined
                         }
                     },
                     x: {

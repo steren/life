@@ -30,12 +30,12 @@ export class HealthHeartView extends DataView {
         this.createMultiSeriesChart('bp-chart', [
             { label: 'Systolic', key: 'systolic_mmhg', color: ChartColors.Red },
             { label: 'Diastolic', key: 'diastolic_mmhg', color: ChartColors.Blue }
-        ], 'heart', startDate, endDate);
+        ], 'heart', startDate, endDate, 'mmHg');
 
-        this.createChart('hr-chart', 'Heart Rate', 'heart', 'heart_rate_bpm', ChartColors.Red, startDate, endDate);
+        this.createChart('hr-chart', 'Heart Rate', 'heart', 'heart_rate_bpm', ChartColors.Red, startDate, endDate, 'bpm');
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -55,13 +55,14 @@ export class HealthHeartView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'
         });
     }
 
-    async createMultiSeriesChart(chartId, seriesConfig, tableName, startDate, endDate) {
+    async createMultiSeriesChart(chartId, seriesConfig, tableName, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -77,6 +78,7 @@ export class HealthHeartView extends DataView {
 
         chartCard.setTimeSeriesData(data, {
             series: seriesConfig,
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily'

@@ -234,9 +234,9 @@ export class WithingsImporter extends BaseImporter {
                     const hrAverageBpm = parsePositiveIntOrNull(data.hr_average);
 
                     const tzOffset =
+                        resolveOffsetMinutesFromTzid(startTs, row.Timezone) ??
                         extractIsoOffsetMinutes(fromStr) ??
-                        extractIsoOffsetMinutes(toStr) ??
-                        resolveOffsetMinutesFromTzid(startTs, row.Timezone);
+                        extractIsoOffsetMinutes(toStr);
 
                     const extra = buildExtraObj(data, KNOWN_ACTIVITY_DATA_KEYS);
                     if (gps) {
@@ -420,9 +420,9 @@ export class WithingsImporter extends BaseImporter {
             if (totalSeconds > 0) {
                 const tzCol = getCol('timezone');
                 const tzOffset =
+                    resolveOffsetMinutesFromTzid(endTs, tzCol) ??
                     extractIsoOffsetMinutes(toStr) ??
-                    extractIsoOffsetMinutes(fromStr) ??
-                    resolveOffsetMinutesFromTzid(endTs, tzCol);
+                    extractIsoOffsetMinutes(fromStr);
 
                 const noteRaw = getCol('notes') ?? getCol('comments');
                 const note = noteRaw && String(noteRaw).trim() ? String(noteRaw).trim() : null;

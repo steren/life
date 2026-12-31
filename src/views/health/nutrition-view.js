@@ -41,20 +41,20 @@ export class HealthNutritionView extends DataView {
         `;
 
         // Energy Chart
-        this.createChart('energy-chart', 'Calories', 'nutrition_daily', 'energy_kcal', ChartColors.Yellow, startDate, endDate);
+        this.createChart('energy-chart', 'Calories', 'nutrition_daily', 'energy_kcal', ChartColors.Yellow, startDate, endDate, 'kcal');
 
         // Macros Chart (Multi-series)
         this.createMultiSeriesChart('macros-chart', [
-            { label: 'Protein (g)', key: 'protein_g', color: ChartColors.Red },
-            { label: 'Carbs (g)', key: 'carbs_g', color: ChartColors.Blue },
-            { label: 'Fat (g)', key: 'fat_g', color: ChartColors.Orange }
-        ], 'nutrition_daily', startDate, endDate);
+            { label: 'Protein', key: 'protein_g', color: ChartColors.Red },
+            { label: 'Carbs', key: 'carbs_g', color: ChartColors.Blue },
+            { label: 'Fat', key: 'fat_g', color: ChartColors.Orange }
+        ], 'nutrition_daily', startDate, endDate, 'g');
 
         // Water Chart
-        this.createChart('water-chart', 'Water (g)', 'nutrition_daily', 'water_g', ChartColors.Blue, startDate, endDate);
+        this.createChart('water-chart', 'Water', 'nutrition_daily', 'water_g', ChartColors.Blue, startDate, endDate, 'g');
     }
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {
+    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -75,6 +75,7 @@ export class HealthNutritionView extends DataView {
                 key: valueCol || 'value',
                 color: color
             }],
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily',
@@ -82,7 +83,7 @@ export class HealthNutritionView extends DataView {
         });
     }
 
-    async createMultiSeriesChart(chartId, seriesConfig, tableName, startDate, endDate) {
+    async createMultiSeriesChart(chartId, seriesConfig, tableName, startDate, endDate, unit = '') {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -99,6 +100,7 @@ export class HealthNutritionView extends DataView {
 
         chartCard.setTimeSeriesData(data, {
             series: seriesConfig,
+            unit,
             startDate: startDate,
             endDate: endDate,
             interval: 'daily',

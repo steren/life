@@ -821,14 +821,18 @@ export class HealthDivesView extends DataView {
         return this.charts[canvasId];
     }
 
-    _tooltipOptions() {
-        return {
+    _tooltipOptions(labelCallback = null) {
+        const opts = {
             backgroundColor: getThemeColor('--card-bg'),
             titleColor: getThemeColor('--text-color'),
             bodyColor: getThemeColor('--text-muted') || getThemeColor('--text-color'),
             borderColor: getThemeColor('--border-color'),
             borderWidth: 1
         };
+        if (typeof labelCallback === 'function') {
+            opts.callbacks = { label: labelCallback };
+        }
+        return opts;
     }
 
     renderTypesDonut(data) {
@@ -863,7 +867,10 @@ export class HealthDivesView extends DataView {
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => {
+                        const n = Number(ctx.parsed || 0);
+                        return `${ctx.label}: ${n} ${n === 1 ? 'dive' : 'dives'}`;
+                    }),
                     legend: {
                         position: 'right',
                         labels: {
@@ -913,11 +920,18 @@ export class HealthDivesView extends DataView {
                     },
                     y: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor, precision: 0 }
+                        ticks: {
+                            color: tickColor,
+                            precision: 0,
+                            callback: (val) => `${val} dives`
+                        }
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => {
+                        const n = Number(ctx.parsed.y || 0);
+                        return `Cumulative: ${n} ${n === 1 ? 'dive' : 'dives'}`;
+                    }),
                     legend: { display: false }
                 }
             }
@@ -956,7 +970,11 @@ export class HealthDivesView extends DataView {
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor, precision: 0 }
+                        ticks: {
+                            color: tickColor,
+                            precision: 0,
+                            callback: (val) => `${val} dives`
+                        }
                     },
                     y: {
                         grid: { display: false },
@@ -964,7 +982,10 @@ export class HealthDivesView extends DataView {
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => {
+                        const n = Number(ctx.parsed.x || 0);
+                        return `${n} ${n === 1 ? 'dive' : 'dives'}`;
+                    }),
                     legend: { display: false }
                 }
             }
@@ -998,16 +1019,16 @@ export class HealthDivesView extends DataView {
                     x: {
                         title: { display: true, text: 'Time (min)', color: textColor },
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, callback: (val) => `${val} min` }
                     },
                     y: {
                         title: { display: true, text: 'Depth (m)', color: textColor },
                         grid: { color: gridColor },
-                        ticks: { color: tickColor }
+                        ticks: { color: tickColor, callback: (val) => `${val} m` }
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => `${ctx.parsed.y} m · ${ctx.parsed.x} min`),
                     legend: { display: false }
                 }
             }
@@ -1048,7 +1069,11 @@ export class HealthDivesView extends DataView {
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { color: tickColor, precision: 0 }
+                        ticks: {
+                            color: tickColor,
+                            precision: 0,
+                            callback: (val) => `${val} dives`
+                        }
                     },
                     y: {
                         grid: { display: false },
@@ -1056,7 +1081,10 @@ export class HealthDivesView extends DataView {
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => {
+                        const n = Number(ctx.parsed.x || 0);
+                        return `${n} ${n === 1 ? 'dive' : 'dives'}`;
+                    }),
                     legend: { display: false }
                 }
             }
@@ -1103,7 +1131,10 @@ export class HealthDivesView extends DataView {
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions(),
+                    tooltip: this._tooltipOptions((ctx) => {
+                        const n = Number(ctx.parsed.x || 0);
+                        return `${n} ${n === 1 ? 'dive' : 'dives'}`;
+                    }),
                     legend: { display: false }
                 }
             }

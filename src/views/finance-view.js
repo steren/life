@@ -198,17 +198,35 @@ export class FinanceView extends DataView {
         }
 
         chartRow.hidden = false;
+        const singleCur = currencyList.length === 1 ? currencyList[0] : null;
+        const formatTickCurrency = singleCur
+            ? (val) => {
+                if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
+                try {
+                    return new Intl.NumberFormat('en-US', {
+                        style: 'currency',
+                        currency: singleCur,
+                        maximumFractionDigits: Number.isInteger(Number(val)) ? 0 : 2
+                    }).format(Number(val));
+                } catch {
+                    return `${Number(val).toLocaleString('en-US')} ${singleCur}`;
+                }
+            }
+            : null;
+
         chartCard.setDateRange(this.startDate, this.endDate);
         chartCard.setTimeSeriesData(chartData, {
             series: currencyList.map((cur, idx) => ({
-                label: currencyList.length === 1 && cur === 'USD' ? 'Balance ($)' : `Balance (${cur})`,
+                label: currencyList.length === 1 ? 'Balance' : `Balance (${cur})`,
                 key: `bal_${cur}`,
-                color: CURRENCY_PALETTE[idx % CURRENCY_PALETTE.length]
+                color: CURRENCY_PALETTE[idx % CURRENCY_PALETTE.length],
+                valueFormatter: (val) => this.formatCurrency(Number(val), cur)
             })),
             startDate: this.startDate,
             endDate: this.endDate,
             interval: 'daily',
-            fill: currencyList.length === 1
+            fill: currencyList.length === 1,
+            yTickFormatter: formatTickCurrency
         });
     }
 

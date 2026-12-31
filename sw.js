@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v10';
+const CACHE_NAME = 'life-dashboard-shell-v11';
 
 const PRECACHE_URLS = [
     './',
@@ -9,6 +9,22 @@ const PRECACHE_URLS = [
     './icons/apple-touch-icon.png',
     './icons/icon-192.png',
     './icons/icon-512.png',
+    './icons/calendar.svg',
+    './icons/cycling.svg',
+    './icons/dive.svg',
+    './icons/hiking.svg',
+    './icons/multisport.svg',
+    './icons/music.svg',
+    './icons/note.svg',
+    './icons/nutrition.svg',
+    './icons/post.svg',
+    './icons/running.svg',
+    './icons/ski.svg',
+    './icons/sleep.svg',
+    './icons/steps.svg',
+    './icons/swimming.svg',
+    './icons/weight.svg',
+    './icons/workout.svg',
     './app.css',
     './app.js',
     './themes/cozy.css',
@@ -56,6 +72,7 @@ const PRECACHE_URLS = [
     './src/utils/opfs-backup.js',
     './src/utils/rrule.js',
     './src/utils/style.js',
+    './src/utils/supported-sources.js',
     './src/utils/timeline-scroll.js',
     './src/utils/timezone.js',
     './src/views/energy-view.js',

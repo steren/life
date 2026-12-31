@@ -151,14 +151,21 @@ export class TimelineDay extends HTMLElement {
                 return h > 0 ? `${h}h ${m}m` : `${m}m`;
             };
 
-            const formatTime = (ts) => {
+            const formatTime = (ts, tzOffsetMinutes) => {
                 if (!ts) return '';
-                const d = new Date(ts);
-                return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+                if (typeof tzOffsetMinutes === 'number' && !Number.isNaN(tzOffsetMinutes)) {
+                    const shifted = new Date(ts + tzOffsetMinutes * 60000);
+                    return shifted.toLocaleTimeString(undefined, {
+                        hour: 'numeric',
+                        minute: '2-digit',
+                        timeZone: 'UTC'
+                    });
+                }
+                return new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
             };
 
             const sleepRange = bestSleep.start_timestamp && bestSleep.timestamp
-                ? `from ${formatTime(bestSleep.start_timestamp)} to ${formatTime(bestSleep.timestamp)}`
+                ? `from ${formatTime(bestSleep.start_timestamp, bestSleep.tz_offset_minutes)} to ${formatTime(bestSleep.timestamp, bestSleep.tz_offset_minutes)}`
                 : null;
 
             stats.push({
