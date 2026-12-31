@@ -2,6 +2,7 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import '../components/timeline-day.js';
 import { getDaysWindow, toDayKey, parseLocalDate } from '../utils/day-range.js';
+import { escapeHtml } from '../utils/html.js';
 import {
     estimatePendingHeight,
     computeMonthMarkers,
@@ -44,6 +45,11 @@ export class TimelineView extends DataView {
         this.spacer = null;
         this._resizeObserver = null;
         this._loadGen = 0;
+        this.searchQuery = '';
+        this.highlightQuery = '';
+        this._searchDebounceTimer = null;
+        this._highlightClearTimer = null;
+        this._activeLoadPromise = null;
     }
 
     connectedCallback() {
@@ -52,7 +58,7 @@ export class TimelineView extends DataView {
     }
 
     onDateRangeChanged() {
-        this.loadData();
+        this._activeLoadPromise = this.loadData();
     }
 
     getScrollContainer() {
@@ -85,10 +91,25 @@ export class TimelineView extends DataView {
             this.rangeStartTs = new Date(startDate + 'T00:00:00').getTime();
             this.rangeEndTs = new Date(endDate + 'T23:59:59.999').getTime();
 
-            this.days = dataRepository.getDaysWithData(TIMELINE_SOURCES, this.rangeStartTs, this.rangeEndTs);
+            const trimmedSearch = this.searchQuery.trim();
+            this.days = trimmedSearch
+                ? dataRepository.getTimelineMatchingDays(trimmedSearch, this.rangeStartTs, this.rangeEndTs, TIMELINE_SOURCES)
+                : dataRepository.getDaysWithData(TIMELINE_SOURCES, this.rangeStartTs, this.rangeEndTs);
 
             if (this.days.length === 0) {
-                content.innerHTML = '<div class="no-data">No events found for this period.</div>';
+                if (trimmedSearch) {
+                    content.innerHTML = `
+                        <div class="no-data timeline-search-empty">
+                            <p>No days matching <strong>${escapeHtml(trimmedSearch)}</strong> in this date range.</p>
+                            <div class="timeline-search-empty-actions">
+                                <button type="button" class="primary-btn" data-action="timeline-search-all">Search All Time</button>
+                                <button type="button" class="secondary-btn" data-action="timeline-clear-search">Clear Filter</button>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    content.innerHTML = '<div class="no-data">No events found for this period.</div>';
+                }
                 this.updateStats();
                 this.updateScale();
                 return;
@@ -118,6 +139,7 @@ export class TimelineView extends DataView {
         try {
             const chunkDays = this.days.slice(this.loadedDays, this.loadedDays + count);
             const eventsByDay = this.fetchEvents(chunkDays);
+            const activeQuery = this.searchQuery.trim() || this.highlightQuery.trim();
 
             chunkDays.forEach(dateStr => {
                 const dayEvents = eventsByDay[dateStr];
@@ -127,7 +149,7 @@ export class TimelineView extends DataView {
 
                 const dayEl = document.createElement('timeline-day');
                 dayEl.dataset.date = dateStr;
-                dayEl.data = { date: dateStr, events: dayEvents };
+                dayEl.data = { date: dateStr, events: dayEvents, searchQuery: activeQuery };
                 content.insertBefore(dayEl, this.sentinel);
             });
 
@@ -230,6 +252,51 @@ export class TimelineView extends DataView {
             top: targetTop,
             behavior: useSmooth ? 'smooth' : 'auto'
         });
+    }
+
+    /**
+     * Scrolls directly to `dateStr` (used by Global Search navigation), applying an optional
+     * highlight query so matching items expand and highlight without hiding neighboring days.
+     */
+    async focusDate(dateStr, { highlightQuery = '' } = {}) {
+        if (this._activeLoadPromise) {
+            await this._activeLoadPromise;
+        }
+        if (!this.isConnected || !dateStr) return;
+
+        if (this.searchQuery && !this.days.includes(dateStr)) {
+            this.searchQuery = '';
+            const searchInput = this.querySelector('#timeline-search-input');
+            if (searchInput) searchInput.value = '';
+            this._activeLoadPromise = this.loadData();
+            await this._activeLoadPromise;
+        }
+
+        this.highlightQuery = String(highlightQuery || '').trim();
+        await this.jumpToDate(dateStr);
+        if (!this.isConnected) return;
+
+        const content = this.querySelector('#timeline-content');
+        if (!content) return;
+
+        content.querySelectorAll('.day-card.is-search-target').forEach(el => {
+            el.classList.remove('is-search-target');
+        });
+
+        const targetEl = content.querySelector(`timeline-day[data-date="${dateStr}"]`);
+        if (targetEl) {
+            if (this.highlightQuery && typeof targetEl.setHighlightQuery === 'function') {
+                targetEl.setHighlightQuery(this.highlightQuery);
+            }
+            const card = targetEl.querySelector('.day-card');
+            if (card) {
+                card.classList.add('is-search-target');
+                clearTimeout(this._highlightClearTimer);
+                this._highlightClearTimer = setTimeout(() => {
+                    card.classList.remove('is-search-target');
+                }, 3200);
+            }
+        }
     }
 
     /**
@@ -728,12 +795,16 @@ export class TimelineView extends DataView {
         const stats = this.querySelector('#timeline-stats');
         if (!stats) return;
 
+        const hasFilter = Boolean(this.searchQuery.trim());
         if (this.days.length === 0) {
-            stats.textContent = '';
+            stats.textContent = hasFilter ? '0 matching days' : '';
         } else if (this.loadedDays >= this.days.length) {
-            stats.textContent = `${this.days.length} day${this.days.length > 1 ? 's' : ''} with data`;
+            const noun = hasFilter ? 'matching day' : 'day';
+            const suffix = hasFilter ? '' : ' with data';
+            stats.textContent = `${this.days.length} ${noun}${this.days.length > 1 ? 's' : ''}${suffix}`;
         } else {
-            stats.textContent = `${this.loadedDays} of ${this.days.length} days`;
+            const noun = hasFilter ? 'matching days' : 'days';
+            stats.textContent = `${this.loadedDays} of ${this.days.length} ${noun}`;
         }
     }
 
@@ -841,6 +912,8 @@ export class TimelineView extends DataView {
             this._resizeObserver = null;
         }
         clearTimeout(this._scrollTimeout);
+        clearTimeout(this._searchDebounceTimer);
+        clearTimeout(this._highlightClearTimer);
         this.teardownSentinel();
         super.disconnectedCallback();
     }
@@ -1003,9 +1076,53 @@ export class TimelineView extends DataView {
         const content = template.content.cloneNode(true);
         this.appendChild(content);
 
+        const searchInput = this.querySelector('#timeline-search-input');
+        if (searchInput) {
+            searchInput.value = this.searchQuery;
+            searchInput.addEventListener('input', () => {
+                const next = searchInput.value;
+                clearTimeout(this._searchDebounceTimer);
+                const applyFilter = () => {
+                    if (this.searchQuery === next) return;
+                    this.searchQuery = next;
+                    this.highlightQuery = '';
+                    const scroller = this.getScrollContainer();
+                    if (scroller) scroller.scrollTop = 0;
+                    this._activeLoadPromise = this.loadData();
+                };
+                if (!next.trim()) {
+                    applyFilter();
+                } else {
+                    this._searchDebounceTimer = setTimeout(applyFilter, 120);
+                }
+            });
+        }
+
+        const timelineContent = this.querySelector('#timeline-content');
+        if (timelineContent) {
+            timelineContent.addEventListener('click', (e) => {
+                if (e.target.closest('[data-action="timeline-search-all"]')) {
+                    this.dispatchEvent(new CustomEvent('open-global-search', {
+                        detail: { query: this.searchQuery.trim(), scope: 'all' },
+                        bubbles: true,
+                        composed: true
+                    }));
+                } else if (e.target.closest('[data-action="timeline-clear-search"]')) {
+                    this.searchQuery = '';
+                    this.highlightQuery = '';
+                    if (searchInput) {
+                        searchInput.value = '';
+                        searchInput.focus();
+                    }
+                    this._activeLoadPromise = this.loadData();
+                }
+            });
+        }
+
         this.setupScrollListeners(); // Setup listeners after render
 
-        await this.loadData();
+        this._activeLoadPromise = this.loadData();
+        await this._activeLoadPromise;
     }
 
 }

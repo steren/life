@@ -68,6 +68,15 @@
             <a href="#/data" class="nav-btn">Data</a>
         </nav>
         <div class="header-right">
+            <button id="global-search-btn" class="secondary-btn search-trigger-btn" type="button"
+                aria-label="Search archive (Ctrl+K)" title="Search archive (Ctrl+K)" hidden>
+                <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" />
+                    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m21 21-4.35-4.35" />
+                </svg>
+                <span class="search-trigger-label">Search</span>
+                <kbd class="search-trigger-kbd" aria-hidden="true">Ctrl+K</kbd>
+            </button>
             <date-range-picker id="global-date-picker"></date-range-picker>
             <div id="db-status" class="status-indicator" role="status" aria-live="polite"></div>
             <button id="theme-toggle-btn" class="icon-btn theme-toggle-btn" type="button"
@@ -142,7 +151,12 @@
     <template id="timeline-view-template">
         <div class="loading-overlay hidden" role="status" aria-live="polite">Loading...</div>
         <div class="timeline-controls">
-
+            <search class="inline-search timeline-search-bar">
+                <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
+                <input type="search" id="timeline-search-input" class="inline-search-input"
+                    placeholder="Filter timeline days (places, events, dives, food, music, notes…)"
+                    aria-label="Filter timeline days" autocomplete="off" spellcheck="false">
+            </search>
             <!-- Global date picker used -->
             <span id="timeline-stats"></span>
         </div>
@@ -191,6 +205,18 @@
                 aria-label="Filter by account">
                 <option value="">All Accounts</option>
             </select>
+            <label for="finance-category-select" class="sr-only">Category</label>
+            <select id="finance-category-select" class="select-input finance-category-select"
+                aria-label="Filter by category" hidden>
+                <option value="">All Categories</option>
+            </select>
+            <search class="inline-search finance-search-bar">
+                <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
+                <input type="search" id="finance-search-input" class="inline-search-input"
+                    placeholder="Search description, category, amount, notes…"
+                    aria-label="Search transactions" autocomplete="off" spellcheck="false">
+            </search>
+            <span id="finance-tx-summary" class="search-count-summary" aria-live="polite"></span>
             <!-- Global date picker used -->
         </div>
 
@@ -278,6 +304,12 @@
                         aria-label="Select data table">
                         <option value="" disabled selected>Select Table</option>
                     </select>
+                    <search class="inline-search data-search-bar">
+                        <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
+                        <input type="search" id="data-search-input" class="inline-search-input"
+                            placeholder="Filter table rows…" aria-label="Filter table rows"
+                            autocomplete="off" spellcheck="false" disabled>
+                    </search>
                     <button id="add-row-btn" class="secondary-btn" hidden>Add Row</button>
                     <!-- Global date picker used -->
                     <span id="data-count" class="data-count-label"></span>
@@ -305,6 +337,8 @@
             <div id="modal-body"></div>
         </div>
     </div>
+
+    <global-search id="global-search"></global-search>
 
 </body>
 

@@ -10,6 +10,7 @@ import {
     normalizeStoredScheme,
     resolveActiveScheme
 } from './src/utils/color-scheme.js';
+import { formatLocalDate, parseLocalDate, shiftLocalDays } from './src/utils/day-range.js';
 import { getMapTileConfig, setMapTileConfig } from './src/utils/map-tiles.js';
 import {
     clearOpfsWorkingDraft,
@@ -29,6 +30,7 @@ import { ImportView } from './src/views/import-view.js';
 import './src/components/chart-card/chart-card.js';
 import './src/components/date-range-picker/date-range-picker.js';
 import './src/components/data-view/data-view.js';
+import './src/components/global-search/global-search.js';
 
 // Main App Entry Point
 
@@ -73,6 +75,8 @@ const elements = {
     navButtons: document.querySelectorAll('.nav-btn'),
     statusIndicator: document.getElementById('db-status'),
     datePicker: document.getElementById('global-date-picker'),
+    searchBtn: document.getElementById('global-search-btn'),
+    globalSearch: document.getElementById('global-search'),
     settingsPanel: document.getElementById('settings-panel'),
     themeSelect: document.getElementById('theme-select'),
     themeToggleBtn: document.getElementById('theme-toggle-btn'),
@@ -132,11 +136,20 @@ async function init() {
     applySkin(state.skin);
     syncColorScheme(state.storedScheme);
 
-    // Initialize Date Picker
+    // Initialize Date Picker & Global Search button
     if (elements.datePicker) {
         elements.datePicker.startDate = state.startDate;
         elements.datePicker.endDate = state.endDate;
         elements.datePicker.hidden = !state.isDbLoaded;
+    }
+    if (elements.searchBtn) {
+        elements.searchBtn.hidden = !state.isDbLoaded;
+        const isApple = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+        const shortcutLabel = isApple ? '⌘K' : 'Ctrl+K';
+        const kbdEl = elements.searchBtn.querySelector('.search-trigger-kbd');
+        if (kbdEl) kbdEl.textContent = shortcutLabel;
+        elements.searchBtn.title = `Search archive (${shortcutLabel})`;
+        elements.searchBtn.setAttribute('aria-label', `Search archive (${shortcutLabel})`);
     }
 
     setupEventListeners();
@@ -186,6 +199,9 @@ async function init() {
 function updateStatus() {
     if (elements.datePicker) {
         elements.datePicker.hidden = !state.isDbLoaded;
+    }
+    if (elements.searchBtn) {
+        elements.searchBtn.hidden = !state.isDbLoaded;
     }
     const statusEl = elements.statusIndicator;
     const status = describeDbStatus({
@@ -584,6 +600,60 @@ function setupEventListeners() {
     });
 
 
+    // Global Search trigger, keyboard shortcuts (Ctrl/Cmd+K or '/'), and navigation
+    const openGlobalSearch = (opts = {}) => {
+        if (!state.isDbLoaded || !elements.globalSearch) return;
+        elements.globalSearch.open({
+            startDate: state.startDate,
+            endDate: state.endDate,
+            ...opts
+        });
+    };
+
+    if (elements.searchBtn) {
+        elements.searchBtn.addEventListener('click', () => openGlobalSearch());
+    }
+
+    document.addEventListener('open-global-search', (e) => {
+        const detail = e.detail || {};
+        openGlobalSearch({
+            initialQuery: typeof detail.query === 'string' ? detail.query : null,
+            scope: detail.scope || 'all'
+        });
+    });
+
+    if (elements.globalSearch) {
+        elements.globalSearch.addEventListener('search-navigate', (e) => {
+            navigateToSearchResult(e.detail);
+        });
+    }
+
+    document.addEventListener('keydown', (e) => {
+        if (!state.isDbLoaded || !elements.globalSearch) return;
+
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            if (elements.globalSearch.isOpen) {
+                elements.globalSearch.close();
+            } else {
+                openGlobalSearch();
+            }
+            return;
+        }
+
+        if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !elements.globalSearch.isOpen) {
+            const modal = document.getElementById('modal-overlay');
+            if (modal && !modal.classList.contains('hidden')) return;
+            const active = document.activeElement;
+            const tag = active ? active.tagName : '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active?.isContentEditable) {
+                return;
+            }
+            e.preventDefault();
+            openGlobalSearch();
+        }
+    });
+
     // Modal keyboard support
     document.addEventListener('keydown', (e) => {
         const modal = document.getElementById('modal-overlay');
@@ -721,6 +791,114 @@ async function handleRouting() {
 // Deprecated in favor of direct hash manipulation, but kept for compatibility if needed
 function switchView(viewName) {
     window.location.hash = `#/${viewName}`;
+}
+
+function ensureDateInActiveRange(dateStr) {
+    if (!dateStr) return false;
+    if (state.startDate && state.endDate && dateStr >= state.startDate && dateStr <= state.endDate) {
+        return false;
+    }
+
+    const targetDate = parseLocalDate(dateStr);
+    if (Number.isNaN(targetDate.getTime())) return false;
+
+    const bounds = dataRepository.getDataDateBounds();
+    let nextStart = formatLocalDate(shiftLocalDays(targetDate.getTime(), -90));
+    let nextEnd = formatLocalDate(shiftLocalDays(targetDate.getTime(), 30));
+
+    if (bounds?.minDate && nextStart < bounds.minDate) nextStart = bounds.minDate;
+    if (bounds?.maxDate && nextEnd > bounds.maxDate) nextEnd = bounds.maxDate;
+    if (nextStart > dateStr) nextStart = dateStr;
+    if (nextEnd < dateStr) nextEnd = dateStr;
+
+    state.startDate = nextStart;
+    state.endDate = nextEnd;
+
+    if (elements.datePicker) {
+        elements.datePicker.startDate = nextStart;
+        elements.datePicker.endDate = nextEnd;
+    }
+    if (state.currentViewInstance) {
+        state.currentViewInstance.setAttribute('start-date', nextStart);
+        state.currentViewInstance.setAttribute('end-date', nextEnd);
+    }
+    return true;
+}
+
+async function navigateToRoute(routePath) {
+    const parts = String(routePath || 'map').replace(/^#?\/?/, '').split('/').filter(Boolean);
+    const viewName = parts[0] || 'map';
+    const subViewName = parts[1] || null;
+    const targetHash = `#/${parts.join('/')}`;
+
+    if (state.currentView !== viewName || !state.currentViewInstance) {
+        state.currentView = viewName;
+        await renderView(viewName);
+    }
+
+    if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+    }
+
+    elements.navButtons.forEach(btn => {
+        const btnHash = btn.getAttribute('href');
+        if (btnHash === `#/${viewName}`) {
+            btn.classList.add('active');
+            btn.setAttribute('aria-current', 'page');
+        } else {
+            btn.classList.remove('active');
+            btn.removeAttribute('aria-current');
+        }
+    });
+
+    if (state.currentViewInstance && typeof state.currentViewInstance.loadSubView === 'function') {
+        state.currentViewInstance.loadSubView(subViewName);
+    }
+}
+
+async function navigateToSearchResult({ item, action, query } = {}) {
+    if (!item) return;
+    const targetAction = action || item.targetView || 'timeline';
+
+    if (item.date) {
+        ensureDateInActiveRange(item.date);
+    }
+
+    if (targetAction === 'map') {
+        await navigateToRoute('map');
+        if (state.currentViewInstance && typeof state.currentViewInstance.focusLocation === 'function') {
+            state.currentViewInstance.focusLocation({
+                lat: item.lat,
+                lng: item.lng,
+                title: item.title,
+                subtitle: item.subtitle,
+                date: item.date,
+                note: item.note
+            });
+        }
+        return;
+    }
+
+    if (targetAction === 'finance') {
+        await navigateToRoute('finance');
+        if (state.currentViewInstance && typeof state.currentViewInstance.applyExternalSearch === 'function') {
+            state.currentViewInstance.applyExternalSearch({
+                query: query || item.title || '',
+                accountId: item.accountId ?? null
+            });
+        }
+        return;
+    }
+
+    if (targetAction !== 'timeline') {
+        await navigateToRoute(targetAction);
+        return;
+    }
+
+    await navigateToRoute('timeline');
+    if (item.date && state.currentViewInstance && typeof state.currentViewInstance.focusDate === 'function') {
+        await state.currentViewInstance.focusDate(item.date, { highlightQuery: query || '' });
+    }
 }
 
 async function renderView(viewName) {
@@ -927,6 +1105,9 @@ async function closeDatabase() {
 
     dbService.setFileHandle(null);
     dbService.close();
+    if (elements.globalSearch && elements.globalSearch.isOpen) {
+        elements.globalSearch.close();
+    }
 
     state.isDbLoaded = false;
     state.isDirty = false;

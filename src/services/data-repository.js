@@ -1,4 +1,5 @@
 import { dbService } from '../db.js';
+import { minorUnitsToMajor } from '../utils/currency.js';
 import {
     dayStartTs,
     formatLocalDate,
@@ -7,7 +8,15 @@ import {
     shiftLocalDays,
     toDayKey
 } from '../utils/day-range.js';
+import { resolveDiveCoordinates } from '../utils/dive-coordinates.js';
 import { expandRecurringEvent } from '../utils/rrule.js';
+import {
+    buildSearchSnippet,
+    buildSqlTokenClause,
+    escapeLikePattern,
+    matchesSearchTokens,
+    tokenizeSearchQuery
+} from '../utils/search.js';
 import { estimateOffsetMinutesFromCoords, resolveOffsetMinutesFromTzid } from '../utils/timezone.js';
 
 const METADATA_TABLES = new Set(['import_batches']);
@@ -152,7 +161,7 @@ export function rollbackImportBatch(batchId) {
 
 const DATE_COLUMNS = ['timestamp', 'date', 'time', 'time_watched', 'created_at', 'datetime'];
 
-export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize = 100 } = {}) {
+export function getTablePage(tableName, { startDate, endDate, search = '', page = 1, pageSize = 100 } = {}) {
     const columnNames = getTableColumns(tableName).map(c => c.name);
     const dateColumn = DATE_COLUMNS.find(col => columnNames.includes(col)) || null;
 
@@ -160,10 +169,10 @@ export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize
         return { rows: [], dateColumn: null, totalRows: 0, page: 1, pageCount: 1, offset: 0 };
     }
 
-    let where = '';
+    const conditions = [];
     const params = [];
     if (dateColumn && startDate && endDate) {
-        where = ` WHERE "${dateColumn}" >= ? AND "${dateColumn}" <= ?`;
+        conditions.push(`"${dateColumn}" >= ? AND "${dateColumn}" <= ?`);
         if (dateColumn === 'date') {
             params.push(startDate, endDate);
         } else {
@@ -172,6 +181,16 @@ export function getTablePage(tableName, { startDate, endDate, page = 1, pageSize
         }
     }
 
+    const tokens = tokenizeSearchQuery(search);
+    if (tokens.length > 0) {
+        const tokenClause = buildSqlTokenClause(columnNames.map(c => `"${c}"`), tokens);
+        if (tokenClause.sql) {
+            conditions.push(tokenClause.sql);
+            params.push(...tokenClause.params);
+        }
+    }
+
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
     const countRows = dbService.query(`SELECT COUNT(*) AS count FROM "${tableName}"${where}`, params);
     const totalRows = countRows.length > 0 ? countRows[0].count : 0;
 
@@ -260,9 +279,28 @@ export function getAccountBalancesWindow({ accountId, startTs, endTs } = {}) {
     return priorRows.length > 0 ? [...priorRows, ...rangeRows] : rangeRows;
 }
 
-export function getTransactions({ accountId, startDate, endDate, limit = 50 } = {}) {
+export function getTransactionCategories({ accountId } = {}) {
+    const tables = getTables();
+    if (!tables.includes('transactions')) return [];
+
+    const conditions = ["category IS NOT NULL", "TRIM(category) != ''"];
+    const params = [];
+    if (accountId) {
+        conditions.push('account_id = ?');
+        params.push(accountId);
+    }
+
+    return dbService.query(
+        `SELECT DISTINCT category FROM transactions WHERE ${conditions.join(' AND ')} ORDER BY category ASC`,
+        params
+    ).map(r => r.category);
+}
+
+export function getTransactions({ accountId, category, search = '', startDate, endDate, limit = 50 } = {}) {
     const { rows } = getTransactionsPage({
         accountId,
+        category,
+        search,
         startDate,
         endDate,
         page: 1,
@@ -271,10 +309,18 @@ export function getTransactions({ accountId, startDate, endDate, limit = 50 } = 
     return rows;
 }
 
-export function getTransactionsPage({ accountId, startDate, endDate, page = 1, pageSize = 50 } = {}) {
+export function getTransactionsPage({
+    accountId,
+    category = '',
+    search = '',
+    startDate,
+    endDate,
+    page = 1,
+    pageSize = 50
+} = {}) {
     const tables = getTables();
     if (!tables.includes('transactions')) {
-        return { rows: [], totalRows: 0, page: 1, pageCount: 1, offset: 0 };
+        return { rows: [], totalRows: 0, page: 1, pageCount: 1, offset: 0, netByCurrency: [] };
     }
 
     const params = [];
@@ -285,15 +331,56 @@ export function getTransactionsPage({ accountId, startDate, endDate, page = 1, p
         params.push(accountId);
     }
 
+    if (category && category !== 'All') {
+        conditions.push('category = ?');
+        params.push(category);
+    }
+
     if (startDate && endDate) {
         conditions.push('timestamp >= ? AND timestamp <= ?');
         params.push(new Date(startDate + 'T00:00:00').getTime());
         params.push(new Date(endDate + 'T23:59:59.999').getTime());
     }
 
+    const tokens = tokenizeSearchQuery(search);
+    if (tokens.length > 0) {
+        const tokenClause = buildSqlTokenClause([
+            'description',
+            'category',
+            'note',
+            'status',
+            'transaction_id',
+            'currency',
+            "PRINTF('%.2f', ABS(COALESCE(amount_cents, 0)) / 100.0)",
+            'CAST(ABS(COALESCE(amount_cents, 0)) AS TEXT)'
+        ], tokens);
+        if (tokenClause.sql) {
+            conditions.push(tokenClause.sql);
+            params.push(...tokenClause.params);
+        }
+    }
+
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
-    const countRows = dbService.query(`SELECT COUNT(*) AS count FROM transactions${where}`, params);
-    const totalRows = countRows.length > 0 ? countRows[0].count : 0;
+    const summaryRows = dbService.query(
+        `SELECT COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COUNT(*) AS count,
+                COALESCE(SUM(amount_cents), 0) AS net_cents
+         FROM transactions${where}
+         GROUP BY COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY count DESC, currency ASC`,
+        params
+    );
+
+    let totalRows = 0;
+    const netByCurrency = summaryRows.map(r => {
+        const count = Number(r.count || 0);
+        totalRows += count;
+        return {
+            currency: r.currency || 'USD',
+            count,
+            netCents: Number(r.net_cents || 0)
+        };
+    });
 
     const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
@@ -304,7 +391,7 @@ export function getTransactionsPage({ accountId, startDate, endDate, page = 1, p
         [...params, pageSize, offset]
     );
 
-    return { rows, totalRows, page: currentPage, pageCount, offset };
+    return { rows, totalRows, page: currentPage, pageCount, offset, netByCurrency };
 }
 
 // --- Energy ---
@@ -1058,5 +1145,892 @@ export function getDataDateBounds() {
         maxTimestamp,
         minDate: formatLocalDate(minTimestamp),
         maxDate: formatLocalDate(maxTimestamp)
+    };
+}
+
+// --- Cross-Archive & Timeline Search ---
+
+const ACTIVITY_ICON_NAMES = new Set(['running', 'cycling', 'swimming', 'hiking', 'ski', 'multisport']);
+
+function resolveActivityIcon(type) {
+    const slug = String(type || '').toLowerCase().replace(/\s+/g, '');
+    return ACTIVITY_ICON_NAMES.has(slug) ? slug : 'workout';
+}
+
+function formatSemanticPlaceType(semanticType) {
+    if (!semanticType) return '';
+    return String(semanticType)
+        .replace(/^TYPE_/i, '')
+        .toLowerCase()
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function formatSignedCurrencyLabel(amountCents, currency = 'USD') {
+    const cur = String(currency || 'USD').toUpperCase();
+    const major = minorUnitsToMajor(Number(amountCents || 0), cur);
+    try {
+        return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: cur,
+            signDisplay: 'exceptZero'
+        }).format(major);
+    } catch {
+        const prefix = major > 0 ? '+' : '';
+        return `${prefix}${major.toFixed(2)} ${cur}`;
+    }
+}
+
+/**
+ * Lists local calendar day keys ('YYYY-MM-DD') in `[startTs, endTs]` containing at least
+ * one Timeline-visible event matching `query`, sorted most recent first.
+ *
+ * @param {string} query
+ * @param {number} startTs
+ * @param {number} endTs
+ * @param {Array<{table: string, where?: string}|string>} [fallbackSources=[]]
+ * @returns {string[]}
+ */
+export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources = []) {
+    const tokens = tokenizeSearchQuery(query);
+    if (tokens.length === 0) {
+        return fallbackSources.length > 0 ? getDaysWithData(fallbackSources, startTs, endTs) : [];
+    }
+
+    const tables = new Set(getTables());
+    if (!dbService.driver || tables.size === 0) return [];
+
+    const days = new Set();
+    const startDay = toDayKey(startTs);
+    const endDay = toDayKey(endTs);
+
+    const addSlotRows = (rows) => {
+        for (const r of rows) {
+            if (r.slot_ts !== null && r.slot_ts !== undefined) {
+                const day = toDayKey(Number(r.slot_ts));
+                if (day >= startDay && day <= endDay) days.add(day);
+            }
+        }
+    };
+
+    const slotExpr = '(CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END)';
+
+    // Allow searching directly by ISO date fragment (e.g. "2025-07" or "2025-07-14")
+    if (fallbackSources.length > 0 && tokens.every(t => /^\d{2,4}(?:-\d{1,2}){0,2}$/.test(t))) {
+        for (const d of getDaysWithData(fallbackSources, startTs, endTs)) {
+            if (tokens.every(t => d.includes(t))) days.add(d);
+        }
+    }
+
+    if (tables.has('place_visits')) {
+        const tc = buildSqlTokenClause(['name', 'address', 'semantic_type', 'note'], tokens);
+        const visits = dbService.query(
+            `SELECT timestamp, end_timestamp FROM place_visits
+             WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND ${tc.sql}`,
+            [endTs, startTs, ...tc.params]
+        );
+        for (const visit of visits) {
+            for (const d of expandPlaceVisitDays(visit, startTs, endTs)) {
+                days.add(d);
+            }
+        }
+    }
+
+    if (tables.has('calendar_events')) {
+        const occurrences = getCalendarEventsInRange(startTs, endTs, 'ASC');
+        for (const ev of occurrences) {
+            if (matchesSearchTokens([ev.title, ev.description, ev.location, ev.note], tokens)) {
+                days.add(toDayKey(ev.timestamp));
+            }
+        }
+    }
+
+    if (tables.has('dives')) {
+        const tc = buildSqlTokenClause(
+            ['spot', 'city', 'region', 'country', 'center', 'divers', 'dive_type', 'note'],
+            tokens
+        );
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM dives
+             WHERE timestamp >= ? AND timestamp <= ? AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('activities')) {
+        const tc = buildSqlTokenClause(['type', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM activities
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND type IS NOT NULL AND type != 'Walking' AND type != 'Daily Aggregate'
+               AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('posts')) {
+        const tc = buildSqlTokenClause(['text', 'reply_to', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM posts
+             WHERE timestamp >= ? AND timestamp <= ? AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('nutrition_servings')) {
+        const tc = buildSqlTokenClause(['food_name', 'meal_group', 'category', 'amount', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM nutrition_servings
+             WHERE timestamp >= ? AND timestamp <= ? AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('nutrition_daily')) {
+        const tc = buildSqlTokenClause(['note'], tokens);
+        const rows = dbService.query(
+            `SELECT DISTINCT date FROM nutrition_daily
+             WHERE date >= ? AND date <= ? AND note IS NOT NULL AND TRIM(note) != '' AND ${tc.sql}`,
+            [startDay, endDay, ...tc.params]
+        );
+        for (const r of rows) {
+            if (r.date) days.add(r.date);
+        }
+    }
+
+    if (tables.has('music')) {
+        const tc = buildSqlTokenClause(['track_name', 'artist_name', 'album_name', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM music
+             WHERE timestamp >= ? AND timestamp <= ? AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('location')) {
+        const tc = buildSqlTokenClause(['activity_type', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM location
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND ((note IS NOT NULL AND TRIM(note) != '') OR (activity_type IS NOT NULL AND TRIM(activity_type) != ''))
+               AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('steps')) {
+        const tc = buildSqlTokenClause(['type', 'note'], tokens);
+        const rows = dbService.query(
+            `SELECT DISTINCT date FROM steps
+             WHERE date >= ? AND date <= ? AND count > 0 AND note IS NOT NULL AND TRIM(note) != '' AND ${tc.sql}`,
+            [startDay, endDay, ...tc.params]
+        );
+        for (const r of rows) {
+            if (r.date) days.add(r.date);
+        }
+    }
+
+    if (tables.has('weight')) {
+        const tc = buildSqlTokenClause(['CAST(weight_kg AS TEXT)', 'note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM weight
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND note IS NOT NULL AND TRIM(note) != '' AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    if (tables.has('sleep')) {
+        const tc = buildSqlTokenClause(['note'], tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM sleep
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND note IS NOT NULL AND TRIM(note) != '' AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
+    return Array.from(days).sort().reverse();
+}
+
+const NOTE_EXTRA_SOURCES = [
+    { table: 'location', label: 'Location Note', icon: 'place', targetView: 'timeline', hasCoords: true },
+    { table: 'steps', label: 'Steps Note', icon: 'steps', targetView: 'timeline', isDateTable: true },
+    { table: 'weight', label: 'Weight Note', icon: 'weight', targetView: 'timeline' },
+    { table: 'sleep', label: 'Sleep Note', icon: 'sleep', targetView: 'timeline' },
+    { table: 'nutrition_daily', label: 'Nutrition Note', icon: 'nutrition', targetView: 'timeline', isDateTable: true },
+    { table: 'heart', label: 'Heart Note', icon: 'note', targetView: 'health/heart' },
+    { table: 'body_temperature', label: 'Body Temperature Note', icon: 'note', targetView: 'health/body' },
+    { table: 'height', label: 'Height Note', icon: 'note', targetView: 'health/body' },
+    { table: 'electricity_hourly', label: 'Electricity Note', icon: 'note', targetView: 'energy' },
+    { table: 'gas_daily', label: 'Gas Note', icon: 'note', targetView: 'energy', isDateTable: true },
+    { table: 'water_daily', label: 'Water Note', icon: 'note', targetView: 'energy', isDateTable: true },
+    { table: 'account_balances', label: 'Balance Note', icon: 'finance', targetView: 'finance' },
+    { table: 'accounts', label: 'Account Note', icon: 'finance', targetView: 'finance', noDate: true }
+];
+
+const NOTE_PRIMARY_SOURCES = [
+    { table: 'place_visits', label: 'Place Note', icon: 'place', targetView: 'timeline', titleCol: 'name', hasCoords: true },
+    { table: 'calendar_events', label: 'Calendar Note', icon: 'calendar', targetView: 'timeline', titleCol: 'title' },
+    { table: 'transactions', label: 'Transaction Note', icon: 'finance', targetView: 'finance', titleCol: 'description' },
+    { table: 'dives', label: 'Dive Note', icon: 'dive', targetView: 'timeline', titleCol: 'spot' },
+    { table: 'activities', label: 'Workout Note', icon: 'workout', targetView: 'timeline', titleCol: 'type' },
+    { table: 'nutrition_servings', label: 'Food Note', icon: 'nutrition', targetView: 'timeline', titleCol: 'food_name' },
+    { table: 'music', label: 'Music Note', icon: 'music', targetView: 'timeline', titleCol: 'track_name' },
+    { table: 'posts', label: 'Post Note', icon: 'post', targetView: 'timeline', titleCol: 'text' }
+];
+
+/**
+ * Searches across places, calendar events (including recurring RRULE series),
+ * financial transactions, workouts, scuba dives, food entries, music history,
+ * social posts, and user notes across all tables.
+ *
+ * Repeated high-frequency items (`music` plays, recurring `nutrition_servings` items,
+ * and recurring `calendar_events` templates) are grouped so a single oft-repeated
+ * song or breakfast item never drowns out distinct life events.
+ *
+ * @param {string} query
+ * @param {object} [options]
+ * @param {string} [options.category='all'] 'all' | 'places' | 'calendar' | 'finance' | 'health' | 'nutrition' | 'music' | 'social' | 'notes'
+ * @param {string|null} [options.startDate=null] Optional 'YYYY-MM-DD' lower bound
+ * @param {string|null} [options.endDate=null] Optional 'YYYY-MM-DD' upper bound
+ * @param {number} [options.limit=80] Maximum items returned
+ */
+export function searchArchive(query, { category = 'all', startDate = null, endDate = null, limit = 80 } = {}) {
+    const emptyCounts = {
+        all: 0,
+        places: 0,
+        calendar: 0,
+        finance: 0,
+        health: 0,
+        nutrition: 0,
+        music: 0,
+        social: 0,
+        notes: 0
+    };
+
+    const tokens = tokenizeSearchQuery(query);
+    if (tokens.length === 0 || !dbService.driver) {
+        return { query: String(query ?? '').trim(), tokens: [], results: [], countsByCategory: emptyCounts, totalMatches: 0 };
+    }
+
+    const tables = new Set(getTables());
+    const hasRange = Boolean(startDate && endDate);
+    const startTs = hasRange ? new Date(startDate + 'T00:00:00').getTime() : null;
+    const endTs = hasRange ? new Date(endDate + 'T23:59:59.999').getTime() : null;
+    const perSourceLimit = category === 'all' ? Math.max(20, Math.ceil(limit / 3)) : limit;
+    const buckets = {
+        places: [],
+        calendar: [],
+        finance: [],
+        health: [],
+        nutrition: [],
+        music: [],
+        social: [],
+        notes: []
+    };
+    const counts = { ...emptyCounts };
+    const want = (cat) => category === 'all' || category === cat;
+
+    // 1. Places (place_visits)
+    if (tables.has('place_visits')) {
+        const tc = buildSqlTokenClause(['name', 'address', 'semantic_type', 'note'], tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?');
+            params.unshift(endTs, startTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        counts.places = Number(dbService.query(`SELECT COUNT(*) AS c FROM place_visits ${where}`, params)[0]?.c || 0);
+
+        if (want('places') && counts.places > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM place_visits ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const effectiveTs = hasRange
+                    ? Math.min(Math.max(r.timestamp, startTs), endTs)
+                    : r.timestamp;
+                const semLabel = formatSemanticPlaceType(r.semantic_type);
+                const title = r.name || r.address || semLabel || 'Place Visit';
+                const subtitle = r.name && r.address ? r.address : (r.name ? semLabel : '');
+                buckets.places.push({
+                    id: `place_visits:${r.id}`,
+                    category: 'places',
+                    subtype: 'Place',
+                    icon: 'place',
+                    table: 'place_visits',
+                    rowId: r.id,
+                    timestamp: effectiveTs,
+                    date: toDayKey(effectiveTs),
+                    title,
+                    subtitle,
+                    meta: semLabel && title !== semLabel && subtitle !== semLabel ? semLabel : '',
+                    note: r.note || '',
+                    lat: r.lat ?? null,
+                    lng: r.lng ?? null,
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    // 2. Calendar Events (single + recurring RRULE templates collapsed to latest occurrence)
+    if (tables.has('calendar_events')) {
+        const tc = buildSqlTokenClause(['title', 'description', 'location', 'note'], tokens);
+        const singleConds = ["(rrule IS NULL OR rrule = '')", "COALESCE(status, '') != 'CANCELLED'", tc.sql];
+        const singleParams = [...tc.params];
+        if (hasRange) {
+            singleConds.push('timestamp >= ? AND timestamp <= ?');
+            singleParams.push(startTs, endTs);
+        }
+        const singleWhere = `WHERE ${singleConds.join(' AND ')}`;
+        const singleCount = Number(
+            dbService.query(`SELECT COUNT(*) AS c FROM calendar_events ${singleWhere}`, singleParams)[0]?.c || 0
+        );
+
+        const recurConds = ["rrule IS NOT NULL AND rrule != ''", "COALESCE(status, '') != 'CANCELLED'", tc.sql];
+        const recurParams = [...tc.params];
+        if (hasRange) {
+            recurConds.push('timestamp <= ?');
+            recurParams.push(endTs);
+        }
+        const recurTemplates = dbService.query(
+            `SELECT * FROM calendar_events WHERE ${recurConds.join(' AND ')} ORDER BY timestamp DESC`,
+            recurParams
+        );
+
+        let overridesByUid = null;
+        const getOverrides = () => {
+            if (overridesByUid !== null) return overridesByUid;
+            overridesByUid = new Map();
+            if (tableHasColumn('calendar_events', 'recurrence_id')) {
+                for (const r of dbService.query(
+                    'SELECT uid, recurrence_id FROM calendar_events WHERE uid IS NOT NULL AND recurrence_id IS NOT NULL'
+                )) {
+                    if (!overridesByUid.has(r.uid)) overridesByUid.set(r.uid, new Set());
+                    overridesByUid.get(r.uid).add(r.recurrence_id);
+                }
+            }
+            return overridesByUid;
+        };
+
+        const anchorUpperTs = hasRange ? endTs : Math.max(Date.now(), getLatestDataDate() || Date.now());
+        const recurMatches = [];
+        for (const tmpl of recurTemplates) {
+            const overridden = tmpl.uid ? getOverrides().get(tmpl.uid) : null;
+            const winEnd = Math.max(anchorUpperTs, tmpl.timestamp);
+            const winStart = hasRange ? startTs : Math.max(tmpl.timestamp, winEnd - 366 * 86400000);
+            let occs = expandRecurringEvent(tmpl, winStart, winEnd, overridden);
+            if (!hasRange && occs.length === 0) {
+                occs = expandRecurringEvent(tmpl, tmpl.timestamp, tmpl.timestamp + 366 * 86400000, overridden);
+            }
+            if (occs.length > 0) {
+                const latest = occs[occs.length - 1];
+                recurMatches.push({ tmpl, latest, count: occs.length });
+            }
+        }
+
+        counts.calendar = singleCount + recurMatches.length;
+
+        if (want('calendar') && counts.calendar > 0) {
+            const singleRows = dbService.query(
+                `SELECT * FROM calendar_events ${singleWhere} ORDER BY timestamp DESC LIMIT ?`,
+                [...singleParams, perSourceLimit]
+            );
+            const calItems = [];
+            for (const r of singleRows) {
+                const descSnippet = r.description ? buildSearchSnippet(r.description, tokens, 100) : '';
+                calItems.push({
+                    id: `calendar_events:${r.id}`,
+                    category: 'calendar',
+                    subtype: 'Calendar',
+                    icon: 'calendar',
+                    table: 'calendar_events',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.title || '(Busy)',
+                    subtitle: [r.location, descSnippet].filter(Boolean).join(' · '),
+                    meta: r.all_day ? 'All day' : '',
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+            for (const { tmpl, latest, count } of recurMatches) {
+                const descSnippet = tmpl.description ? buildSearchSnippet(tmpl.description, tokens, 100) : '';
+                calItems.push({
+                    id: `calendar_events:${tmpl.id}`,
+                    category: 'calendar',
+                    subtype: 'Calendar',
+                    icon: 'calendar',
+                    table: 'calendar_events',
+                    rowId: tmpl.id,
+                    timestamp: latest.timestamp,
+                    date: toDayKey(latest.timestamp),
+                    title: tmpl.title || '(Busy)',
+                    subtitle: [tmpl.location, descSnippet].filter(Boolean).join(' · '),
+                    meta: count > 1 ? `Recurring (${count})` : 'Recurring',
+                    note: tmpl.note || '',
+                    targetView: 'timeline'
+                });
+            }
+            calItems.sort((a, b) => b.timestamp - a.timestamp);
+            buckets.calendar.push(...calItems.slice(0, perSourceLimit));
+        }
+    }
+
+    // 3. Finance (transactions joined with accounts)
+    if (tables.has('transactions')) {
+        const hasAccounts = tables.has('accounts');
+        const joinSql = hasAccounts ? 'LEFT JOIN accounts a ON t.account_id = a.id' : '';
+        const exprs = [
+            't.description',
+            't.category',
+            't.note',
+            't.status',
+            't.transaction_id',
+            't.currency',
+            "PRINTF('%.2f', ABS(COALESCE(t.amount_cents, 0)) / 100.0)",
+            'CAST(ABS(COALESCE(t.amount_cents, 0)) AS TEXT)'
+        ];
+        if (hasAccounts) exprs.push('a.name');
+        const tc = buildSqlTokenClause(exprs, tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('t.timestamp >= ? AND t.timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        counts.finance = Number(
+            dbService.query(`SELECT COUNT(*) AS c FROM transactions t ${joinSql} ${where}`, params)[0]?.c || 0
+        );
+
+        if (want('finance') && counts.finance > 0) {
+            const acctSelect = hasAccounts ? ', a.name AS account_name, a.currency AS account_currency' : '';
+            const rows = dbService.query(
+                `SELECT t.*${acctSelect}
+                 FROM transactions t ${joinSql}
+                 ${where}
+                 ORDER BY t.timestamp DESC, t.id DESC
+                 LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const cur = (r.currency || r.account_currency || 'USD').toUpperCase();
+                buckets.finance.push({
+                    id: `transactions:${r.id}`,
+                    category: 'finance',
+                    subtype: 'Transaction',
+                    icon: 'finance',
+                    table: 'transactions',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.description || 'Transaction',
+                    subtitle: [r.account_name, r.category].filter(Boolean).join(' · '),
+                    meta: formatSignedCurrencyLabel(r.amount_cents, cur),
+                    note: r.note || '',
+                    accountId: r.account_id ?? null,
+                    searchSeed: query,
+                    targetView: 'finance'
+                });
+            }
+        }
+    }
+
+    // 4. Health & Dives (dives + activities)
+    let healthCount = 0;
+    const healthItems = [];
+    if (tables.has('dives')) {
+        const tc = buildSqlTokenClause(
+            ['spot', 'city', 'region', 'country', 'center', 'divers', 'dive_type', 'note'],
+            tokens
+        );
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const diveCount = Number(dbService.query(`SELECT COUNT(*) AS c FROM dives ${where}`, params)[0]?.c || 0);
+        healthCount += diveCount;
+
+        if (want('health') && diveCount > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM dives ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const coords = resolveDiveCoordinates(r);
+                const place = [r.city, r.region, r.country].filter(Boolean).join(', ');
+                const metaParts = [];
+                if (r.max_depth_meters != null) metaParts.push(`${r.max_depth_meters}m`);
+                if (r.duration_minutes != null) metaParts.push(`${r.duration_minutes} min`);
+                healthItems.push({
+                    id: `dives:${r.id}`,
+                    category: 'health',
+                    subtype: 'Dive',
+                    icon: 'dive',
+                    table: 'dives',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.spot || place || (r.dive_number ? `Dive #${r.dive_number}` : 'Scuba Dive'),
+                    subtitle: [r.spot ? place : '', r.center].filter(Boolean).join(' · '),
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    lat: coords ? coords[0] : null,
+                    lng: coords ? coords[1] : null,
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    if (tables.has('activities')) {
+        const tc = buildSqlTokenClause(['type', 'note'], tokens);
+        const conds = [
+            "COALESCE(type, '') != 'Daily Aggregate'",
+            "(COALESCE(type, '') != 'Walking' OR (note IS NOT NULL AND TRIM(note) != ''))",
+            tc.sql
+        ];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const actCount = Number(dbService.query(`SELECT COUNT(*) AS c FROM activities ${where}`, params)[0]?.c || 0);
+        healthCount += actCount;
+
+        if (want('health') && actCount > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM activities ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const metaParts = [];
+                if (r.distance_meters > 0) metaParts.push(`${(r.distance_meters / 1000).toFixed(2)} km`);
+                if (r.end_timestamp && r.end_timestamp > r.timestamp) {
+                    metaParts.push(`${Math.round((r.end_timestamp - r.timestamp) / 60000)} min`);
+                }
+                if (r.calories_kcal > 0) metaParts.push(`${Math.round(r.calories_kcal)} kcal`);
+                healthItems.push({
+                    id: `activities:${r.id}`,
+                    category: 'health',
+                    subtype: 'Workout',
+                    icon: resolveActivityIcon(r.type),
+                    table: 'activities',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.type || 'Workout',
+                    subtitle: '',
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+    counts.health = healthCount;
+    if (healthItems.length > 0) {
+        healthItems.sort((a, b) => b.timestamp - a.timestamp);
+        buckets.health.push(...healthItems.slice(0, perSourceLimit));
+    }
+
+    // 5. Nutrition (grouped by food_name + note so daily staples don't flood results)
+    if (tables.has('nutrition_servings')) {
+        const tc = buildSqlTokenClause(['food_name', 'meal_group', 'category', 'amount', 'note'], tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        counts.nutrition = Number(
+            dbService.query(
+                `SELECT COUNT(*) AS c FROM (
+                    SELECT 1 FROM nutrition_servings ${where}
+                    GROUP BY COALESCE(food_name, ''), COALESCE(note, '')
+                 )`,
+                params
+            )[0]?.c || 0
+        );
+
+        if (want('nutrition') && counts.nutrition > 0) {
+            const rows = dbService.query(
+                `SELECT MAX(id) AS id,
+                        food_name,
+                        MAX(meal_group) AS meal_group,
+                        MAX(amount) AS amount,
+                        MAX(energy_kcal) AS energy_kcal,
+                        note,
+                        MAX(timestamp) AS timestamp,
+                        COUNT(*) AS entry_count
+                 FROM nutrition_servings
+                 ${where}
+                 GROUP BY COALESCE(food_name, ''), COALESCE(note, '')
+                 ORDER BY timestamp DESC
+                 LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const subParts = [];
+                if (r.meal_group) subParts.push(r.meal_group);
+                if (r.amount) subParts.push(r.amount);
+                const metaParts = [];
+                if (r.energy_kcal != null && r.energy_kcal > 0) metaParts.push(`${Math.round(r.energy_kcal)} kcal`);
+                if (r.entry_count > 1) metaParts.push(`${r.entry_count} logs`);
+                buckets.nutrition.push({
+                    id: `nutrition_servings:${r.id}`,
+                    category: 'nutrition',
+                    subtype: 'Food',
+                    icon: 'nutrition',
+                    table: 'nutrition_servings',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.food_name || 'Food Entry',
+                    subtitle: subParts.join(' · '),
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    // 6. Music (grouped by track + artist + album + note so repeated plays collapse cleanly)
+    if (tables.has('music')) {
+        const tc = buildSqlTokenClause(['track_name', 'artist_name', 'album_name', 'note'], tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        counts.music = Number(
+            dbService.query(
+                `SELECT COUNT(*) AS c FROM (
+                    SELECT 1 FROM music ${where}
+                    GROUP BY COALESCE(track_name, ''), COALESCE(artist_name, ''), COALESCE(album_name, ''), COALESCE(note, '')
+                 )`,
+                params
+            )[0]?.c || 0
+        );
+
+        if (want('music') && counts.music > 0) {
+            const rows = dbService.query(
+                `SELECT MAX(id) AS id,
+                        track_name,
+                        artist_name,
+                        album_name,
+                        content_type,
+                        note,
+                        MAX(timestamp) AS timestamp,
+                        COUNT(*) AS play_count
+                 FROM music
+                 ${where}
+                 GROUP BY COALESCE(track_name, ''), COALESCE(artist_name, ''), COALESCE(album_name, ''), COALESCE(note, '')
+                 ORDER BY timestamp DESC
+                 LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                buckets.music.push({
+                    id: `music:${r.id}`,
+                    category: 'music',
+                    subtype: r.content_type === 'podcast' ? 'Podcast' : (r.content_type === 'audiobook' ? 'Audiobook' : 'Music'),
+                    icon: 'music',
+                    table: 'music',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.track_name || 'Unknown Track',
+                    subtitle: [r.artist_name, r.album_name].filter(Boolean).join(' · '),
+                    meta: r.play_count > 1 ? `${r.play_count} plays` : '1 play',
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    // 7. Social Posts
+    if (tables.has('posts')) {
+        const tc = buildSqlTokenClause(['text', 'reply_to', 'note'], tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        counts.social = Number(dbService.query(`SELECT COUNT(*) AS c FROM posts ${where}`, params)[0]?.c || 0);
+
+        if (want('social') && counts.social > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM posts ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const metaParts = [];
+                if (r.likes > 0) metaParts.push(`${r.likes} ♥`);
+                if (r.reposts > 0) metaParts.push(`${r.reposts} ↻`);
+                buckets.social.push({
+                    id: `posts:${r.id}`,
+                    category: 'social',
+                    subtype: 'Post',
+                    icon: 'post',
+                    table: 'posts',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: buildSearchSnippet(r.text || 'Post', tokens, 120),
+                    subtitle: r.reply_to ? `Reply to @${r.reply_to}` : '',
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    // 8. Notes across all tables
+    const noteSources = category === 'notes'
+        ? [...NOTE_EXTRA_SOURCES, ...NOTE_PRIMARY_SOURCES]
+        : NOTE_EXTRA_SOURCES;
+
+    let extraNotesCount = 0;
+    let primaryNotesCount = 0;
+    const noteItems = [];
+
+    const scanNoteSource = (src, collectRows) => {
+        if (!tables.has(src.table) || !tableHasColumn(src.table, 'note')) return 0;
+        const exprs = src.titleCol ? ['note', src.titleCol] : ['note'];
+        const tc = buildSqlTokenClause(exprs, tokens);
+        const conds = ["note IS NOT NULL", "TRIM(note) != ''", tc.sql];
+        const params = [...tc.params];
+
+        // Require at least one search token to match `note` itself so rows with unrelated
+        // notes aren't counted as note hits solely because their title matched.
+        if (src.titleCol) {
+            const noteChecks = tokens.map(t => {
+                params.push(`%${escapeLikePattern(t)}%`);
+                return "LOWER(CAST(COALESCE(note, '') AS TEXT)) LIKE ? ESCAPE '\\'";
+            });
+            conds.push(`(${noteChecks.join(' OR ')})`);
+        }
+
+        if (hasRange && !src.noDate) {
+            if (src.isDateTable) {
+                conds.unshift('date >= ? AND date <= ?');
+                params.unshift(startDate, endDate);
+            } else {
+                conds.unshift('timestamp >= ? AND timestamp <= ?');
+                params.unshift(startTs, endTs);
+            }
+        }
+
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const c = Number(dbService.query(`SELECT COUNT(*) AS c FROM "${src.table}" ${where}`, params)[0]?.c || 0);
+        if (!collectRows || c === 0) return c;
+
+        const orderSql = src.noDate
+            ? 'ORDER BY id DESC'
+            : (src.isDateTable ? 'ORDER BY date DESC' : 'ORDER BY timestamp DESC');
+        const rows = dbService.query(
+            `SELECT * FROM "${src.table}" ${where} ${orderSql} LIMIT ?`,
+            [...params, perSourceLimit]
+        );
+        for (const r of rows) {
+            const ts = src.noDate
+                ? (getLatestDataDate() || Date.now())
+                : (src.isDateTable ? localNoonTs(r.date) : r.timestamp);
+            const dateStr = src.noDate ? null : (src.isDateTable ? r.date : toDayKey(r.timestamp));
+            const contextTitle = src.titleCol && r[src.titleCol]
+                ? buildSearchSnippet(String(r[src.titleCol]), tokens, 70)
+                : (r.name || '');
+            noteItems.push({
+                id: `note:${src.table}:${r.id}`,
+                category: 'notes',
+                subtype: src.label,
+                icon: src.icon || 'note',
+                table: src.table,
+                rowId: r.id,
+                timestamp: ts,
+                date: dateStr,
+                title: buildSearchSnippet(r.note, tokens, 110),
+                subtitle: contextTitle ? `${src.label} · ${contextTitle}` : src.label,
+                meta: '',
+                note: '',
+                lat: src.hasCoords ? (r.lat ?? null) : null,
+                lng: src.hasCoords ? (r.lng ?? null) : null,
+                targetView: src.targetView
+            });
+        }
+        return c;
+    };
+
+    for (const src of NOTE_EXTRA_SOURCES) {
+        extraNotesCount += scanNoteSource(src, want('notes'));
+    }
+    for (const src of NOTE_PRIMARY_SOURCES) {
+        primaryNotesCount += scanNoteSource(src, category === 'notes');
+    }
+
+    counts.notes = extraNotesCount + primaryNotesCount;
+    if (noteItems.length > 0) {
+        noteItems.sort((a, b) => b.timestamp - a.timestamp);
+        buckets.notes.push(...noteItems.slice(0, perSourceLimit));
+    }
+
+    // Total across distinct items (exclude primaryNotesCount from `all` since those rows are already counted in their primary category)
+    counts.all = counts.places + counts.calendar + counts.finance + counts.health +
+        counts.nutrition + counts.music + counts.social + extraNotesCount;
+
+    let merged;
+    if (category !== 'all') {
+        merged = (buckets[category] || []).slice(0, limit);
+    } else {
+        // Balanced merge: guarantee up to 6 recent hits from every active category first,
+        // then fill remaining capacity up to `limit` with the most recent remaining items.
+        const activeBuckets = Object.values(buckets).filter(b => b.length > 0);
+        const guaranteedPerCat = Math.max(4, Math.min(10, Math.floor(limit / Math.max(1, activeBuckets.length))));
+        const picked = [];
+        const overflow = [];
+        for (const b of activeBuckets) {
+            picked.push(...b.slice(0, guaranteedPerCat));
+            overflow.push(...b.slice(guaranteedPerCat));
+        }
+        overflow.sort((a, b) => b.timestamp - a.timestamp);
+        merged = [...picked, ...overflow.slice(0, Math.max(0, limit - picked.length))];
+        merged.sort((a, b) => b.timestamp - a.timestamp);
+        merged = merged.slice(0, limit);
+    }
+
+    const totalMatches = category === 'all' ? counts.all : (counts[category] || 0);
+    return {
+        query: String(query ?? '').trim(),
+        tokens,
+        results: merged,
+        countsByCategory: counts,
+        totalMatches
     };
 }

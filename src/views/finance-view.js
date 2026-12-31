@@ -4,6 +4,7 @@ import { ChartColors } from '../utils/style.js';
 import { parseLocalDate, shiftLocalDays } from '../utils/day-range.js';
 import { minorUnitsToMajor } from '../utils/currency.js';
 import { escapeHtml } from '../utils/html.js';
+import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
 
 const TX_PAGE_SIZE = 50;
 const CURRENCY_PALETTE = [
@@ -19,13 +20,21 @@ export class FinanceView extends DataView {
         super();
         this.accounts = [];
         this.currentAccount = null;
+        this.currentCategory = '';
+        this.searchQuery = '';
         this.txPage = 1;
         this.txPageCount = 1;
+        this._searchDebounceTimer = null;
     }
 
     connectedCallback() {
         super.connectedCallback();
         this.render();
+    }
+
+    disconnectedCallback() {
+        clearTimeout(this._searchDebounceTimer);
+        super.disconnectedCallback();
     }
 
     async render() {
@@ -39,9 +48,83 @@ export class FinanceView extends DataView {
         if (prevBtn) prevBtn.addEventListener('click', () => this.goToTxPage(this.txPage - 1));
         if (nextBtn) nextBtn.addEventListener('click', () => this.goToTxPage(this.txPage + 1));
 
+        const catSelect = this.querySelector('#finance-category-select');
+        if (catSelect) {
+            catSelect.addEventListener('change', (e) => {
+                this.currentCategory = e.target.value || '';
+                this.txPage = 1;
+                this.loadTransactions();
+            });
+        }
+
+        const searchInput = this.querySelector('#finance-search-input');
+        if (searchInput) {
+            searchInput.value = this.searchQuery;
+            searchInput.addEventListener('input', () => {
+                const next = searchInput.value;
+                clearTimeout(this._searchDebounceTimer);
+                const apply = () => {
+                    if (this.searchQuery === next) return;
+                    this.searchQuery = next;
+                    this.txPage = 1;
+                    this.loadTransactions();
+                };
+                if (!next.trim()) {
+                    apply();
+                } else {
+                    this._searchDebounceTimer = setTimeout(apply, 120);
+                }
+            });
+        }
+
         this.loadSummary();
+        this.populateCategoryOptions();
+        this.loadBalanceChart();
+        await this.loadTransactions();
+    }
+
+    applyExternalSearch({ query = '', accountId = null } = {}) {
+        const select = this.querySelector('#finance-account-select');
+        if (accountId !== null && accountId !== undefined && select) {
+            const strId = String(accountId);
+            if (Array.from(select.options).some(opt => opt.value === strId)) {
+                this.currentAccount = Number(accountId);
+                select.value = strId;
+            }
+        }
+        this.currentCategory = '';
+        const catSelect = this.querySelector('#finance-category-select');
+        if (catSelect) catSelect.value = '';
+
+        this.searchQuery = String(query || '').trim();
+        const searchInput = this.querySelector('#finance-search-input');
+        if (searchInput) searchInput.value = this.searchQuery;
+
+        this.txPage = 1;
+        this.populateCategoryOptions();
         this.loadBalanceChart();
         this.loadTransactions();
+    }
+
+    populateCategoryOptions() {
+        const catSelect = this.querySelector('#finance-category-select');
+        if (!catSelect) return;
+
+        const categories = dataRepository.getTransactionCategories({ accountId: this.currentAccount });
+        if (categories.length === 0) {
+            catSelect.hidden = true;
+            this.currentCategory = '';
+            return;
+        }
+
+        if (this.currentCategory && !categories.includes(this.currentCategory)) {
+            this.currentCategory = '';
+        }
+
+        catSelect.innerHTML = '<option value="">All Categories</option>' +
+            categories.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+        catSelect.value = this.currentCategory;
+        catSelect.hidden = false;
     }
 
     onDateRangeChanged() {
@@ -105,6 +188,7 @@ export class FinanceView extends DataView {
             select.addEventListener('change', (e) => {
                 this.currentAccount = e.target.value ? Number(e.target.value) : null;
                 this.txPage = 1;
+                this.populateCategoryOptions();
                 this.loadBalanceChart();
                 this.loadTransactions();
             });
@@ -253,7 +337,9 @@ export class FinanceView extends DataView {
         await this.showLoading();
         try {
             const tbody = this.querySelector('#transaction-body');
+            const summaryEl = this.querySelector('#finance-tx-summary');
             tbody.innerHTML = '';
+            if (summaryEl) summaryEl.textContent = '';
 
             const tables = dataRepository.getTables();
             if (!tables.includes('transactions')) {
@@ -262,8 +348,10 @@ export class FinanceView extends DataView {
                 return;
             }
 
-            const { rows: transactions, page, pageCount } = dataRepository.getTransactionsPage({
+            const { rows: transactions, totalRows, page, pageCount, netByCurrency = [] } = dataRepository.getTransactionsPage({
                 accountId: this.currentAccount,
+                category: this.currentCategory,
+                search: this.searchQuery,
                 startDate: this.startDate,
                 endDate: this.endDate,
                 page: this.txPage,
@@ -274,24 +362,53 @@ export class FinanceView extends DataView {
             this.txPageCount = pageCount;
             this.renderPagination(pageCount);
 
+            const isFiltered = Boolean(this.searchQuery.trim() || this.currentCategory);
+            if (summaryEl) {
+                if (totalRows === 0) {
+                    summaryEl.textContent = isFiltered ? '0 matching transactions' : '';
+                } else if (isFiltered && netByCurrency.length > 0) {
+                    const netStr = netByCurrency
+                        .map(({ currency, netCents }) => {
+                            const major = minorUnitsToMajor(netCents, currency);
+                            const sign = major > 0 ? '+' : '';
+                            return `${sign}${this.formatCurrency(major, currency)}`;
+                        })
+                        .join(' / ');
+                    summaryEl.textContent = `${totalRows.toLocaleString()} matching · Net ${netStr}`;
+                } else {
+                    summaryEl.textContent = `${totalRows.toLocaleString()} transaction${totalRows === 1 ? '' : 's'}`;
+                }
+            }
+
             if (transactions.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="3" class="text-center p-1">No transactions found</td></tr>';
+                const msg = isFiltered ? 'No matching transactions found' : 'No transactions found';
+                tbody.innerHTML = `<tr><td colspan="3" class="text-center p-1">${escapeHtml(msg)}</td></tr>`;
                 return;
             }
 
+            const searchTokens = tokenizeSearchQuery(this.searchQuery);
+            const hl = (val) => highlightSearchHtml(val, searchTokens);
+
             tbody.innerHTML = transactions.map(t => {
                 const date = escapeHtml(new Date(t.timestamp).toLocaleDateString());
-                const desc = escapeHtml(t.description || 'Unknown');
+                const descHtml = hl(t.description || 'Unknown');
+                const catHtml = t.category
+                    ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
+                    : '';
+                const noteHtml = t.note
+                    ? ` <span class="timeline-inline-note">${hl(t.note)}</span>`
+                    : '';
                 const currency = (t.currency || 'USD').toUpperCase();
                 const amount = minorUnitsToMajor(t.amount_cents, currency);
                 const amountClass = amount >= 0 ? '' : 'accent-color';
+                const formattedAmount = this.formatCurrency(amount, currency);
 
                 return `
                     <tr>
                         <td>${date}</td>
-                        <td>${desc}</td>
+                        <td>${descHtml}${catHtml}${noteHtml}</td>
                         <td class="align-right ${amountClass}">
-                            ${escapeHtml(this.formatCurrency(amount, currency))}
+                            ${hl(formattedAmount)}
                         </td>
                     </tr>
                 `;

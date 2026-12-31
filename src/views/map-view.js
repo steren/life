@@ -11,7 +11,9 @@ export class MapView extends DataView {
         this.map = null;
         this.currentTable = 'location';
         this.markersLayer = null;
+        this.focusMarker = null;
         this.tileLayer = null;
+        this._activeLoadPromise = null;
         this._onTilesChanged = () => this.refreshTileLayer();
     }
 
@@ -37,11 +39,46 @@ export class MapView extends DataView {
         this.appendChild(content);
 
         this.initMap();
-        await this.loadData();
+        this._activeLoadPromise = this.loadData();
+        await this._activeLoadPromise;
     }
 
     onDateRangeChanged() {
-        this.loadData();
+        this._activeLoadPromise = this.loadData();
+    }
+
+    async focusLocation({ lat, lng, title, subtitle, date, note } = {}) {
+        if (this._activeLoadPromise) {
+            await this._activeLoadPromise;
+        }
+        if (!this.map || lat === null || lat === undefined || lng === null || lng === undefined) return;
+        const numLat = Number(lat);
+        const numLng = Number(lng);
+        if (Number.isNaN(numLat) || Number.isNaN(numLng)) return;
+
+        if (this.focusMarker) {
+            this.map.removeLayer(this.focusMarker);
+            this.focusMarker = null;
+        }
+
+        this.map.setView([numLat, numLng], 15);
+        this.focusMarker = L.circleMarker([numLat, numLng], {
+            radius: 9,
+            fillColor: getThemeColor('--accent-color'),
+            color: getThemeColor('--text-color'),
+            weight: 2.5,
+            opacity: 1,
+            fillOpacity: 0.95
+        }).addTo(this.map);
+
+        const lines = [];
+        if (title) lines.push(`<strong>${escapeHtml(title)}</strong>`);
+        if (subtitle) lines.push(escapeHtml(subtitle));
+        if (date) lines.push(escapeHtml(date));
+        if (note) lines.push(`Note: ${escapeHtml(note)}`);
+        if (lines.length > 0) {
+            this.focusMarker.bindPopup(lines.join('<br>')).openPopup();
+        }
     }
 
     initMap() {
@@ -88,6 +125,10 @@ export class MapView extends DataView {
             if (this.markersLayer) {
                 this.map.removeLayer(this.markersLayer);
                 this.markersLayer = null;
+            }
+            if (this.focusMarker) {
+                this.map.removeLayer(this.focusMarker);
+                this.focusMarker = null;
             }
             // Populate layer group off-map first and bind lazy popup generators so 3,000+ markers
             // mount in a single canvas pass without 3,000 upfront Intl Date formatting calls.

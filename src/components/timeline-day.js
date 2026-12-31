@@ -3,6 +3,7 @@ import { getChartColor, getThemeColor, ChartColors } from '../utils/style.js';
 import { parseLocalDate } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
+import { highlightSearchHtml, matchesSearchTokens, tokenizeSearchQuery } from '../utils/search.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -27,8 +28,16 @@ export class TimelineDay extends HTMLElement {
         }
     }
 
-    set data({ date, events }) {
-        this._data = { date, events };
+    set data({ date, events, searchQuery = '' }) {
+        this._data = { date, events, searchQuery };
+        this.render();
+    }
+
+    setHighlightQuery(query) {
+        if (!this._data) return;
+        const next = String(query || '');
+        if (this._data.searchQuery === next) return;
+        this._data.searchQuery = next;
         this.render();
     }
 
@@ -50,7 +59,9 @@ export class TimelineDay extends HTMLElement {
             this.observer = null;
         }
 
-        const { date, events } = this._data;
+        const { date, events, searchQuery = '' } = this._data;
+        const searchTokens = tokenizeSearchQuery(searchQuery);
+        const hl = (val) => highlightSearchHtml(val, searchTokens);
 
         // Categorize events
         const locationEvents = events.filter(e => e.type === 'location');
@@ -68,6 +79,46 @@ export class TimelineDay extends HTMLElement {
 
         // Calculate Stats
         let stats = [];
+
+        // Named Place Visits
+        if (placeVisitEvents.length > 0) {
+            const orderedVisits = [...placeVisitEvents].sort((a, b) => a.timestamp - b.timestamp);
+            const namedLabels = [];
+            const seenLabels = new Set();
+            for (const v of orderedVisits) {
+                const label = (v.name || v.address || '').trim();
+                if (label && !seenLabels.has(label.toLowerCase())) {
+                    seenLabels.add(label.toLowerCase());
+                    namedLabels.push(label);
+                }
+            }
+            if (namedLabels.length > 0) {
+                const inlineSummary = namedLabels.length <= 3
+                    ? namedLabels.join(' · ')
+                    : `${namedLabels.slice(0, 2).join(' · ')} +${namedLabels.length - 2} more`;
+                const hasDetails = orderedVisits.some(v => (v.name && v.address) || v.note) || namedLabels.length > 3;
+                const autoOpenPlaces = searchTokens.length > 0 && orderedVisits.some(v =>
+                    matchesSearchTokens([v.name, v.address, v.semantic_type, v.note], searchTokens)
+                ) && hasDetails;
+
+                stats.push({
+                    icon: 'place',
+                    label: namedLabels.length === 1 ? 'Place' : 'Places',
+                    value: inlineSummary,
+                    linkId: hasDetails ? `places-toggle-${date}` : undefined,
+                    expandHtml: hasDetails ? `<div class="stat-details-collapsible" id="places-toggle-${date}"${autoOpenPlaces ? '' : ' hidden'}>
+                        <ul class="nutrition-foods">
+                            ${orderedVisits.map(v => {
+                                const title = v.name || v.address || v.semantic_type || 'Place Visit';
+                                const addr = v.name && v.address ? ` — ${hl(v.address)}` : '';
+                                const noteHtml = v.note ? ` — <span class="timeline-inline-note">${hl(v.note)}</span>` : '';
+                                return `<li><strong>${hl(title)}</strong>${addr}${noteHtml}</li>`;
+                            }).join('')}
+                        </ul>
+                    </div>` : undefined
+                });
+            }
+        }
 
         // Steps
         let totalSteps = 0;
@@ -244,13 +295,18 @@ export class TimelineDay extends HTMLElement {
             const hasMacros = totalCals !== null && (totalFat > 0 || totalCarbs > 0 || totalProtein > 0 || dailyTotals !== null);
             const nutritionNote = (dailyTotals && dailyTotals.note) || nutritionEvents.find(e => e.note)?.note || null;
 
+            const autoOpenNutrition = searchTokens.length > 0 && sorted.some(meal =>
+                matchesSearchTokens([meal.meal_group], searchTokens) ||
+                (meal.foods && meal.foods.some(f => matchesSearchTokens([f.name, f.amount, f.note], searchTokens)))
+            );
+
             stats.push({
                 icon: 'nutrition',
                 label: 'Nutrition',
                 value: summaryLabel,
                 note: sorted.length === 0 && !hasMacros ? nutritionNote : null,
                 linkId: (hasMacros || sorted.length > 0) ? `nutrition-toggle-${date}` : undefined,
-                expandHtml: (hasMacros || sorted.length > 0) ? `<div class="stat-details-collapsible" id="nutrition-toggle-${date}" hidden>
+                expandHtml: (hasMacros || sorted.length > 0) ? `<div class="stat-details-collapsible" id="nutrition-toggle-${date}"${autoOpenNutrition ? '' : ' hidden'}>
                     ${hasMacros ? `<div class="nutrition-macros">Fat: ${Math.round(totalFat)}g · Carbs: ${Math.round(totalCarbs)}g · Protein: ${Math.round(totalProtein)}g</div>` : ''}
                     ${sorted.map(meal => {
                         const mealCalSuffix = meal.calories !== null && meal.calories !== undefined
@@ -258,11 +314,11 @@ export class TimelineDay extends HTMLElement {
                             : '';
                         return `
                         <div class="nutrition-meal">
-                            ${meal.meal_group ? `<strong>${escapeHtml(meal.meal_group)}${escapeHtml(mealCalSuffix)}</strong>` : ''}
+                            ${meal.meal_group ? `<strong>${hl(meal.meal_group)}${escapeHtml(mealCalSuffix)}</strong>` : ''}
                             ${meal.foods && meal.foods.length > 0 ? `<ul class="nutrition-foods">${meal.foods.map(f => {
                                 const amt = formatAmount(f.amount);
-                                const amtText = amt ? ` (${escapeHtml(amt)})` : '';
-                                return `<li>${escapeHtml(f.name)}${amtText}${f.note ? ` — <span class="timeline-inline-note">${escapeHtml(f.note)}</span>` : ''}</li>`;
+                                const amtText = amt ? ` (${hl(amt)})` : '';
+                                return `<li>${hl(f.name)}${amtText}${f.note ? ` — <span class="timeline-inline-note">${hl(f.note)}</span>` : ''}</li>`;
                             }).join('')}</ul>` : ''}
                         </div>`;
                     }).join('')}
@@ -287,6 +343,9 @@ export class TimelineDay extends HTMLElement {
             const hours = Math.floor(totalDurationMs / 3600000);
             const minutes = Math.floor((totalDurationMs % 3600000) / 60000);
             const timeStr = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+            const autoOpenMusic = searchTokens.length > 0 && musicEvents.some(t =>
+                matchesSearchTokens([t.track_name, t.artist_name, t.note], searchTokens)
+            );
 
             stats.push({
                 icon: 'music',
@@ -294,11 +353,11 @@ export class TimelineDay extends HTMLElement {
                 value: `${musicEvents.length} track${musicEvents.length === 1 ? '' : 's'}`,
                 sub: timeStr,
                 linkId: `music-toggle-${date}`,
-                expandHtml: `<div class="stat-details-collapsible" id="music-toggle-${date}" hidden>
+                expandHtml: `<div class="stat-details-collapsible" id="music-toggle-${date}"${autoOpenMusic ? '' : ' hidden'}>
                     <ul class="music-tracks">
                         ${musicEvents.map(t => {
                             const time = new Date(t.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                            return `<li><span class="track-time">${escapeHtml(time)}</span> <strong>${escapeHtml(t.track_name)}</strong> <span class="track-artist">by ${escapeHtml(t.artist_name)}</span>${t.note ? ` — <span class="timeline-inline-note">${escapeHtml(t.note)}</span>` : ''}</li>`;
+                            return `<li><span class="track-time">${escapeHtml(time)}</span> <strong>${hl(t.track_name)}</strong> <span class="track-artist">by ${hl(t.artist_name)}</span>${t.note ? ` — <span class="timeline-inline-note">${hl(t.note)}</span>` : ''}</li>`;
                         }).join('')}
                     </ul>
                 </div>`
@@ -309,6 +368,9 @@ export class TimelineDay extends HTMLElement {
         if (diveEvents.length > 0) {
             const totalDuration = diveEvents.reduce((acc, e) => acc + (e.duration_minutes || 0), 0);
             const maxDepth = diveEvents.reduce((max, e) => Math.max(max, e.max_depth_meters || 0), 0);
+            const autoOpenDives = searchTokens.length > 0 && diveEvents.some(d =>
+                matchesSearchTokens([d.spot, d.city, d.region, d.country, d.center, d.divers, d.dive_type, d.note], searchTokens)
+            );
 
             stats.push({
                 icon: 'dive',
@@ -316,12 +378,12 @@ export class TimelineDay extends HTMLElement {
                 value: `${diveEvents.length} dive${diveEvents.length > 1 ? 's' : ''}`,
                 sub: `${maxDepth.toFixed(1)}m max depth · ${totalDuration} min`,
                 linkId: `dives-toggle-${date}`,
-                expandHtml: `<div class="stat-details-collapsible" id="dives-toggle-${date}" hidden>
+                expandHtml: `<div class="stat-details-collapsible" id="dives-toggle-${date}"${autoOpenDives ? '' : ' hidden'}>
                     <ul class="dive-logs" style="margin: 0; padding-left: 1.25rem; list-style: disc; opacity: 0.8;">
                         ${diveEvents.map(d => {
                             const loc = [d.spot, d.city, d.country].filter(Boolean).join(', ');
                             const tempVal = d.bottom_temp_c ?? d.surface_temp_c ?? '--';
-                            return `<li><strong>${escapeHtml(loc || 'Unknown site')}</strong> (Depth: ${escapeHtml(d.max_depth_meters)}m, Dur: ${escapeHtml(d.duration_minutes)} min, Temp: ${escapeHtml(tempVal)}°C)${d.note ? ` — <span class="timeline-inline-note">${escapeHtml(d.note)}</span>` : ''}</li>`;
+                            return `<li><strong>${hl(loc || 'Unknown site')}</strong> (Depth: ${escapeHtml(d.max_depth_meters)}m, Dur: ${escapeHtml(d.duration_minutes)} min, Temp: ${escapeHtml(tempVal)}°C)${d.note ? ` — <span class="timeline-inline-note">${hl(d.note)}</span>` : ''}</li>`;
                         }).join('')}
                     </ul>
                 </div>`
@@ -395,7 +457,7 @@ export class TimelineDay extends HTMLElement {
                 <div class="day-notes-header">Daily Notes</div>
                 <ul class="day-notes-list">
                     ${dailyNotesList.map(n => `
-                        <li><span class="day-note-type">${escapeHtml(n.type)}:</span> <span class="day-note-content">${escapeHtml(n.note)}</span></li>
+                        <li><span class="day-note-type">${hl(n.type)}:</span> <span class="day-note-content">${hl(n.note)}</span></li>
                     `).join('')}
                 </ul>
             </div>
@@ -404,7 +466,7 @@ export class TimelineDay extends HTMLElement {
         this.innerHTML = `
             <div class="day-card">
                 <div class="day-header">
-                    <span class="day-date">${date} (${parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long' })})</span>
+                    <span class="day-date">${hl(date)} (${escapeHtml(parseLocalDate(date).toLocaleDateString(undefined, { weekday: 'long' }))})</span>
                 </div>
 
                 <div class="day-body">
@@ -417,12 +479,12 @@ export class TimelineDay extends HTMLElement {
                                 <div class="stat-item">
                                     <span class="stat-icon icon icon-${escapeHtml(s.icon)}"></span>
                                     ${s.linkId
-                                        ? `<a href="#" class="stat-label stat-toggle" data-target="${escapeHtml(s.linkId)}">${escapeHtml(s.label)}:</a>`
-                                        : `<span class="stat-label">${escapeHtml(s.label)}:</span>`
+                                        ? `<a href="#" class="stat-label stat-toggle" data-target="${escapeHtml(s.linkId)}">${hl(s.label)}:</a>`
+                                        : `<span class="stat-label">${hl(s.label)}:</span>`
                                     }
-                                    <span class="stat-value">${escapeHtml(s.value)}</span>
-                                    ${s.sub ? `<span class="stat-sub">(${escapeHtml(s.sub)})</span>` : ''}
-                                    ${s.note ? ` — <span class="timeline-inline-note">${escapeHtml(s.note)}</span>` : ''}
+                                    <span class="stat-value">${hl(s.value)}</span>
+                                    ${s.sub ? `<span class="stat-sub">(${hl(s.sub)})</span>` : ''}
+                                    ${s.note ? ` — <span class="timeline-inline-note">${hl(s.note)}</span>` : ''}
                                 </div>
                                 ${s.expandHtml || ''}
                             `).join('')}

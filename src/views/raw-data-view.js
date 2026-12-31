@@ -3,6 +3,7 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { escapeHtml } from '../utils/html.js';
 import { listOpfsCheckpoints, loadOpfsCheckpoint, saveOpfsCheckpoint } from '../utils/opfs-backup.js';
+import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
 
 const ROWS_PER_PAGE = 100;
 
@@ -29,13 +30,20 @@ export class RawDataView extends DataView {
     constructor() {
         super();
         this.currentTable = null;
+        this.searchQuery = '';
         this.page = 1;
         this.pageCount = 1;
+        this._searchDebounceTimer = null;
     }
 
     connectedCallback() {
         super.connectedCallback();
         this.render();
+    }
+
+    disconnectedCallback() {
+        clearTimeout(this._searchDebounceTimer);
+        super.disconnectedCallback();
     }
 
     async render() {
@@ -184,12 +192,38 @@ export class RawDataView extends DataView {
         }
 
         const select = this.querySelector('#data-table-select');
+        const searchInput = this.querySelector('#data-search-input');
         select.addEventListener('change', (e) => {
             this.currentTable = e.target.value;
+            this.searchQuery = '';
+            if (searchInput) {
+                searchInput.value = '';
+                searchInput.disabled = !this.currentTable;
+            }
             this.page = 1;
             this.resetAddRow();
             this.loadTableData();
         });
+
+        if (searchInput) {
+            searchInput.value = this.searchQuery;
+            searchInput.disabled = !this.currentTable;
+            searchInput.addEventListener('input', () => {
+                const next = searchInput.value;
+                clearTimeout(this._searchDebounceTimer);
+                const apply = () => {
+                    if (this.searchQuery === next) return;
+                    this.searchQuery = next;
+                    this.page = 1;
+                    this.loadTableData();
+                };
+                if (!next.trim()) {
+                    apply();
+                } else {
+                    this._searchDebounceTimer = setTimeout(apply, 120);
+                }
+            });
+        }
 
         const prevBtn = this.querySelector('#data-page-prev');
         const nextBtn = this.querySelector('#data-page-next');
@@ -273,6 +307,10 @@ export class RawDataView extends DataView {
         setEnabled(closeBtn, Boolean(dbService.db));
         setEnabled(demoBtn, true);
         setEnabled(select, tables.length > 0);
+        const searchInput = this.querySelector('#data-search-input');
+        if (searchInput) {
+            searchInput.disabled = !this.currentTable || tables.length === 0;
+        }
 
         if (tables.length === 0) {
             select.innerHTML = '<option value="" disabled selected>No tables found</option>';
@@ -535,6 +573,7 @@ export class RawDataView extends DataView {
                 {
                     startDate: this.startDate,
                     endDate: this.endDate,
+                    search: this.searchQuery,
                     page: this.page,
                     pageSize: ROWS_PER_PAGE
                 }
@@ -547,20 +586,26 @@ export class RawDataView extends DataView {
             const thead = table.querySelector('thead');
             const tbody = table.querySelector('tbody');
             const countSpan = this.querySelector('#data-count');
+            const searchTokens = tokenizeSearchQuery(this.searchQuery);
 
             thead.innerHTML = '';
             tbody.innerHTML = '';
             countSpan.textContent = '';
 
             if (data.length === 0) {
-                tbody.innerHTML = '<tr><td class="table-empty-message">No data found</td></tr>';
+                const emptyText = searchTokens.length > 0 ? 'No matching rows found' : 'No data found';
+                tbody.innerHTML = `<tr><td class="table-empty-message">${escapeHtml(emptyText)}</td></tr>`;
+                if (searchTokens.length > 0) {
+                    countSpan.textContent = '0 matching rows';
+                }
                 this.renderPagination(1);
                 return;
             }
 
             const firstRow = offset + 1;
             const lastRow = offset + data.length;
-            countSpan.textContent = `Showing rows ${firstRow}-${lastRow} of ${totalRows}` +
+            const rowNoun = searchTokens.length > 0 ? ' matching' : '';
+            countSpan.textContent = `Showing rows ${firstRow}-${lastRow} of ${totalRows}${rowNoun}` +
                 (dateColumn ? ` (sorted by ${dateColumn})` : '');
             this.renderPagination(pageCount);
 
@@ -585,9 +630,12 @@ export class RawDataView extends DataView {
                     if (col === 'note' && !dbService.isReadOnlyNewerSchema) {
                         let noteVal = row[col] || '';
                         const renderStatic = () => {
+                            const noteDisplay = noteVal
+                                ? highlightSearchHtml(noteVal, searchTokens)
+                                : 'Add note...';
                             td.innerHTML = `
                                 <div class="note-cell-container ${!noteVal ? 'empty' : ''}">
-                                    <span class="note-text ${!noteVal ? 'placeholder-note' : ''}">${noteVal ? escapeHtml(noteVal) : 'Add note...'}</span>
+                                    <span class="note-text ${!noteVal ? 'placeholder-note' : ''}">${noteDisplay}</span>
                                     <button class="edit-note-btn" aria-label="Edit note">✏️</button>
                                 </div>
                             `;
@@ -641,6 +689,8 @@ export class RawDataView extends DataView {
                         renderStatic();
                     } else if (col === dateColumn && typeof row[col] === 'number') {
                         td.textContent = new Date(row[col]).toLocaleString();
+                    } else if (searchTokens.length > 0 && row[col] !== null && row[col] !== undefined && row[col] !== '') {
+                        td.innerHTML = highlightSearchHtml(row[col], searchTokens);
                     } else {
                         td.textContent = row[col];
                     }

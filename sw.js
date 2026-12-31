@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v13';
+const CACHE_NAME = 'life-dashboard-shell-v14';
 
 const PRECACHE_URLS = [
     './',
@@ -12,13 +12,16 @@ const PRECACHE_URLS = [
     './icons/calendar.svg',
     './icons/cycling.svg',
     './icons/dive.svg',
+    './icons/finance.svg',
     './icons/hiking.svg',
     './icons/multisport.svg',
     './icons/music.svg',
     './icons/note.svg',
     './icons/nutrition.svg',
+    './icons/place.svg',
     './icons/post.svg',
     './icons/running.svg',
+    './icons/search.svg',
     './icons/ski.svg',
     './icons/sleep.svg',
     './icons/steps.svg',
@@ -39,6 +42,7 @@ const PRECACHE_URLS = [
     './src/components/chart-card/chart-card.js',
     './src/components/data-view/data-view.js',
     './src/components/date-range-picker/date-range-picker.js',
+    './src/components/global-search/global-search.js',
     './src/components/timeline-day.js',
     './src/db.js',
     './src/importers/base-importer.js',
@@ -71,6 +75,7 @@ const PRECACHE_URLS = [
     './src/utils/math.js',
     './src/utils/opfs-backup.js',
     './src/utils/rrule.js',
+    './src/utils/search.js',
     './src/utils/style.js',
     './src/utils/supported-sources.js',
     './src/utils/timeline-scroll.js',
