@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="paper-bg" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f8f7f5"/>
+      <stop offset="0.6" stop-color="#f5f2ed"/>
+      <stop offset="1" stop-color="#ece6dd"/>
+    </linearGradient>
+    <radialGradient id="sea-wash" cx="920" cy="140" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#96d5eb" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#96d5eb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="sand-wash" cx="760" cy="540" r="460" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d8bc7c" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#d8bc7c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="logo-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3f6c7b"/>
+      <stop offset="1" stop-color="#223f49"/>
+    </linearGradient>
+    <linearGradient id="logo-glow" x1="32" y1="18" x2="32" y2="47" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#96d5eb" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#96d5eb" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sleep-area" x1="0" y1="305" x2="0" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7d719b" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#7d719b" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="solar-area" x1="0" y1="302" x2="0" y2="386" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b28f45" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#b28f45" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="fin-area" x1="0" y1="468" x2="0" y2="548" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5f8f76" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#5f8f76" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#1f2e33" flood-opacity="0.07"/>
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#1f2e33" flood-opacity="0.05"/>
+    </filter>
+    <clipPath id="map-clip">
+      <rect x="614" y="80" width="234" height="136" rx="8"/>
+    </clipPath>
+  </defs>
+
+  <!-- Warm sand paper background & subtle washes -->
+  <rect width="1200" height="630" fill="url(#paper-bg)"/>
+  <rect width="1200" height="630" fill="url(#sea-wash)"/>
+  <rect width="1200" height="630" fill="url(#sand-wash)"/>
+
+  <!-- Topographic contour arcs -->
+  <g fill="none" stroke="#dbcec1" stroke-width="1" opacity="0.55">
+    <path d="M -40 520 C 140 460, 290 570, 480 510 C 660 450, 830 580, 1240 470"/>
+    <path d="M -40 565 C 160 505, 320 610, 520 548 C 700 492, 870 615, 1240 515"/>
+    <path d="M 520 -30 C 610 95, 760 120, 910 65 C 1030 20, 1130 55, 1230 125"/>
+    <path d="M 560 -30 C 645 72, 775 92, 915 40 C 1035 -4, 1145 30, 1235 92"/>
+  </g>
+
+  <!-- Left Editorial Column: Icon, Title, 1-Line Tagline, 6 Domain Pills -->
+  <g transform="translate(80, 124)">
+    <rect x="0" y="0" width="64" height="64" rx="15" fill="url(#logo-bg)"/>
+    <rect x="0.6" y="0.6" width="62.8" height="62.8" rx="14.4" fill="none" stroke="#96d5eb" stroke-opacity="0.25" stroke-width="1.2"/>
+    <path d="M 12 42 L 21 42 L 28.5 23 L 36 38 L 48.5 21 L 48.5 48 L 12 48 Z" fill="url(#logo-glow)"/>
+    <path d="M 12 42 L 21 42 L 28.5 23 L 36 38 L 48.5 21" fill="none" stroke="#f7f6f5" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="48.5" cy="21" r="6.8" fill="#24434e"/>
+    <circle cx="48.5" cy="21" r="4.6" fill="#ecc26f"/>
+  </g>
+
+  <text x="80" y="268" font-family="'Liberation Serif', Georgia, 'Iowan Old Style', 'Times New Roman', serif" font-size="66" font-weight="700" letter-spacing="-0.8" fill="#1f2e33">Life Dashboard</text>
+
+  <text x="80" y="320" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="23" font-weight="400" fill="#4d5e64">All your data, in one local SQLite file.</text>
+
+  <!-- Category Pills -->
+  <g transform="translate(80, 374)" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="15.5" font-weight="500" fill="#1f2e33">
+    <g transform="translate(0, 0)">
+      <rect width="94" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#4f7f8f"/>
+      <text x="34" y="24">Map</text>
+    </g>
+    <g transform="translate(106, 0)">
+      <rect width="124" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#b08b5a"/>
+      <text x="34" y="24">Timeline</text>
+    </g>
+    <g transform="translate(242, 0)">
+      <rect width="110" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#a85d57"/>
+      <text x="34" y="24">Health</text>
+    </g>
+    <g transform="translate(0, 50)">
+      <rect width="116" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#5f8f76"/>
+      <text x="34" y="24">Finance</text>
+    </g>
+    <g transform="translate(128, 50)">
+      <rect width="112" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#b28f45"/>
+      <text x="34" y="24">Energy</text>
+    </g>
+    <g transform="translate(252, 50)">
+      <rect width="104" height="38" rx="19" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+      <circle cx="21" cy="19" r="4.5" fill="#7d719b"/>
+      <text x="34" y="24">Music</text>
+    </g>
+  </g>
+
+  <!-- Right Bento Preview Cluster: Clean Titles & Hero Metrics Only -->
+  <!-- Card 1: Map & Daily Timeline -->
+  <g filter="url(#card-shadow)">
+    <rect x="600" y="66" width="526" height="164" rx="12" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+  </g>
+  <g clip-path="url(#map-clip)">
+    <rect x="614" y="80" width="234" height="136" fill="#e6f1f6"/>
+    <path d="M 614 96 C 660 90, 690 112, 732 104 C 776 95, 808 78, 852 88 L 852 220 L 614 220 Z" fill="#f4f1eb"/>
+    <ellipse cx="690" cy="172" rx="38" ry="20" fill="#deece2"/>
+    <ellipse cx="792" cy="142" rx="28" ry="16" fill="#deece2"/>
+    <g stroke="#e3dcd2" stroke-width="1">
+      <line x1="658" y1="95" x2="658" y2="216"/>
+      <line x1="708" y1="95" x2="708" y2="216"/>
+      <line x1="758" y1="90" x2="758" y2="216"/>
+      <line x1="808" y1="85" x2="808" y2="216"/>
+      <line x1="614" y1="132" x2="848" y2="132"/>
+      <line x1="614" y1="168" x2="848" y2="168"/>
+    </g>
+    <path d="M 642 186 C 670 182, 684 150, 720 148 C 756 146, 772 118, 814 116" fill="none" stroke="#487280" stroke-width="3.5" stroke-linecap="round"/>
+    <circle cx="642" cy="186" r="5" fill="#ffffff" stroke="#487280" stroke-width="2.5"/>
+    <circle cx="720" cy="148" r="5" fill="#ffffff" stroke="#5f8f76" stroke-width="2.5"/>
+    <circle cx="814" cy="116" r="6.5" fill="#ecc26f" stroke="#24434e" stroke-width="2.2"/>
+  </g>
+  <rect x="614" y="80" width="234" height="136" rx="8" fill="none" stroke="#dbcec1" stroke-width="1"/>
+
+  <g transform="translate(870, 92)">
+    <text x="0" y="18" font-family="'Liberation Serif', Georgia, 'Iowan Old Style', 'Times New Roman', serif" font-size="21" font-weight="700" fill="#1f2e33">Oct 18</text>
+    <line x1="0" y1="30" x2="234" y2="30" stroke="#ece6dd" stroke-width="1"/>
+
+    <circle cx="7" cy="54" r="4.5" fill="#5f8f76"/>
+    <text x="22" y="59" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="15" font-weight="600" fill="#1f2e33">11,420 steps</text>
+
+    <circle cx="7" cy="84" r="4.5" fill="#4f7f8f"/>
+    <text x="22" y="89" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="15" font-weight="600" fill="#1f2e33">Coastal Cycling</text>
+
+    <circle cx="7" cy="114" r="4.5" fill="#b08b5a"/>
+    <text x="22" y="119" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="15" font-weight="500" fill="#5c6c72">Monterey Bay</text>
+  </g>
+
+  <!-- Card 2A: Sleep -->
+  <g filter="url(#card-shadow)">
+    <rect x="600" y="248" width="254" height="154" rx="12" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+  </g>
+  <text x="618" y="275" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="14" font-weight="500" fill="#5c6c72">Sleep</text>
+  <text x="618" y="306" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="27" font-weight="700" fill="#1f2e33">7.9 h</text>
+
+  <path d="M 618 362 C 642 355, 656 334, 680 338 C 704 342, 720 322, 746 327 C 772 332, 790 315, 836 320 L 836 386 L 618 386 Z" fill="url(#sleep-area)"/>
+  <path d="M 618 362 C 642 355, 656 334, 680 338 C 704 342, 720 322, 746 327 C 772 332, 790 315, 836 320" fill="none" stroke="#7d719b" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M 618 374 C 646 370, 668 360, 696 364 C 724 368, 752 354, 784 358 C 806 360, 820 352, 836 354" fill="none" stroke="#a85d57" stroke-width="2" stroke-dasharray="4 4" stroke-linecap="round"/>
+
+  <!-- Card 2B: Solar -->
+  <g filter="url(#card-shadow)">
+    <rect x="872" y="248" width="254" height="154" rx="12" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+  </g>
+  <text x="890" y="275" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="14" font-weight="500" fill="#5c6c72">Solar</text>
+  <text x="890" y="306" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="27" font-weight="700" fill="#1f2e33">41.8 kWh</text>
+
+  <path d="M 890 382 C 922 380, 944 316, 998 314 C 1052 316, 1074 378, 1108 382 L 1108 386 L 890 386 Z" fill="url(#solar-area)"/>
+  <path d="M 890 382 C 922 380, 944 316, 998 314 C 1052 316, 1074 378, 1108 382" fill="none" stroke="#b28f45" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M 890 366 C 926 358, 956 368, 996 356 C 1036 344, 1072 348, 1108 338" fill="none" stroke="#5199b2" stroke-width="2.4" stroke-linecap="round"/>
+
+  <!-- Card 3: Balance & Music -->
+  <g filter="url(#card-shadow)">
+    <rect x="600" y="420" width="526" height="144" rx="12" fill="#ffffff" stroke="#dbcec1" stroke-width="1"/>
+  </g>
+  <text x="618" y="447" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="14" font-weight="500" fill="#5c6c72">Balance</text>
+  <text x="618" y="478" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="26" font-weight="700" fill="#1f2e33">$105,950</text>
+
+  <path d="M 618 536 C 658 532, 688 520, 728 522 C 768 524, 798 504, 838 498 C 868 493, 888 482, 912 476 L 912 548 L 618 548 Z" fill="url(#fin-area)"/>
+  <path d="M 618 536 C 658 532, 688 520, 728 522 C 768 524, 798 504, 838 498 C 868 493, 888 482, 912 476" fill="none" stroke="#5f8f76" stroke-width="2.8" stroke-linecap="round"/>
+
+  <line x1="936" y1="438" x2="936" y2="546" stroke="#ece6dd" stroke-width="1"/>
+
+  <g transform="translate(958, 447)">
+    <text x="0" y="0" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="14" font-weight="500" fill="#5c6c72">Music</text>
+    <text x="0" y="30" font-family="'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Liberation Sans', sans-serif" font-size="24" font-weight="700" fill="#1f2e33">48 hrs</text>
+
+    <g fill="#5199b2" opacity="0.88" transform="translate(0, 48)">
+      <rect x="0" y="20" width="12" height="30" rx="3"/>
+      <rect x="18" y="10" width="12" height="40" rx="3"/>
+      <rect x="36" y="15" width="12" height="35" rx="3"/>
+      <rect x="54" y="3" width="12" height="47" rx="3"/>
+      <rect x="72" y="12" width="12" height="38" rx="3"/>
+      <rect x="90" y="6" width="12" height="44" rx="3"/>
+      <rect x="108" y="18" width="12" height="32" rx="3"/>
+      <rect x="126" y="0" width="12" height="50" rx="3" fill="#487280"/>
+    </g>
+  </g>
+</svg>

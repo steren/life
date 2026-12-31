@@ -1,9 +1,14 @@
-const CACHE_NAME = 'life-dashboard-shell-v7';
+const CACHE_NAME = 'life-dashboard-shell-v8';
 
 const PRECACHE_URLS = [
     './',
     './index.html',
     './manifest.webmanifest',
+    './favicon.ico',
+    './icons/favicon.svg',
+    './icons/apple-touch-icon.png',
+    './icons/icon-192.png',
+    './icons/icon-512.png',
     './app.css',
     './app.js',
     './themes/cozy.css',
