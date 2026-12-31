@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v16';
+const CACHE_NAME = 'life-dashboard-shell-v17';
 
 const PRECACHE_URLS = [
     './',
@@ -49,6 +49,7 @@ const PRECACHE_URLS = [
     './src/importers/calendar/google-calendar.js',
     './src/importers/energy/pge.js',
     './src/importers/energy/tesla.js',
+    './src/importers/finance/amex.js',
     './src/importers/finance/sfcu.js',
     './src/importers/health/cronometer.js',
     './src/importers/health/dive-logs.js',

@@ -3,6 +3,7 @@ import { dbService } from '../db.js';
 import { PgeImporter } from '../importers/energy/pge.js';
 import { TeslaImporter } from '../importers/energy/tesla.js';
 import { SfcuImporter } from '../importers/finance/sfcu.js';
+import { AmexImporter } from '../importers/finance/amex.js';
 import { WithingsImporter } from '../importers/health/withings.js';
 import { CronometerImporter } from '../importers/health/cronometer.js';
 import { GoogleTimelineImporter } from '../importers/location/google-timeline.js';
@@ -52,7 +53,7 @@ function peekTrimmedPrefix(str, maxLen = 24) {
 export class DataImporter {
 
     static importers = [
-        PgeImporter, TeslaImporter, SfcuImporter, WithingsImporter,
+        PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, WithingsImporter,
         CronometerImporter, GoogleTimelineImporter, FlumeImporter,
         SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter
     ];
@@ -64,7 +65,9 @@ export class DataImporter {
             google_timeline: 'google-timeline',
             'google-calendar': 'google_calendar',
             dive_logs: 'divelog',
-            'dive-logs': 'divelog'
+            'dive-logs': 'divelog',
+            american_express: 'amex',
+            'american-express': 'amex'
         };
         const targetSource = aliases[normalized] || normalized;
         return this.importers.find(i => i.source === targetSource) || null;
@@ -192,7 +195,7 @@ export class DataImporter {
             };
         }
 
-        const detectContext = { filename, isJson, isIcs };
+        const detectContext = { filename, isJson, isIcs, rows };
         let ImporterClass = null;
         if (options.provider) {
             ImporterClass = this.resolveProvider(options.provider);
@@ -397,6 +400,7 @@ export class DataImporter {
                     tx.account_id = accountId;
                     delete tx.account_number;
                     delete tx.account_name;
+                    delete tx.account_type;
                     touchedAccountIds.add(accountId);
                 }
 
@@ -445,6 +449,7 @@ export class DataImporter {
                     snap.account_id = accountId;
                     delete snap.account_number;
                     delete snap.account_name;
+                    delete snap.account_type;
                     touchedAccountIds.add(snap.account_id);
                 }
             }
@@ -726,6 +731,7 @@ export class DataImporter {
 
         const acctName = tx.account_name ? String(tx.account_name).trim() : '';
         const acctNum = tx.account_number || null;
+        const acctType = tx.account_type ? String(tx.account_type).trim() : 'checking';
         const src = tx.source || '';
         const txCurrency = (tx.currency || 'USD').toUpperCase();
 
@@ -739,7 +745,7 @@ export class DataImporter {
             }
             dbService.query(
                 'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-                [acctName, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
+                [acctName, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
             );
             const created = dbService.query('SELECT last_insert_rowid() AS id');
             return created[0].id;
@@ -757,7 +763,7 @@ export class DataImporter {
             const label = acctName || (src ? `${src.toUpperCase()} ${acctNum}` : `Account ${acctNum}`);
             dbService.query(
                 'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [label, acctNum, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
+                [label, acctNum, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
             );
             const created = dbService.query('SELECT last_insert_rowid() AS id');
             return created[0].id;
@@ -778,7 +784,7 @@ export class DataImporter {
 
         dbService.query(
             'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-            [defaultName, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
+            [defaultName, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
         );
         const created = dbService.query('SELECT last_insert_rowid() AS id');
         return created[0].id;

@@ -48,6 +48,14 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
     *   Records closing balance snapshots into `account_balances` (`timestamp`, `account_id`, `balance_cents`, `currency`), inferring newest-first vs. oldest-first order even on single-day exports via running-balance progression and preferring `Posted` snapshots over `Pending` rows.
     *   Imports transactions into `transactions`: maps `Post Date` / `Posting Date` / `Transaction Date` to `timestamp`, `Description` to `description`, `Category` to `category`, `Status` to `status`, `Transaction ID` / `Reference` / `Check` to `transaction_id`, and `Memo` / `Note` to `note`.
 
+### American Express (Amex)
+*   **File Type**: CSV (`activity.csv` / `amex.csv`, both expanded 13-column and compact 3–5 column exports)
+*   **Detection**: Checks for `Date`, `Description`, and `Amount` paired with Amex signature columns (`Card Member` / `Cardmember`, `Appears On Your Statement As`, `Extended Details`, or `Account #` + `Reference`), or compact `Date,Description,Amount` exports when the filename indicates `amex` / `american express`.
+*   **Data Processed**:
+    *   Inverts Amex statement signs into cash-flow minor units (`amount_cents`): positive card charges (`39.52`) become negative expenses (`-3952`), and negative payments, refunds, or statement credits (`-250.00`) become positive inflows (`+25000`).
+    *   Resolves or creates a `credit` account in `accounts` (`name = 'American Express'`, `type = 'credit'`, `source = 'amex'`) keyed by `Account #` (e.g., `-21004` and supplementary cards like `-21012`), or by account name when `Account #` is absent.
+    *   Normalizes fixed-width whitespace runs in `Description` (falling back to `Appears On Your Statement As`), strips Excel-protective single quotes from 18-digit `Reference` IDs (`'32025...'` -> `32025...`) into `transaction_id`, maps `Category` (e.g., `Restaurant-Restaurant`, `Transportation-Taxis & Coach`), auto-detects `MM/DD/YYYY` vs. international `DD/MM/YYYY` dates across the file, and extracts foreign-currency annotations (`Foreign Spend Amount: ...` in `Extended Details`) into `note`.
+
 ## Health
 
 ### Withings

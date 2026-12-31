@@ -25,7 +25,8 @@ export const SUPPORTED_SOURCE_GROUPS = [
     {
         category: 'Finance',
         sources: [
-            { name: 'SFCU & Bank CSVs', detail: 'Multi-currency transactions & balances (.csv)' }
+            { name: 'SFCU & Bank CSVs', detail: 'Multi-currency transactions & balances (.csv)' },
+            { name: 'American Express', detail: 'Credit card statements & activity exports (.csv)' }
         ]
     },
     {
