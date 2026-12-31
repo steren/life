@@ -676,6 +676,43 @@ export function getDistinctValues(tableName, columnName) {
     return res.map(r => r[columnName]);
 }
 
+export function getActivityTypes() {
+    const tables = getTables();
+    if (!tables.includes('activities')) return [];
+    const res = dbService.query(
+        "SELECT DISTINCT type FROM activities WHERE type IS NOT NULL AND type != '' AND type != 'Daily Aggregate' ORDER BY type ASC"
+    );
+    return res.map(r => r.type);
+}
+
+export function getActivities({ startDate, endDate, type, limit } = {}) {
+    const tables = getTables();
+    if (!tables.includes('activities')) return [];
+
+    let query = "SELECT * FROM activities WHERE COALESCE(type, '') != 'Daily Aggregate'";
+    const params = [];
+
+    if (startDate && endDate) {
+        query += ' AND timestamp >= ? AND timestamp <= ?';
+        params.push(
+            new Date(startDate + 'T00:00:00').getTime(),
+            new Date(endDate + 'T23:59:59.999').getTime()
+        );
+    }
+
+    if (type && type !== 'All') {
+        query += ' AND type = ?';
+        params.push(type);
+    }
+
+    query += ' ORDER BY timestamp DESC';
+    if (limit && limit > 0) {
+        query += ` LIMIT ${Number(limit)}`;
+    }
+
+    return dbService.query(query, params);
+}
+
 export function getSteps({ startDate, endDate, type } = {}) {
     const tableName = 'steps';
     const tables = getTables();

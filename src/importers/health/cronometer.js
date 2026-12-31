@@ -345,7 +345,13 @@ export class CronometerImporter extends BaseImporter {
             consolidated.push(summed);
         }
 
-        itemsByTable['nutrition_daily'] = consolidated;
+        itemsByTable['nutrition_daily'] = consolidated.filter(row => {
+            if (row.completed || row.note || row.extra_nutrients_json) return true;
+            for (const col of NUTRIENT_DB_COLS) {
+                if (row[col] !== null && row[col] !== undefined) return true;
+            }
+            return false;
+        });
         return itemsByTable;
     }
 }

@@ -2,6 +2,18 @@ import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
 
+function isLoggedNutritionRow(row) {
+    return Boolean(
+        row.completed ||
+        row.note ||
+        row.energy_kcal ||
+        row.fat_g ||
+        row.carbs_g ||
+        row.protein_g ||
+        row.water_g
+    );
+}
+
 export class HealthNutritionView extends DataView {
     constructor() {
         super();
@@ -52,7 +64,8 @@ export class HealthNutritionView extends DataView {
             return;
         }
 
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
+        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC')
+            .filter(row => tableName !== 'nutrition_daily' || isLoggedNutritionRow(row));
 
         chartCard.setDateRange(startDate, endDate);
 
@@ -79,7 +92,8 @@ export class HealthNutritionView extends DataView {
             return;
         }
 
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
+        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC')
+            .filter(row => tableName !== 'nutrition_daily' || isLoggedNutritionRow(row));
 
         chartCard.setDateRange(startDate, endDate);
 

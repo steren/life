@@ -265,11 +265,13 @@ export class RawDataView extends DataView {
         const select = this.querySelector('#data-table-select');
         const downloadBtn = this.querySelector('#download-db-btn');
         const optimizeBtn = this.querySelector('#optimize-db-btn');
+        const closeBtn = this.querySelector('#close-db-panel-btn');
         const demoBtn = this.querySelector('#load-demo-btn');
 
         setEnabled(downloadBtn, tables.length > 0);
         setEnabled(optimizeBtn, tables.length > 0 && !dbService.isReadOnlyNewerSchema);
-        setEnabled(demoBtn, tables.length === 0);
+        setEnabled(closeBtn, Boolean(dbService.db));
+        setEnabled(demoBtn, true);
         setEnabled(select, tables.length > 0);
 
         if (tables.length === 0) {

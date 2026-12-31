@@ -347,17 +347,21 @@ export class ChartCard extends HTMLElement {
             const avgSuffix = effectiveInterval === 'monthly'
                 ? '(3m Avg)'
                 : (effectiveInterval === 'weekly' ? '(4w Avg)' : '(7d Avg)');
+            const avgSeries = movingAverages[s.key];
             const avgDataset = {
                 label: `${s.label} ${avgSuffix}`,
-                data: movingAverages[s.key],
+                data: avgSeries,
                 borderColor: resolvedColor,
                 borderWidth: 2,
-                pointRadius: 0,
+                pointRadius: avgSeries.map((val, idx, arr) =>
+                    (val !== null && val !== undefined && arr[idx - 1] == null && arr[idx + 1] == null) ? 3 : 0
+                ),
+                pointBackgroundColor: resolvedColor,
                 pointHoverRadius: 4,
                 tension: 0.4,
                 fill: fill ? (stacked ? true : 'origin') : false,
                 backgroundColor: fill ? this._hexToRgba(resolvedColor, 0.2) : undefined,
-                spanGaps: true,
+                spanGaps: false,
                 order: 2
             };
             if (stacked) avgDataset.stack = 'avg';
@@ -636,6 +640,7 @@ export class ChartCard extends HTMLElement {
                 }
                 if (avgDs) {
                     avgDs.borderColor = resolvedColor;
+                    avgDs.pointBackgroundColor = resolvedColor;
                     if (fill) avgDs.backgroundColor = this._hexToRgba(resolvedColor, 0.2);
                 }
             });

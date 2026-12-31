@@ -252,10 +252,11 @@
             <section class="data-section">
                 <h3>Database</h3>
                 <div class="section-controls">
-                    <button id="open-db-btn" class="secondary-btn">Open Database</button>
-                    <button id="load-demo-btn" class="secondary-btn">Load Demo Database</button>
-                    <button id="download-db-btn" class="secondary-btn">Download Database</button>
-                    <button id="optimize-db-btn" class="secondary-btn">Optimize DB</button>
+                    <button id="open-db-btn" class="secondary-btn" type="button">Open Database</button>
+                    <button id="load-demo-btn" class="secondary-btn" type="button">Load Demo Database</button>
+                    <button id="download-db-btn" class="secondary-btn" type="button">Download Database</button>
+                    <button id="optimize-db-btn" class="secondary-btn" type="button">Optimize DB</button>
+                    <button id="close-db-panel-btn" class="secondary-btn" type="button" data-action="close-db">Close Database</button>
                     <select id="restore-snapshot-select" class="select-input" aria-label="Select snapshot to restore" hidden></select>
                     <button id="restore-snapshot-btn" class="secondary-btn" hidden>Restore Snapshot</button>
                     <input type="file" id="start-db-input" class="file-input" accept=".sqlite,.db,.sqlite3"

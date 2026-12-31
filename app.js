@@ -2,6 +2,7 @@ import { dbService } from './src/db.js';
 import * as dataRepository from './src/services/data-repository.js';
 import { FileStorage } from './src/utils/file-storage.js';
 import { describeDbStatus } from './src/utils/db-status.js';
+import { escapeHtml } from './src/utils/html.js';
 import {
     computeNextStoredScheme,
     metaColorSchemeContent,
@@ -50,6 +51,8 @@ const initialStoredScheme = readStoredScheme();
 const state = {
     // db is now managed by dbService, but we might keep track of loaded status here
     isDbLoaded: false,
+    loadedFileName: null,
+    isDemo: false,
     currentView: null,
     storedScheme: initialStoredScheme,
     theme: resolveActiveScheme({ storedScheme: initialStoredScheme, systemScheme: systemTheme() }),
@@ -178,6 +181,18 @@ function updateStatus() {
 
     statusEl.innerHTML = '';
 
+    const appendCloseBtn = () => {
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'status-close-btn';
+        closeBtn.dataset.action = 'close-db';
+        const targetName = status.fileName || (state.isDemo ? 'demo database' : (state.loadedFileName || 'database'));
+        closeBtn.setAttribute('aria-label', `Close ${targetName}`);
+        closeBtn.title = `Close ${targetName}`;
+        closeBtn.textContent = '×';
+        statusEl.appendChild(closeBtn);
+    };
+
     if (status.state === 'conflict') {
         statusEl.className = 'status-indicator status-unsaved';
         const label = document.createElement('span');
@@ -187,6 +202,7 @@ function updateStatus() {
         button.className = 'btn-small';
         button.textContent = 'Save As';
         statusEl.append(label, button);
+        appendCloseBtn();
         return;
     }
 
@@ -195,6 +211,7 @@ function updateStatus() {
         const label = document.createElement('span');
         label.textContent = `Read-only (newer schema v${dbService.schemaVersion})`;
         statusEl.appendChild(label);
+        appendCloseBtn();
         return;
     }
 
@@ -211,6 +228,7 @@ function updateStatus() {
         const label = document.createElement('span');
         label.textContent = `Saved to ${status.fileName}`;
         statusEl.appendChild(label);
+        appendCloseBtn();
         return;
     }
 
@@ -223,6 +241,18 @@ function updateStatus() {
         button.className = 'btn-small';
         button.textContent = 'Save';
         statusEl.append(label, button);
+        appendCloseBtn();
+        return;
+    }
+
+    if (status.state === 'idle') {
+        statusEl.className = 'status-indicator status-autosaved';
+        const label = document.createElement('span');
+        label.textContent = state.isDemo
+            ? 'Demo database'
+            : (state.loadedFileName ? `${state.loadedFileName} (read-only)` : 'Database loaded');
+        statusEl.appendChild(label);
+        appendCloseBtn();
         return;
     }
 
@@ -249,6 +279,8 @@ async function handleManualSave() {
             await dbService.saveToDisk(handle, { forceOverwrite: true });
             dbService.setFileHandle(handle);
             await dbService.recordHandleDiskMeta(handle);
+            state.isDemo = false;
+            state.loadedFileName = handle.name || state.loadedFileName;
             state.isDirty = false;
             state.pendingDraft = null;
             await clearOpfsWorkingDraft();
@@ -323,6 +355,8 @@ async function loadDatabaseFromHandle(handle) {
         await loadDatabase(file);
         dbService.setFileHandle(handle);
         await dbService.recordHandleDiskMeta(handle);
+        state.loadedFileName = handle.name || file.name || null;
+        state.isDemo = false;
         state.isDirty = false;
         updateStatus();
         // Ensure it's stored (refresh expiry if handled differently in other browsers, but mainly essentially)
@@ -448,6 +482,7 @@ function setupEventListeners() {
     document.addEventListener('change', async (e) => {
         if (e.target && e.target.id === 'start-db-input') {
             const file = e.target.files[0];
+            e.target.value = '';
             if (file) {
                 console.log('File selected:', file.name);
                 await loadDatabase(file);
@@ -457,7 +492,10 @@ function setupEventListeners() {
 
     document.addEventListener('click', async (e) => {
         if (e.target) {
-            if (e.target.id === 'load-demo-btn') {
+            if (e.target.closest('[data-action="close-db"]')) {
+                e.preventDefault();
+                await closeDatabase();
+            } else if (e.target.id === 'load-demo-btn') {
                 e.preventDefault();
                 await loadDemoDatabase();
             } else if (e.target.closest('#auto-save-btn') || e.target.closest('#open-db-btn')) {
@@ -471,7 +509,7 @@ function setupEventListeners() {
             } else if (e.target.id === 'retry-db-btn') {
                 e.preventDefault();
                 await renderView(state.currentView);
-            } else if (e.target.id === 'resume-db-btn') {
+            } else if (e.target.closest('#resume-db-btn')) {
                 e.preventDefault();
                 if (state.pendingHandle) {
                     // Need to request permission here, inside user gesture
@@ -482,10 +520,10 @@ function setupEventListeners() {
                     }
                 }
             } else if (e.target.closest('#forget-db-btn')) {
-                // Handle forget button (icon or wrapper)
+                e.preventDefault();
                 await FileStorage.clear();
                 state.pendingHandle = null;
-                renderView(state.currentView);
+                await renderView(state.currentView);
             } else if (e.target.id === 'manual-save-btn') {
                 e.preventDefault();
                 await handleManualSave();
@@ -656,34 +694,44 @@ async function renderView(viewName) {
     if (!state.isDbLoaded && viewName !== 'data' && viewName !== 'import') {
         if (dbService.db === null) {
             const supportsFileSystem = 'showOpenFilePicker' in window;
+            const hasResume = Boolean(state.pendingHandle);
+            const resumeName = hasResume && state.pendingHandle.name
+                ? state.pendingHandle.name
+                : 'Previous Session';
 
-            let actionButtons = '';
+            const resumeSection = hasResume ? `
+                <div class="resume-row">
+                    <button id="resume-db-btn" type="button" class="primary-btn resume-btn"
+                        title="Resume ${escapeHtml(resumeName)}">
+                        <span class="resume-btn-label">Resume ${escapeHtml(resumeName)}</span>
+                    </button>
+                    <button id="forget-db-btn" type="button" class="icon-btn resume-forget-btn"
+                        aria-label="Forget ${escapeHtml(resumeName)}"
+                        title="Forget ${escapeHtml(resumeName)}">&times;</button>
+                </div>
+                <span class="separator">or</span>
+            ` : '';
 
-            if (state.pendingHandle) {
-                // Show Resume UI
-                actionButtons = `
-                    <div class="resume-container">
-                        <button id="resume-db-btn" class="primary-btn">Resume Session</button>
-                    </div>
-                `;
-            } else {
-                // Show Standard UI
-                actionButtons = `
-                    ${supportsFileSystem ? `
-                        <button id="auto-save-btn" class="primary-btn">Open Database (Auto-Save)</button>
-                        <span class="separator">or</span>
-                    ` : ''}
-                    
-                    <div class="file-input-wrapper">
-                        <input type="file" id="start-db-input" accept=".sqlite,.db,.sqlite3" class="file-input">
-                        <label for="start-db-input" class="secondary-btn">Open Read-Only</label>
-                    </div>
-                    
-                    <div class="welcome-actions">
-                        <button id="load-demo-btn" class="secondary-btn">Load Demo Database</button>
-                    </div>
-                `;
-            }
+            const autoSaveBtnClass = hasResume ? 'secondary-btn' : 'primary-btn';
+            const autoSaveBtnLabel = hasResume ? 'Open Another Database' : 'Open Database (Auto-Save)';
+            const fileInputLabelClass = (!supportsFileSystem && !hasResume) ? 'primary-btn' : 'secondary-btn';
+            const fileInputLabelText = supportsFileSystem
+                ? 'Open Read-Only'
+                : (hasResume ? 'Open Another Database' : 'Open Database');
+
+            const actionButtons = `
+                ${resumeSection}
+                ${supportsFileSystem ? `
+                    <button id="auto-save-btn" type="button" class="${autoSaveBtnClass}">${autoSaveBtnLabel}</button>
+                ` : ''}
+                <div class="file-input-wrapper">
+                    <input type="file" id="start-db-input" accept=".sqlite,.db,.sqlite3" class="file-input">
+                    <label for="start-db-input" class="${fileInputLabelClass}">${fileInputLabelText}</label>
+                </div>
+                <div class="welcome-actions">
+                    <button id="load-demo-btn" type="button" class="secondary-btn">Load Demo Database</button>
+                </div>
+            `;
 
             const draftBanner = state.pendingDraft ? `
                 <div class="resume-container">
@@ -771,13 +819,88 @@ async function renderView(viewName) {
     }
 }
 
-async function loadDatabase(file) {
+async function closeDatabase() {
+    if (!dbService.db || state.isSaving) return;
+
+    if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+    }
+    if (draftSaveTimer) {
+        clearTimeout(draftSaveTimer);
+        draftSaveTimer = null;
+    }
+
+    if (state.isDirty && dbService.fileHandle && !dbService.isReadOnlyNewerSchema && !dbService.hasExternalConflict) {
+        state.isSaving = true;
+        updateStatus();
+        try {
+            const saved = await dbService.saveToDisk();
+            if (saved) {
+                state.isDirty = false;
+                state.lastSavedTime = Date.now();
+            }
+        } catch (err) {
+            console.error('Failed to flush pending changes before close:', err);
+            state.isSaving = false;
+            updateStatus();
+            if (!window.confirm('Could not save pending changes to disk. Close anyway and discard unsaved changes?')) {
+                return;
+            }
+        } finally {
+            state.isSaving = false;
+        }
+    } else if (state.isDirty) {
+        if (!window.confirm('Close database and discard unsaved changes?')) {
+            return;
+        }
+        await clearOpfsWorkingDraft();
+        state.pendingDraft = null;
+    }
+
+    let rememberedHandle = dbService.fileHandle || state.pendingHandle || null;
+    if (!rememberedHandle) {
+        try {
+            rememberedHandle = await FileStorage.get();
+        } catch {
+            rememberedHandle = null;
+        }
+    }
+
+    dbService.setFileHandle(null);
+    dbService.close();
+
+    state.isDbLoaded = false;
+    state.isDirty = false;
+    state.isSaving = false;
+    state.loadedFileName = null;
+    state.isDemo = false;
+    state.pendingHandle = rememberedHandle || null;
+
+    updateStatus();
+    await renderView(state.currentView || 'map');
+}
+
+async function loadDatabase(file, { isDemo = false } = {}) {
     try {
+        if (autoSaveTimer) {
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
+        }
+        if (draftSaveTimer) {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = null;
+        }
+
         const placeholder = document.querySelector('.placeholder-message');
         if (placeholder) placeholder.innerHTML = '<p>Loading database...</p>';
 
+        dbService.setFileHandle(null);
         await dbService.connect(file);
         state.isDbLoaded = true;
+        state.isDemo = Boolean(isDemo);
+        state.loadedFileName = file && file.name ? file.name : null;
+        state.isDirty = false;
         state.pendingDraft = null;
         await clearOpfsWorkingDraft();
         updateStatus(); // Update status on load
@@ -868,7 +991,7 @@ async function loadDemoDatabase() {
         const blob = await response.blob();
         const file = new File([blob], 'demo.sqlite', { type: 'application/x-sqlite3' });
 
-        await loadDatabase(file);
+        await loadDatabase(file, { isDemo: true });
     } catch (err) {
         console.error('Failed to load demo database:', err);
         const placeholder = document.querySelector('.placeholder-message');

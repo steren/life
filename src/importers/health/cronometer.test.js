@@ -113,5 +113,14 @@ describe('CronometerImporter', () => {
         assert.strictEqual(serving.table, 'nutrition_servings');
         assert.strictEqual(serving.data.meal_group, 'Breakfast');
         assert.strictEqual(serving.data.food_name, 'Chobani, Greek Yogurt');
+
+        // Unlogged empty Cronometer diary placeholder rows (all blank nutrients, Completed=false) are dropped
+        const withBlankDay = CSVParser.parse(
+            'Date,Energy (kcal),Fat (g),Carbs (g),Protein (g),Completed\n2025-07-01,,,,false\n2025-07-02,2150,75,230,140,false'
+        );
+        const mappedWithBlank = withBlankDay.map(r => CronometerImporter.mapRow(r).data);
+        const cleaned = CronometerImporter.postProcess({ nutrition_daily: mappedWithBlank });
+        assert.strictEqual(cleaned.nutrition_daily.length, 1);
+        assert.strictEqual(cleaned.nutrition_daily[0].date, '2025-07-02');
     });
 });

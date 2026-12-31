@@ -1,13 +1,28 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
-import { shiftLocalDays } from '../../utils/day-range.js';
+import { formatLocalDate, shiftLocalDays } from '../../utils/day-range.js';
 import { escapeHtml } from '../../utils/html.js';
+
+const ACTIVITY_PAGE_STEP = 60;
+
+function formatActivityDuration(startTs, endTs) {
+    if (!startTs || !endTs || endTs <= startTs) return '';
+    const mins = Math.round((endTs - startTs) / 60000);
+    if (mins <= 0) return '';
+    if (mins >= 60) {
+        const h = Math.floor(mins / 60);
+        const m = mins % 60;
+        return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    }
+    return `${mins} min`;
+}
 
 export class HealthActivityView extends DataView {
     constructor() {
         super();
         this.selectedType = 'All';
+        this.visibleLimit = ACTIVITY_PAGE_STEP;
     }
 
     connectedCallback() {
@@ -16,6 +31,7 @@ export class HealthActivityView extends DataView {
     }
 
     onDateRangeChanged() {
+        this.visibleLimit = ACTIVITY_PAGE_STEP;
         this.render();
     }
 
@@ -28,12 +44,13 @@ export class HealthActivityView extends DataView {
                 <chart-card title="Steps" chart-id="activity-steps-chart"></chart-card>
                 <chart-card title="Active Time (7-day total)" chart-id="activity-active-time-chart"></chart-card>
             </div>
-             <div class="list-container">
+            <div class="list-container">
                 <div class="list-header">
                     <h3>Recent Activities</h3>
                     <div id="activity-filter-container"></div>
                 </div>
                 <ul id="activity-list" class="data-list"></ul>
+                <div id="activity-more-container" class="table-pagination" hidden></div>
             </div>
         `;
 
@@ -97,12 +114,16 @@ export class HealthActivityView extends DataView {
     async renderActivityList(startDate, endDate) {
         const listContainer = this.querySelector('#activity-list');
         const filterContainer = this.querySelector('#activity-filter-container');
+        const moreContainer = this.querySelector('#activity-more-container');
         if (!listContainer) return;
 
-        // 1. Get available activity types for the filter
-        const types = dataRepository.getDistinctValues('steps', 'type');
+        // 1. Get available workout/activity session types (excluding daily step aggregates)
+        const types = dataRepository.getActivityTypes();
+        if (this.selectedType !== 'All' && !types.includes(this.selectedType)) {
+            this.selectedType = 'All';
+        }
 
-        // 2. Render Filter if it doesn't exist or needs update
+        // 2. Render Filter if it doesn't exist yet
         if (filterContainer && filterContainer.innerHTML === '') {
             const select = document.createElement('select');
             select.className = 'select-input';
@@ -112,28 +133,40 @@ export class HealthActivityView extends DataView {
 
             select.addEventListener('change', (e) => {
                 this.selectedType = e.target.value;
-                this.renderActivityList(this.startDate, this.endDate); // Re-render list only
+                this.visibleLimit = ACTIVITY_PAGE_STEP;
+                this.renderActivityList(this.startDate, this.endDate);
             });
             filterContainer.appendChild(select);
         }
 
-        // 3. Fetch Data
-        const data = dataRepository.getSteps({
+        // 3. Fetch session records from `activities` (requesting +1 to detect more pages)
+        const rows = dataRepository.getActivities({
             startDate,
             endDate,
-            type: this.selectedType
+            type: this.selectedType,
+            limit: this.visibleLimit + 1
         });
 
-        if (data.length === 0) {
+        const hasMore = rows.length > this.visibleLimit;
+        const visibleRows = hasMore ? rows.slice(0, this.visibleLimit) : rows;
+
+        if (visibleRows.length === 0) {
             listContainer.innerHTML = '<li>No activities found.</li>';
+            if (moreContainer) {
+                moreContainer.hidden = true;
+                moreContainer.innerHTML = '';
+            }
             return;
         }
 
-        listContainer.innerHTML = data.map(item => {
-            const date = item.date || new Date(item.timestamp).toLocaleDateString();
-            const distance = item.distance_meters ? `${(item.distance_meters / 1000).toFixed(2)} km` : '';
-            const calories = item.calories_kcal ? `${Math.round(item.calories_kcal)} kcal` : '';
-            const type = item.type || 'Walking';
+        listContainer.innerHTML = visibleRows.map(item => {
+            const date = formatLocalDate(item.timestamp);
+            const duration = formatActivityDuration(item.timestamp, item.end_timestamp);
+            const distance = item.distance_meters > 0 ? `${(item.distance_meters / 1000).toFixed(2)} km` : '';
+            const steps = item.steps > 0 ? `${item.steps.toLocaleString()} steps` : '';
+            const calories = item.calories_kcal > 0 ? `${Math.round(item.calories_kcal)} kcal` : '';
+            const hr = item.hr_average_bpm > 0 ? `${item.hr_average_bpm} bpm` : '';
+            const type = item.type || 'Activity';
 
             return `
                 <li class="activity-item">
@@ -142,13 +175,32 @@ export class HealthActivityView extends DataView {
                         <span class="activity-date">${escapeHtml(date)}</span>
                     </div>
                     <div class="activity-details">
-                        ${item.count != null ? `<span>${escapeHtml(item.count.toLocaleString())} steps</span>` : ''}
+                        ${duration ? `<span>${escapeHtml(duration)}</span>` : ''}
                         ${distance ? `<span>${escapeHtml(distance)}</span>` : ''}
+                        ${steps ? `<span>${escapeHtml(steps)}</span>` : ''}
                         ${calories ? `<span>${escapeHtml(calories)}</span>` : ''}
+                        ${hr ? `<span>${escapeHtml(hr)}</span>` : ''}
                     </div>
                 </li>
             `;
         }).join('');
+
+        if (moreContainer) {
+            if (hasMore) {
+                moreContainer.hidden = false;
+                moreContainer.innerHTML = '<button type="button" id="activity-show-more-btn" class="secondary-btn">Show More</button>';
+                const btn = moreContainer.querySelector('#activity-show-more-btn');
+                if (btn) {
+                    btn.addEventListener('click', () => {
+                        this.visibleLimit += ACTIVITY_PAGE_STEP;
+                        this.renderActivityList(this.startDate, this.endDate);
+                    });
+                }
+            } else {
+                moreContainer.hidden = true;
+                moreContainer.innerHTML = '';
+            }
+        }
     }
 
     async createChart(chartId, label, tableName, valueCol, color, startDate, endDate) {

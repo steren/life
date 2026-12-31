@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v8';
+const CACHE_NAME = 'life-dashboard-shell-v10';
 
 const PRECACHE_URLS = [
     './',

@@ -1100,6 +1100,31 @@ chart-card canvas {
     cursor: pointer;
 }
 
+.status-close-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    margin-left: 2px;
+    border: none;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 1.05rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.status-close-btn:hover,
+.status-close-btn:focus-visible {
+    background: var(--hover-surface);
+    color: var(--text-color);
+}
+
 /* Grids for Charts */
 .charts-grid,
 .dashboard-grid {
@@ -2026,8 +2051,8 @@ chart-card canvas {
     flex-direction: column;
     align-items: stretch;
     width: 100%;
-    max-width: 260px;
-    gap: 0.65rem;
+    max-width: 300px;
+    gap: 0.6rem;
     margin-top: 1rem;
 }
 
@@ -2049,6 +2074,34 @@ chart-card canvas {
     align-items: stretch;
     width: 100%;
     gap: 0.5rem;
+}
+
+.resume-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    width: 100%;
+}
+
+.resume-row .resume-btn {
+    flex: 1;
+    min-width: 0;
+    justify-content: center;
+}
+
+.resume-btn-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.resume-row .resume-forget-btn {
+    flex-shrink: 0;
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    font-size: 1.15rem;
+    line-height: 1;
 }
 
 .welcome-controls .file-input-wrapper input[type="file"] {

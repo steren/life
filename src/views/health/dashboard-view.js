@@ -51,13 +51,30 @@ export class HealthDashboardView extends DataView {
 
         const data = await dataRepository.getTimeSeriesData('nutrition_daily', startDate, endDate, 'ASC');
 
-        // Transform data: Calculate calories from macros
-        const transformedData = data.map(row => ({
-            timestamp: row.timestamp,
-            fat_kcal: (row.fat_g || 0) * 9,
-            protein_kcal: (row.protein_g || 0) * 4,
-            carbs_kcal: (row.carbs_g || 0) * 4
-        }));
+        // Transform data: Calculate calories from macros, leaving unlogged placeholder days null
+        const transformedData = data.map(row => {
+            const hasMacro =
+                (row.fat_g !== null && row.fat_g !== undefined) ||
+                (row.protein_g !== null && row.protein_g !== undefined) ||
+                (row.carbs_g !== null && row.carbs_g !== undefined);
+            const isUnlogged = !row.completed && !row.energy_kcal && !row.fat_g && !row.protein_g && !row.carbs_g;
+            if (!hasMacro || isUnlogged) {
+                return {
+                    timestamp: row.timestamp,
+                    note: row.note || null,
+                    fat_kcal: null,
+                    protein_kcal: null,
+                    carbs_kcal: null
+                };
+            }
+            return {
+                timestamp: row.timestamp,
+                note: row.note || null,
+                fat_kcal: (row.fat_g || 0) * 9,
+                protein_kcal: (row.protein_g || 0) * 4,
+                carbs_kcal: (row.carbs_g || 0) * 4
+            };
+        });
 
         chartCard.setDateRange(startDate, endDate);
 
