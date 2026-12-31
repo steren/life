@@ -370,7 +370,8 @@ export class ImportView extends HTMLElement {
             ],
             finance: [
                 { value: 'sfcu', label: 'SFCU' },
-                { value: 'amex', label: 'American Express' }
+                { value: 'amex', label: 'American Express' },
+                { value: 'sg', label: 'Société Générale' }
             ],
             health: [
                 { value: 'cronometer', label: 'Cronometer' },

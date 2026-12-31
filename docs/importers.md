@@ -56,6 +56,14 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
     *   Resolves or creates a `credit` account in `accounts` (`name = 'American Express'`, `type = 'credit'`, `source = 'amex'`) keyed by `Account #` (e.g., `-21004` and supplementary cards like `-21012`), or by account name when `Account #` is absent.
     *   Normalizes fixed-width whitespace runs in `Description` (falling back to `Appears On Your Statement As`), strips Excel-protective single quotes from 18-digit `Reference` IDs (`'32025...'` -> `32025...`) into `transaction_id`, maps `Category` (e.g., `Restaurant-Restaurant`, `Transportation-Taxis & Coach`), auto-detects `MM/DD/YYYY` vs. international `DD/MM/YYYY` dates across the file, and extracts foreign-currency annotations (`Foreign Spend Amount: ...` in `Extended Details`) into `note`.
 
+### Société Générale (SG)
+*   **File Type**: CSV (`;` semicolon-delimited French bank statement export, UTF-8 or Windows-1252)
+*   **Detection**: Automatically skips and captures the leading 6-field SG account summary preamble (`<Account>;<Start>;<End>;<Count>;<BalanceDate>;<Balance> EUR`) and matches headers `Date de l'opération`, `Libellé`, and `Détail de l'écriture` / `Montant de l'opération` (+ optional `Devise`).
+*   **Data Processed**:
+    *   Normalizes 11-digit *Numéro de compte*, 16-digit `="Guichet+Compte"`, 21/23-digit RIB, and 27-character French IBAN identifiers in the preamble to the canonical 11-character French account number so exports across different SG formats link to the same `Société Générale` account in `accounts`.
+    *   Parses French `DD/MM/YYYY` dates, decimal-comma amounts (`-79,87` -> `-7987` cents), and `Devise` (`EUR`), using the untruncated `Détail de l'écriture` merchant description (normalized for trailing padding spaces so overlapping exports deduplicate cleanly) and inferring operation categories (`Card`, `Transfer`, `Direct Debit`, `Bank Fee`, `Check`, `ATM`).
+    *   Reconstructs exact historical running `balance_cents` across newest-first transactions from the preamble's closing balance and records daily + closing balance snapshots into `account_balances`.
+
 ## Health
 
 ### Withings

@@ -162,6 +162,7 @@ export class CSVParser {
         return {
             delimiter,
             headers,
+            preambleRows: headerRowIdx > 0 ? rawRows.slice(0, headerRowIdx) : [],
             totalRows: rows.length,
             sampleRows: rows.slice(0, maxSample),
             rows
@@ -446,38 +447,83 @@ export class CSVParser {
             result.push(obj);
         }
 
+        if (headerRowIdx > 0) {
+            Object.defineProperty(result, 'preambleRows', {
+                value: rows.slice(0, headerRowIdx),
+                enumerable: false
+            });
+        }
+
         return result;
     }
 
     /**
-     * Detects metadata preambles (such as PG&E Green Button `Name,...`, `Address,...`
-     * key-value rows) preceding a wider tabular header row.
+     * Detects metadata preambles — either narrow key-value rows (such as PG&E Green Button
+     * `Name,...`, `Address,...`) preceding a wider header row, or data-valued bank summary
+     * lines (such as Société Générale `<Account>;<Start>;<End>;<Count>;<Date>;<Balance> EUR`)
+     * preceding an alphabetic column header row.
      */
     static _detectHeaderRowIndex(rows) {
+        if (rows.length < 3) return 0;
+
         const countNonEmpty = (r) => {
             let n = r.length;
             while (n > 0 && r[n - 1].trim() === '') n--;
             return n;
         };
 
-        const firstWidth = countNonEmpty(rows[0]);
-        if (firstWidth > 2 || rows.length < 3) return 0;
+        const isDataValueCell = (raw) => {
+            const s = raw.trim();
+            if (!s) return false;
+            if (s.startsWith('="')) return true;
+            if (/^[+-]?\d+(?:[.,]\d+)?$/.test(s)) return true;
+            if (/^\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}$/.test(s)) return true;
+            if (/^[+-]?\d[\d\s.,]*\s*(?:[A-Z]{3}|[$€£¥])$/i.test(s)) return true;
+            return false;
+        };
 
+        const firstWidth = countNonEmpty(rows[0]);
         const scanLimit = Math.min(rows.length - 1, 20);
-        for (let i = 1; i < scanLimit; i++) {
-            const width = countNonEmpty(rows[i]);
-            const nextWidth = countNonEmpty(rows[i + 1]);
-            if (width >= Math.max(4, firstWidth + 2) && nextWidth >= Math.max(3, firstWidth + 1, width - 3)) {
-                const candidate = rows[i].slice(0, width);
-                const looksLikeHeader = candidate.every(cell => {
-                    const s = cell.trim();
-                    return s.length > 0 && !/^[+-]?\d+(?:\.\d+)?$/.test(s);
-                });
-                if (looksLikeHeader) {
-                    return i;
+
+        // Case 1: Narrow key-value preamble (1-2 cells) preceding a wider >=4-column table
+        if (firstWidth <= 2) {
+            for (let i = 1; i < scanLimit; i++) {
+                const width = countNonEmpty(rows[i]);
+                const nextWidth = countNonEmpty(rows[i + 1]);
+                if (width >= Math.max(4, firstWidth + 2) && nextWidth >= Math.max(3, firstWidth + 1, width - 3)) {
+                    const candidate = rows[i].slice(0, width);
+                    const looksLikeHeader = candidate.every(cell => {
+                        const s = cell.trim();
+                        return s.length > 0 && !isDataValueCell(s);
+                    });
+                    if (looksLikeHeader) {
+                        return i;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        // Case 2: Multi-field summary data preamble (e.g. account #, dates, counts, closing balance)
+        const firstCells = rows[0].slice(0, firstWidth);
+        const firstDataCount = firstCells.filter(isDataValueCell).length;
+        if (firstDataCount >= 2) {
+            for (let i = 1; i < scanLimit; i++) {
+                const width = countNonEmpty(rows[i]);
+                const nextWidth = countNonEmpty(rows[i + 1]);
+                if (width >= 3 && nextWidth >= Math.max(3, width - 2)) {
+                    const candidate = rows[i].slice(0, width);
+                    const looksLikeHeader = candidate.every(cell => {
+                        const s = cell.trim();
+                        return s.length > 0 && !isDataValueCell(s);
+                    });
+                    if (looksLikeHeader) {
+                        return i;
+                    }
                 }
             }
         }
+
         return 0;
     }
 }

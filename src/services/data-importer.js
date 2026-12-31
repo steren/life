@@ -4,6 +4,7 @@ import { PgeImporter } from '../importers/energy/pge.js';
 import { TeslaImporter } from '../importers/energy/tesla.js';
 import { SfcuImporter } from '../importers/finance/sfcu.js';
 import { AmexImporter } from '../importers/finance/amex.js';
+import { SgImporter } from '../importers/finance/sg.js';
 import { WithingsImporter } from '../importers/health/withings.js';
 import { CronometerImporter } from '../importers/health/cronometer.js';
 import { GoogleTimelineImporter } from '../importers/location/google-timeline.js';
@@ -53,7 +54,7 @@ function peekTrimmedPrefix(str, maxLen = 24) {
 export class DataImporter {
 
     static importers = [
-        PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, WithingsImporter,
+        PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, SgImporter, WithingsImporter,
         CronometerImporter, GoogleTimelineImporter, FlumeImporter,
         SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter
     ];
@@ -67,7 +68,11 @@ export class DataImporter {
             dive_logs: 'divelog',
             'dive-logs': 'divelog',
             american_express: 'amex',
-            'american-express': 'amex'
+            'american-express': 'amex',
+            societe_generale: 'sg',
+            'societe-generale': 'sg',
+            'société_générale': 'sg',
+            'société-générale': 'sg'
         };
         const targetSource = aliases[normalized] || normalized;
         return this.importers.find(i => i.source === targetSource) || null;
@@ -384,11 +389,11 @@ export class DataImporter {
             }
 
             const touchedAccountIds = new Set();
+            const accountCache = new Map();
             const hasCompanionTransactions = Boolean(itemsByTable['transactions'] && itemsByTable['transactions'].length > 0);
             if (hasCompanionTransactions) {
                 const txItems = itemsByTable['transactions'];
                 const snapshotMap = new Map();
-                const accountCache = new Map();
 
                 for (const tx of txItems) {
                     const cacheKey = `${tx.account_id ?? ''}|${tx.account_name ?? ''}|${tx.account_number ?? ''}|${(tx.currency || 'USD').toUpperCase()}|${tx.source || ''}`;
@@ -437,9 +442,16 @@ export class DataImporter {
                         itemsByTable['account_balances'].push(snap);
                     }
                 }
-            } else if (itemsByTable['account_balances'] && itemsByTable['account_balances'].length > 0) {
-                const accountCache = new Map();
+            }
+
+            if (itemsByTable['account_balances'] && itemsByTable['account_balances'].length > 0) {
                 for (const snap of itemsByTable['account_balances']) {
+                    if (snap.account_id && touchedAccountIds.has(snap.account_id)) {
+                        delete snap.account_number;
+                        delete snap.account_name;
+                        delete snap.account_type;
+                        continue;
+                    }
                     const cacheKey = `${snap.account_id ?? ''}|${snap.account_name ?? ''}|${snap.account_number ?? ''}|${(snap.currency || 'USD').toUpperCase()}|${snap.source || ''}`;
                     let accountId = accountCache.get(cacheKey);
                     if (!accountId) {

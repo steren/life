@@ -14,7 +14,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
    * For incremental updates, check the latest existing date in the database first (`node life.js summary <db_path>` or query `MAX(timestamp)` / `MAX(date)`) and export from that date forward.
    * Always select **CSV**, **JSON**, or **ICS** rather than PDF or XML.
 3. **Device-Only & Asynchronous Exports**:
-   * **Direct Web Downloads** (Cronometer, Google Calendar, PG&E, Flume, SFCU, American Express) finish immediately in the browser.
+   * **Direct Web Downloads** (Cronometer, Google Calendar, PG&E, Flume, SFCU, American Express, Société Générale) finish immediately in the browser.
    * **Asynchronous Archives** (Withings, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
    * **Phone-Only Exports** (Google Timeline, Tesla) must be triggered from the user's mobile device and transferred to the computer.
 4. **Importing into Life**:
@@ -54,6 +54,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 | **Flume** | Web browser (instant) | `https://portal.flumewater.com/dashboard?since=<START_ISO>&until=<END_ISO>&scale=month` | `flume.csv` |
 | **SFCU** | Web browser (instant) | `https://e.sfcu.org/sfcuonline/uux.aspx#/account/<ACCOUNT_ID>` | `AccountHistory.csv` |
 | **American Express** | Web browser (instant) | `https://global.americanexpress.com/activity/search` | `activity.csv` |
+| **Société Générale** | Web browser (instant) | `https://particuliers.sg.fr` | `sg.csv` (`;` CSV) |
 | **Spotify** | Web archive (email `.zip`) | `https://www.spotify.com/account/privacy` | `.zip` (`Streaming_History_Audio_*.json`) |
 | **Twitter / X** | Web archive (delayed `.zip`) | `https://x.com/settings/download_your_data` | `.zip` (`data/tweets.js`, `data/note-tweet.js`) |
 
@@ -151,6 +152,13 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
   2. Select the target card (if the login manages multiple Amex card accounts) and set the **Custom Date Range** (or desired statement range).
   3. Click **Search**, then click the **Download** button/icon above the transactions table.
   4. Select **CSV**, check **Include all additional transaction details** (so `Extended Details`, `Reference`, `Category`, and `Account #` are included), and click **Download** (downloads `activity.csv`).
+
+### Société Générale (SG)
+* **Mode**: Direct web download
+* **Steps**:
+  1. Navigate to `https://particuliers.sg.fr` (pause for the user to sign in with their Code Client, secret keypad, and Sécurité Pass confirmation).
+  2. Open **Comptes** and select the target account.
+  3. Click **Télécharger** / **Exporter les opérations**, select the desired date range, choose **CSV (`;` / Excel)**, and download the `.csv` file.
 
 ---
 

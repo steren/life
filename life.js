@@ -746,7 +746,7 @@ Import Options:
   --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
   --account <name>      Target account name for finance transactions / account_balances --table imports
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
-  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, withings, cronometer, google_timeline, google_calendar, spotify, flume, divelog, twitter)
+  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, divelog, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
   --backup              Copy <db_path> to <db_path>.bak before importing
   --demo                Seed demo accounts and generate 2025 demo notes
