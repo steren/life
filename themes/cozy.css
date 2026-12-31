@@ -329,11 +329,12 @@ input[type="file"]::file-selector-button {
 
 /* Timeline scale markers sit lighter over the content */
 .scale-marker {
-    opacity: 0.55;
+    opacity: 0.82;
     box-shadow: var(--card-shadow);
 }
 
-.scale-marker:hover {
+.scale-marker:hover,
+.scale-marker:focus-visible {
     background: var(--primary-color);
     color: var(--primary-text);
     border-color: var(--primary-color);

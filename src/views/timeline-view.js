@@ -2,7 +2,11 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import '../components/timeline-day.js';
 import { getDaysWindow, toDayKey, parseLocalDate } from '../utils/day-range.js';
-import { estimatePendingHeight } from '../utils/timeline-scroll.js';
+import {
+    estimatePendingHeight,
+    computeMonthMarkers,
+    estimateUnrenderedDateAtOffset
+} from '../utils/timeline-scroll.js';
 
 // Tables feeding the timeline, with the condition qualifying a row as an event.
 const TIMELINE_SOURCES = [
@@ -23,6 +27,9 @@ const TIMELINE_SOURCES = [
 // Days rendered per batch. Further batches load as the user scrolls down.
 const DAYS_PER_CHUNK = 10;
 
+// Maximum days loaded synchronously per frame when jumping far down the timeline via a month chip.
+const MAX_JUMP_DAYS_PER_FRAME = 120;
+
 // How close to the end of the timeline the user must scroll to trigger the next batch.
 const LOAD_MORE_MARGIN_PX = 600;
 
@@ -35,6 +42,8 @@ export class TimelineView extends DataView {
         this.sentinel = null;
         this.sentinelObserver = null;
         this.spacer = null;
+        this._resizeObserver = null;
+        this._loadGen = 0;
     }
 
     connectedCallback() {
@@ -58,7 +67,9 @@ export class TimelineView extends DataView {
         const content = this.querySelector('#timeline-content');
         if (!content) return;
 
+        const loadGen = ++this._loadGen;
         await this.showLoading();
+        if (loadGen !== this._loadGen || !this.isConnected) return;
 
         try {
             this.teardownSentinel();
@@ -79,29 +90,33 @@ export class TimelineView extends DataView {
             if (this.days.length === 0) {
                 content.innerHTML = '<div class="no-data">No events found for this period.</div>';
                 this.updateStats();
-                this.updateScale([]); // Clear scale
+                this.updateScale();
                 return;
             }
 
             this.setupSentinel(content);
             this.loadNextChunk();
         } finally {
-            this.hideLoading();
+            if (loadGen === this._loadGen) {
+                this.hideLoading();
+            }
         }
     }
 
     /**
-     * Renders the next batch of days, reading only the events those days need.
+     * Appends up to `count` unrendered days into `#timeline-content` in one SQL window read.
+     * @param {number} count
+     * @returns {number} number of day keys consumed from `this.days`
      */
-    loadNextChunk() {
-        if (this.isLoadingChunk || this.loadedDays >= this.days.length) return;
+    appendDaysBatch(count = DAYS_PER_CHUNK) {
+        if (this.isLoadingChunk || this.loadedDays >= this.days.length) return 0;
 
         const content = this.querySelector('#timeline-content');
-        if (!content) return;
+        if (!content) return 0;
 
         this.isLoadingChunk = true;
         try {
-            const chunkDays = this.days.slice(this.loadedDays, this.loadedDays + DAYS_PER_CHUNK);
+            const chunkDays = this.days.slice(this.loadedDays, this.loadedDays + count);
             const eventsByDay = this.fetchEvents(chunkDays);
 
             chunkDays.forEach(dateStr => {
@@ -111,7 +126,7 @@ export class TimelineView extends DataView {
                 dayEvents.sort((a, b) => b.timestamp - a.timestamp);
 
                 const dayEl = document.createElement('timeline-day');
-                dayEl.dataset.date = dateStr; // Set dataset for query
+                dayEl.dataset.date = dateStr;
                 dayEl.data = { date: dateStr, events: dayEvents };
                 content.insertBefore(dayEl, this.sentinel);
             });
@@ -120,15 +135,100 @@ export class TimelineView extends DataView {
             this.updateStats();
 
             if (this.loadedDays >= this.days.length) this.teardownSentinel();
+            return chunkDays.length;
         } finally {
             this.isLoadingChunk = false;
         }
+    }
+
+    /**
+     * Renders the next batch of days, reading only the events those days need,
+     * and refreshes both the virtualized spacer and month jump chips immediately.
+     */
+    loadNextChunk() {
+        const added = this.appendDaysBatch(DAYS_PER_CHUNK);
+        if (added === 0) return;
+
+        this.updateSpacer();
+        this.updateScale();
 
         requestAnimationFrame(() => {
+            if (!this.isConnected) return;
             this.updateSpacer();
-            this.updateScale(this.days.slice(0, this.loadedDays));
+            this.updateScale();
             // The batch may not fill the viewport: keep loading until it does.
             this.loadMoreIfSentinelVisible();
+        });
+    }
+
+    /**
+     * Jumps to a target month's topmost day (`dateStr`), rendering any intermediate
+     * unrendered batches first so the user lands directly on the real `<timeline-day>` card.
+     * @param {string} dateStr
+     */
+    async jumpToDate(dateStr) {
+        const container = this.getScrollContainer();
+        const content = this.querySelector('#timeline-content');
+        if (!container || !content || !dateStr) return;
+
+        const targetIndex = this.days.indexOf(dateStr);
+        if (targetIndex === -1) return;
+
+        const desiredLoaded = Math.min(this.days.length, targetIndex + DAYS_PER_CHUNK);
+        const needToLoad = desiredLoaded - this.loadedDays;
+        const loadedNewChunks = needToLoad > 0;
+        const loadGen = this._loadGen;
+
+        if (needToLoad > MAX_JUMP_DAYS_PER_FRAME) {
+            await this.showLoading();
+        }
+
+        try {
+            while (this.loadedDays < desiredLoaded) {
+                if (loadGen !== this._loadGen || !this.isConnected) return;
+                const step = Math.min(MAX_JUMP_DAYS_PER_FRAME, desiredLoaded - this.loadedDays);
+                const added = this.appendDaysBatch(step);
+                if (added === 0) break;
+                if (this.loadedDays < desiredLoaded) {
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                }
+            }
+        } finally {
+            if (needToLoad > MAX_JUMP_DAYS_PER_FRAME && loadGen === this._loadGen) {
+                this.hideLoading();
+            }
+        }
+
+        if (loadGen !== this._loadGen || !this.isConnected) return;
+
+        this.updateSpacer();
+        this.updateScale();
+
+        let targetEl = content.querySelector(`timeline-day[data-date="${dateStr}"]`);
+        if (!targetEl) {
+            for (let i = targetIndex; i < this.loadedDays; i++) {
+                const fallbackEl = content.querySelector(`timeline-day[data-date="${this.days[i]}"]`);
+                if (fallbackEl) {
+                    targetEl = fallbackEl;
+                    break;
+                }
+            }
+        }
+        if (!targetEl) return;
+
+        const containerRect = container.getBoundingClientRect();
+        const dayRect = targetEl.getBoundingClientRect();
+        const targetTop = Math.max(0, dayRect.top - containerRect.top + container.scrollTop - 8);
+
+        const prefersReducedMotion = typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const distance = Math.abs(targetTop - container.scrollTop);
+        const useSmooth = !loadedNewChunks && !prefersReducedMotion && distance <= container.clientHeight * 4;
+
+        container.scrollTo({
+            top: targetTop,
+            behavior: useSmooth ? 'smooth' : 'auto'
         });
     }
 
@@ -637,78 +737,66 @@ export class TimelineView extends DataView {
         }
     }
 
-    updateScale(sortedDays) {
+    updateScale() {
         const scaleEl = this.querySelector('#timeline-scale');
         const container = this.getScrollContainer();
         const content = this.querySelector('#timeline-content');
 
-        if (!scaleEl || !container || !content || !sortedDays || sortedDays.length === 0) return;
-
+        if (!scaleEl) return;
         scaleEl.innerHTML = '';
 
-        // Determine granularity
-        const monthsSeen = new Set();
-        const markers = [];
+        if (!container || !content || !this.days || this.days.length === 0) return;
 
-        const days = Array.from(content.children).filter(el => el.tagName === 'TIMELINE-DAY');
-        if (days.length === 0) return;
+        const dayEls = Array.from(content.children).filter(el => el.tagName === 'TIMELINE-DAY');
+        if (dayEls.length === 0) return;
+
+        const containerRect = container.getBoundingClientRect();
+        // Keep the fixed scale rail aligned below the header even when the header wraps onto two rows
+        scaleEl.style.top = `${Math.max(0, Math.round(containerRect.top))}px`;
 
         const totalHeight = container.scrollHeight;
         const viewHeight = container.clientHeight;
-        const containerRect = container.getBoundingClientRect();
+        if (totalHeight <= viewHeight || viewHeight <= 0) return;
 
-        if (totalHeight <= viewHeight) return; // No scrolling needed
+        const renderedOffsetsByDate = new Map();
+        for (const dayEl of dayEls) {
+            const dateStr = dayEl.dataset.date;
+            if (!dateStr) continue;
+            const dayRect = dayEl.getBoundingClientRect();
+            renderedOffsetsByDate.set(dateStr, dayRect.top - containerRect.top + container.scrollTop);
+        }
 
-        days.forEach(day => {
-            const dateStr = day.dataset.date;
-            if (!dateStr) return;
-            const d = parseLocalDate(dateStr);
-            const monthKey = `${d.getFullYear()}-${d.getMonth()}`; // Unique month
-            const label = d.toLocaleDateString(undefined, { month: 'short', year: '2-digit' }); // "Jan 24"
+        const firstRect = dayEls[0].getBoundingClientRect();
+        const lastRect = dayEls[dayEls.length - 1].getBoundingClientRect();
+        const firstTop = firstRect.top - containerRect.top + container.scrollTop;
+        const renderedBottom = lastRect.bottom - containerRect.top + container.scrollTop;
 
-            if (!monthsSeen.has(monthKey)) {
-                monthsSeen.add(monthKey);
-
-                // Calculate position relative to container content top
-                const dayRect = day.getBoundingClientRect();
-                const top = dayRect.top - containerRect.top + container.scrollTop;
-
-                // Map content position (0 to totalHeight) to Viewport Height (0 to viewHeight)
-                // Clamp inside [3%, 97%] so top/bottom markers are never clipped
-                const pct = Math.min(97, Math.max(3, (top / totalHeight) * 100));
-
-                const marker = document.createElement('div');
-                marker.className = 'scale-marker';
-                marker.textContent = label;
-                marker.style.top = `${pct}%`;
-                marker.title = `Jump to ${label}`;
-
-                marker.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    container.scrollTo({ top: top, behavior: 'smooth' });
-                });
-
-                markers.push(marker);
-            }
+        const markers = computeMonthMarkers({
+            days: this.days,
+            loadedDays: this.loadedDays,
+            renderedOffsetsByDate,
+            firstTop,
+            renderedBottom,
+            totalHeight,
+            viewHeight
         });
 
-        // Filter overlapping markers?
-        // Simple collision detection
-        const sortedMarkers = markers.sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top));
+        for (const item of markers) {
+            const marker = document.createElement('button');
+            marker.type = 'button';
+            marker.className = 'scale-marker';
+            marker.textContent = item.label;
+            marker.style.top = `${item.pct}%`;
+            marker.title = `Jump to ${item.label}`;
+            marker.setAttribute('aria-label', `Jump to ${item.label}`);
 
-        let lastTop = -100;
-        sortedMarkers.forEach(m => {
-            const top = parseFloat(m.style.top); // is %
-            // Assume each marker is approx 5% height? or 20px.
-            // 20px in % depends on viewHeight.
-            const pxHeight = 25;
-            const pxPct = (pxHeight / viewHeight) * 100;
+            marker.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.jumpToDate(item.date);
+            });
 
-            if (top - lastTop > pxPct) {
-                scaleEl.appendChild(m);
-                lastTop = top;
-            }
-        });
+            scaleEl.appendChild(marker);
+        }
     }
 
     setupScrollListeners() {
@@ -719,6 +807,10 @@ export class TimelineView extends DataView {
             container.removeEventListener('scroll', this._scrollHandler);
             window.removeEventListener('pointermove', this._mouseMoveHandler, true);
         }
+        if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
+        }
 
         this._scrollHandler = this.handleScroll.bind(this);
         this._mouseMoveHandler = this.handleMouseMove.bind(this);
@@ -726,6 +818,14 @@ export class TimelineView extends DataView {
         container.addEventListener('scroll', this._scrollHandler, { passive: true });
         // Use capture: true to attempt to catch events before they are swallowed
         window.addEventListener('pointermove', this._mouseMoveHandler, { passive: true, capture: true });
+
+        if (typeof ResizeObserver === 'function') {
+            this._resizeObserver = new ResizeObserver(() => {
+                if (!this.isConnected) return;
+                this.updateScale();
+            });
+            this._resizeObserver.observe(container);
+        }
     }
 
     disconnectedCallback() {
@@ -736,6 +836,11 @@ export class TimelineView extends DataView {
         if (this._mouseMoveHandler) {
             window.removeEventListener('pointermove', this._mouseMoveHandler, true);
         }
+        if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
+        }
+        clearTimeout(this._scrollTimeout);
         this.teardownSentinel();
         super.disconnectedCallback();
     }
@@ -855,9 +960,21 @@ export class TimelineView extends DataView {
         const firstRect = days[0].getBoundingClientRect();
         if (clientY < firstRect.top) return days[0].dataset.date;
 
-        // If below last element
+        // If below last rendered element, estimate date across the virtualized spacer
         const lastRect = days[days.length - 1].getBoundingClientRect();
-        if (clientY > lastRect.bottom) return days[days.length - 1].dataset.date;
+        if (clientY > lastRect.bottom) {
+            if (this.spacer && this.loadedDays < this.days.length) {
+                const spacerHeight = this.spacer.offsetHeight;
+                const estimated = estimateUnrenderedDateAtOffset({
+                    days: this.days,
+                    loadedDays: this.loadedDays,
+                    offsetBelowRendered: clientY - lastRect.bottom,
+                    spacerHeight
+                });
+                if (estimated) return estimated;
+            }
+            return days[days.length - 1].dataset.date;
+        }
 
         // If in between elements, find the one "above" the cursor (since we read top-down)
         // Iterate backwards to find first element whose bottom is above clientY?
