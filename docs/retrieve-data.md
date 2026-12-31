@@ -18,11 +18,27 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
    * **Asynchronous Archives** (Withings, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
    * **Phone-Only Exports** (Google Timeline, Tesla) must be triggered from the user's mobile device and transferred to the computer.
 4. **Importing into Life**:
-   * **CLI**:
+   * **CLI (Built-in Provider Files / `.zip` Archives / Folders)**:
      ```bash
      node life.js import <db_path> <file_or_folder_path> --skip-unchanged --backup
      ```
-   * **Web UI**: Navigate to `#/import`, leave **Type** and **Provider** set to `(Auto-detect)`, check **Skip unchanged files**, and select the downloaded file(s), folder, or `.zip` archive.
+   * **CLI Direct CSV Push (`--table`, for Agents Pushing Scraped / API / Spreadsheet Data)**:
+     When pushing data from an unsupported service, custom spreadsheet, API response, or scraped table, inspect the target table schema with `node life.js schema [table_name]` and import CSV/TSV from a file or directly over `stdin` (`-`):
+     ```bash
+     # 1. Discover all 21 target tables or exact columns + unit-conversion helpers for a table:
+     node life.js schema
+     node life.js schema transactions
+
+     # 2. Push CSV rows directly via stdin (-) or a .csv/.tsv file:
+     node life.js import <db_path> - --table transactions --account "Amex Gold" --currency USD --source amex --backup <<'CSV'
+     timestamp,description,amount_cents,category,note
+     2026-04-10,BLUE BOTTLE COFFEE,-675,Dining,Morning espresso
+     CSV
+
+     # Or map existing third-party CSV column names without rewriting the file:
+     node life.js import <db_path> amex.csv --table transactions --account "Amex" --source amex --map "Amount=_amount_major_inverted" --backup
+     ```
+   * **Web UI**: Navigate to `#/import`, leave **Type** and **Provider** set to `(Auto-detect)`, check **Skip unchanged files**, and select the downloaded file(s), folder, or `.zip` archive — or copy cells directly from Google Sheets / CSV and press `Ctrl+V` / `⌘V` (or click **Paste Sheet / CSV…**) to map and import without downloading a file first.
 
 ## Quick Reference
 
@@ -65,7 +81,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 * **Mode**: Spreadsheet export
 * **Steps**:
   1. Open the user's dive log spreadsheet (e.g., in Google Sheets).
-  2. Export as CSV (**File** > **Download** > **Comma Separated Values (.csv)**), preserving headers (`Number`, `Spot`, `City`, `Region`, `Country`, `Date`, `Type`, `Depth (m)`, `Time (min)`, `Observations`, `Center`, `# divers`, `Divers`, `Température surface`, `Température fond`, etc.).
+  2. Either select all rows (`Ctrl+A` / `⌘A`), copy (`Ctrl+C` / `⌘C`), and paste (`Ctrl+V` / `⌘V`) directly into `#/import`, or export as CSV (**File** > **Download** > **Comma Separated Values (.csv)**), preserving headers (`Number`, `Spot`, `City`, `Region`, `Country`, `Date`, `Type`, `Depth (m)`, `Time (min)`, `Observations`, `Center`, `# divers`, `Divers`, `Température surface`, `Température fond`, etc.).
 
 ---
 

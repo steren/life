@@ -122,9 +122,11 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                         'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
                         [sha256]
                     );
-                    const forcedSource = importOpts.provider
-                        ? DataImporter.resolveProvider(importOpts.provider)?.source
-                        : null;
+                    const forcedSource = importOpts.customMapping
+                        ? (String(importOpts.customMapping.source || 'custom_csv').trim() || 'custom_csv')
+                        : (importOpts.provider
+                            ? DataImporter.resolveProvider(importOpts.provider)?.source
+                            : null);
                     if (prior.length > 0 && (!forcedSource || prior[0].provider === forcedSource)) {
                         result = {
                             success: 0,

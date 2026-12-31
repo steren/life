@@ -11,6 +11,7 @@ import { SpotifyImporter } from '../importers/music/spotify.js';
 import { DiveLogImporter } from '../importers/health/dive-logs.js';
 import { TwitterImporter } from '../importers/social/twitter.js';
 import { GoogleCalendarImporter } from '../importers/calendar/google-calendar.js';
+import { mapCustomCsvRows } from '../utils/custom-csv-mapper.js';
 import { ICSParser } from '../utils/ics-parser.js';
 import { parseLocalDate } from '../utils/day-range.js';
 
@@ -21,7 +22,7 @@ const INSTANT_UNIQUE_TABLES = [
     'activities', 'account_balances'
 ];
 const COMPLEX_KEY_TABLES = [
-    'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
+    'accounts', 'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
 ];
 
 export async function computeSha256Hex(content) {
@@ -76,6 +77,60 @@ export class DataImporter {
     static async parseAndMap(filename, content, options = {}) {
         const sha256 = options.precomputedSha256 || await computeSha256Hex(options.utf8Bytes || content);
 
+        if (options.customMapping) {
+            let parsedCsv;
+            try {
+                parsedCsv = CSVParser.parseForMapping(content, {
+                    delimiter: options.customMapping.delimiter || 'auto'
+                });
+            } catch (e) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 0,
+                        errors: 1,
+                        reason: 'parse_error',
+                        message: 'Failed to parse CSV: ' + e.message
+                    }
+                };
+            }
+
+            if (!parsedCsv.rows || parsedCsv.rows.length === 0) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 0,
+                        errors: 0,
+                        reason: 'empty',
+                        message: 'CSV file has no data rows.'
+                    }
+                };
+            }
+
+            const mapped = mapCustomCsvRows(parsedCsv.rows, options.customMapping);
+            if (mapped.items.length === 0) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 0,
+                        errors: mapped.errorCount,
+                        reason: 'no_items',
+                        importerName: 'CustomCsvMapper',
+                        importerSource: mapped.source,
+                        message: 'No valid rows matched the selected column mapping.'
+                    }
+                };
+            }
+
+            return {
+                importerName: 'CustomCsvMapper',
+                importerSource: mapped.source,
+                sha256,
+                itemsByTable: { [mapped.table]: mapped.items },
+                errorCount: mapped.errorCount
+            };
+        }
+
         let rows;
         let jsonData;
         const parseContent = content;
@@ -104,11 +159,13 @@ export class DataImporter {
                     jsonData = JSON.parse(parseContent);
                     isJson = true;
                 } catch {
-                    rows = CSVParser.parse(parseContent);
+                    const delim = CSVParser.detectDelimiter(parseContent);
+                    rows = CSVParser.parse(parseContent, { delimiter: delim });
                     isJson = false;
                 }
             } else {
-                rows = CSVParser.parse(parseContent);
+                const delim = CSVParser.detectDelimiter(parseContent);
+                rows = CSVParser.parse(parseContent, { delimiter: delim });
                 isJson = false;
             }
         } catch (e) {
@@ -254,7 +311,10 @@ export class DataImporter {
                 'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
                 [sha256]
             );
-            if (prior.length > 0 && (!options.provider || prior[0].provider === this.resolveProvider(options.provider)?.source)) {
+            const expectedSource = options.customMapping
+                ? (String(options.customMapping.source || 'custom_csv').trim() || 'custom_csv')
+                : (options.provider ? this.resolveProvider(options.provider)?.source : null);
+            if (prior.length > 0 && (!expectedSource || prior[0].provider === expectedSource)) {
                 return {
                     success: 0,
                     skipped: 1,
@@ -291,7 +351,10 @@ export class DataImporter {
                 'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
                 [sha256]
             );
-            if (prior.length > 0 && (!options.provider || prior[0].provider === this.resolveProvider(options.provider)?.source)) {
+            const expectedSource = options.customMapping
+                ? (String(options.customMapping.source || 'custom_csv').trim() || 'custom_csv')
+                : (options.provider ? this.resolveProvider(options.provider)?.source : null);
+            if (prior.length > 0 && (!expectedSource || prior[0].provider === expectedSource)) {
                 return {
                     success: 0,
                     skipped: 1,
@@ -318,13 +381,14 @@ export class DataImporter {
             }
 
             const touchedAccountIds = new Set();
-            if (itemsByTable['transactions'] && itemsByTable['transactions'].length > 0) {
+            const hasCompanionTransactions = Boolean(itemsByTable['transactions'] && itemsByTable['transactions'].length > 0);
+            if (hasCompanionTransactions) {
                 const txItems = itemsByTable['transactions'];
                 const snapshotMap = new Map();
                 const accountCache = new Map();
 
                 for (const tx of txItems) {
-                    const cacheKey = `${tx.account_id ?? ''}|${tx.account_number ?? ''}|${(tx.currency || 'USD').toUpperCase()}|${tx.source || ''}`;
+                    const cacheKey = `${tx.account_id ?? ''}|${tx.account_name ?? ''}|${tx.account_number ?? ''}|${(tx.currency || 'USD').toUpperCase()}|${tx.source || ''}`;
                     let accountId = accountCache.get(cacheKey);
                     if (!accountId) {
                         accountId = this.resolveAccountForTransaction(tx, batchId);
@@ -332,6 +396,7 @@ export class DataImporter {
                     }
                     tx.account_id = accountId;
                     delete tx.account_number;
+                    delete tx.account_name;
                     touchedAccountIds.add(accountId);
                 }
 
@@ -368,6 +433,20 @@ export class DataImporter {
                         itemsByTable['account_balances'].push(snap);
                     }
                 }
+            } else if (itemsByTable['account_balances'] && itemsByTable['account_balances'].length > 0) {
+                const accountCache = new Map();
+                for (const snap of itemsByTable['account_balances']) {
+                    const cacheKey = `${snap.account_id ?? ''}|${snap.account_name ?? ''}|${snap.account_number ?? ''}|${(snap.currency || 'USD').toUpperCase()}|${snap.source || ''}`;
+                    let accountId = accountCache.get(cacheKey);
+                    if (!accountId) {
+                        accountId = this.resolveAccountForTransaction(snap, batchId);
+                        accountCache.set(cacheKey, accountId);
+                    }
+                    snap.account_id = accountId;
+                    delete snap.account_number;
+                    delete snap.account_name;
+                    touchedAccountIds.add(snap.account_id);
+                }
             }
 
             const calendarUidCounts = new Map();
@@ -381,7 +460,9 @@ export class DataImporter {
 
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
-                if (list && tbl !== 'account_balances') totalCandidateRows += list.length;
+                if (list && (tbl !== 'account_balances' || !hasCompanionTransactions)) {
+                    totalCandidateRows += list.length;
+                }
             }
             const onRowProgress = typeof options.onRowProgress === 'function' ? options.onRowProgress : null;
             const yieldEveryRows = Number(options.yieldEveryRows) > 0 ? Number(options.yieldEveryRows) : 0;
@@ -520,7 +601,7 @@ export class DataImporter {
 
                             if (existingEntry) {
                                 await this.update(table, existingEntry.id, data, options, existingEntry, scope);
-                                if (table !== 'account_balances') successCount++;
+                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
                             } else {
                                 const needId = tracker.strictUnique && duplicateKeys.has(key);
                                 const newId = await this.insert(table, data, scope, {
@@ -530,7 +611,7 @@ export class DataImporter {
                                 if (needId && newId) {
                                     tracker.entries = [{ id: newId, note: data.note ?? null, source: data.source ?? null }];
                                 }
-                                if (table !== 'account_balances') successCount++;
+                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
                             }
                         } else {
                             const uniqueKey = this.buildUniqueKey(table, data);
@@ -538,7 +619,7 @@ export class DataImporter {
 
                             if (existingEntry) {
                                 await this.update(table, existingEntry.id, data, options, existingEntry, scope);
-                                if (table !== 'account_balances') successCount++;
+                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
                             } else {
                                 const needId = duplicateKeys.has(uniqueKey);
                                 const newId = await this.insert(table, data, scope, {
@@ -548,7 +629,7 @@ export class DataImporter {
                                 if (needId && newId) {
                                     existingMap.set(uniqueKey, { id: newId, note: data.note ?? null, source: data.source ?? null });
                                 }
-                                if (table !== 'account_balances') successCount++;
+                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
                             }
                         }
                     } catch (err) {
@@ -556,7 +637,7 @@ export class DataImporter {
                         errorCount++;
                     }
 
-                    if (table !== 'account_balances') {
+                    if (table !== 'account_balances' || !hasCompanionTransactions) {
                         processedRowCounter++;
                         if (onRowProgress && (processedRowCounter % 5000 === 0 || processedRowCounter === totalCandidateRows)) {
                             onRowProgress(processedRowCounter, totalCandidateRows);
@@ -637,11 +718,32 @@ export class DataImporter {
 
     static resolveAccountForTransaction(tx, batchId = null) {
         if (tx.account_id) {
-            return tx.account_id;
+            const existingById = dbService.query('SELECT id FROM accounts WHERE id = ? LIMIT 1', [tx.account_id]);
+            if (existingById.length > 0) {
+                return existingById[0].id;
+            }
         }
 
+        const acctName = tx.account_name ? String(tx.account_name).trim() : '';
         const acctNum = tx.account_number || null;
         const src = tx.source || '';
+        const txCurrency = (tx.currency || 'USD').toUpperCase();
+
+        if (acctName && !acctNum) {
+            const byName = dbService.query(
+                'SELECT id FROM accounts WHERE LOWER(name) = LOWER(?) ORDER BY id ASC LIMIT 1',
+                [acctName]
+            );
+            if (byName.length > 0) {
+                return byName[0].id;
+            }
+            dbService.query(
+                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
+                [acctName, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
+            );
+            const created = dbService.query('SELECT last_insert_rowid() AS id');
+            return created[0].id;
+        }
 
         if (acctNum) {
             const existing = dbService.query(
@@ -652,16 +754,15 @@ export class DataImporter {
                 return existing[0].id;
             }
 
-            const label = src ? `${src.toUpperCase()} ${acctNum}` : `Account ${acctNum}`;
+            const label = acctName || (src ? `${src.toUpperCase()} ${acctNum}` : `Account ${acctNum}`);
             dbService.query(
                 'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [label, acctNum, 'checking', tx.currency || 'USD', tx.balance_cents ?? 0, batchId, tx.source || null]
+                [label, acctNum, 'checking', txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
             );
             const created = dbService.query('SELECT last_insert_rowid() AS id');
             return created[0].id;
         }
 
-        const txCurrency = (tx.currency || 'USD').toUpperCase();
         const fallback = dbService.query(
             `SELECT id FROM accounts WHERE UPPER(IFNULL(currency, 'USD')) = ? ORDER BY CASE WHEN IFNULL(source, '') = ? THEN 0 ELSE 1 END, id ASC LIMIT 1`,
             [txCurrency, src]
@@ -707,6 +808,7 @@ export class DataImporter {
     }
 
     static isStrictUniqueComplexRow(table, data) {
+        if (table === 'accounts') return true;
         if (table === 'transactions') return Boolean(data.transaction_id);
         if (table === 'dives') return data.dive_number !== null && data.dive_number !== undefined;
         if (table === 'posts') return Boolean(data.post_id);
@@ -770,6 +872,21 @@ export class DataImporter {
      * avoid N+1 per-row SELECTs.
      */
     static _prefetchComplexBatch(table, items) {
+        if (table === 'accounts') {
+            const byKey = new Map();
+            const rows = dbService.query('SELECT id, name, account_number, source, note FROM accounts ORDER BY id ASC');
+            for (const row of rows) {
+                const entry = { id: row.id, note: row.note ?? null, source: row.source ?? null };
+                const primaryKey = `accounts|${this.buildKey('accounts', row)}`;
+                if (!byKey.has(primaryKey)) byKey.set(primaryKey, []);
+                byKey.get(primaryKey).push(entry);
+            }
+            return {
+                byKey,
+                coversAllForRow: () => true
+            };
+        }
+
         let minTime = Infinity;
         let maxTime = -Infinity;
         for (const item of items) {
@@ -844,7 +961,12 @@ export class DataImporter {
 
     static buildKey(table, data) {
         const src = data.source ?? '';
-        if (table === 'transactions') {
+        if (table === 'accounts') {
+            if (data.account_number) {
+                return `num|${data.account_number}|${src}`;
+            }
+            return `name|${String(data.name ?? '').trim().toLowerCase()}|${src}`;
+        } else if (table === 'transactions') {
             if (data.transaction_id) {
                 return `txid|${data.account_id ?? ''}|${data.transaction_id}|${src}`;
             }
@@ -873,7 +995,19 @@ export class DataImporter {
         const execQuery = (sql, params) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
         const src = data.source ?? '';
         let result = [];
-        if (table === 'transactions') {
+        if (table === 'accounts') {
+            if (data.account_number) {
+                result = execQuery(
+                    "SELECT id, note, source FROM accounts WHERE account_number = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.account_number, src]
+                );
+            } else {
+                result = execQuery(
+                    "SELECT id, note, source FROM accounts WHERE account_number IS NULL AND LOWER(name) = LOWER(?) AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.name ?? '', src]
+                );
+            }
+        } else if (table === 'transactions') {
             if (data.transaction_id) {
                 result = execQuery(
                     "SELECT id, note, source FROM transactions WHERE account_id IS ? AND transaction_id = ? AND IFNULL(source, '') = ? ORDER BY id",
@@ -1086,6 +1220,20 @@ export class DataImporter {
                 'INSERT INTO gas_daily (date, usage_therms, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?)',
                 [data.date, data.usage_therms ?? 0, data.cost_usd ?? 0, batchId, data.source, data.note || null]
             );
+        } else if (table === 'accounts') {
+            execRun(
+                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.name,
+                    data.account_number || null,
+                    data.type || 'checking',
+                    (data.currency || 'USD').toUpperCase(),
+                    data.balance_cents ?? 0,
+                    batchId,
+                    data.source ?? null,
+                    data.note || null
+                ]
+            );
         } else if (table === 'account_balances') {
             execRun(
                 'INSERT INTO account_balances (timestamp, account_id, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
@@ -1112,7 +1260,7 @@ export class DataImporter {
         } else if (table === 'steps') {
             execRun(
                 'INSERT INTO steps (date, count, type, distance_meters, calories_kcal, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [data.date, data.count ?? null, data.type, data.distance_meters ?? null, data.calories_kcal ?? null, batchId, data.source, data.note || null]
+                [data.date, data.count ?? null, data.type ?? null, data.distance_meters ?? null, data.calories_kcal ?? null, batchId, data.source, data.note || null]
             );
         } else if (table === 'weight') {
             execRun(
@@ -1305,21 +1453,21 @@ export class DataImporter {
                 'INSERT INTO dives (timestamp, dive_number, spot, city, region, country, lat, lng, max_depth_meters, duration_minutes, bottom_temp_c, surface_temp_c, dive_type, center, divers, total_divers, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
-                    data.dive_number,
-                    data.spot,
-                    data.city,
-                    data.region,
-                    data.country,
+                    data.dive_number ?? null,
+                    data.spot ?? null,
+                    data.city ?? null,
+                    data.region ?? null,
+                    data.country ?? null,
                     data.lat ?? null,
                     data.lng ?? null,
-                    data.max_depth_meters,
-                    data.duration_minutes,
+                    data.max_depth_meters ?? null,
+                    data.duration_minutes ?? null,
                     data.bottom_temp_c ?? null,
                     data.surface_temp_c ?? null,
-                    data.dive_type,
-                    data.center,
-                    data.divers,
-                    data.total_divers,
+                    data.dive_type ?? null,
+                    data.center ?? null,
+                    data.divers ?? null,
+                    data.total_divers ?? null,
                     data.tz_offset_minutes ?? null,
                     data.extra_json || null,
                     batchId,

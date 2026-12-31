@@ -1398,6 +1398,55 @@ chart-card canvas {
     margin-top: 0.55rem;
 }
 
+.inline-kbd {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 1px 5px;
+    border-radius: calc(var(--radius) * 0.65);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--surface-muted);
+    color: var(--text-color);
+}
+
+.paste-csv-area {
+    margin-top: 1rem;
+}
+
+.paste-name-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+}
+
+.paste-name-row label {
+    font-size: 0.82rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+}
+
+.paste-name-row input {
+    flex: 1 1 220px;
+    max-width: 320px;
+}
+
+.paste-csv-textarea {
+    width: 100%;
+    font-family: var(--font-mono);
+    font-size: 0.82rem;
+    line-height: 1.45;
+    tab-size: 16;
+    white-space: pre;
+    overflow-x: auto;
+}
+
+.paste-footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
 .import-status-area {
     display: flex;
     flex-direction: column;
@@ -1647,6 +1696,258 @@ chart-card canvas {
     font-size: 0.8rem;
     font-weight: var(--weight-strong);
     word-break: break-word;
+}
+
+.import-issue-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+/* Interactive Custom CSV Column Mapper */
+.custom-mapper-area {
+    margin-top: 1rem;
+}
+
+.custom-mapper-card {
+    background: var(--card-bg);
+    border: var(--border-width-strong) solid var(--primary-color);
+    border-radius: var(--card-radius);
+    box-shadow: var(--card-shadow);
+    padding: 1.1rem 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.custom-mapper-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding-bottom: 0.75rem;
+    border-bottom: var(--border-width) solid var(--border-color);
+}
+
+.custom-mapper-title-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.custom-mapper-title-group h3 {
+    font-size: 1.05rem;
+    font-weight: var(--weight-heading);
+    margin: 0;
+}
+
+.custom-mapper-sub {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.custom-mapper-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.custom-mapper-config {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 0.75rem 1rem;
+    align-items: end;
+}
+
+.mapper-config-wide {
+    grid-column: span 2;
+}
+
+@media (max-width: 720px) {
+    .mapper-config-wide {
+        grid-column: span 1;
+    }
+}
+
+.mapper-config-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.mapper-config-field label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+    text-transform: var(--label-transform);
+}
+
+.mapper-config-field select,
+.mapper-config-field input {
+    width: 100%;
+}
+
+.mapper-detect-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.1rem 0.45rem;
+    border-radius: var(--radius-pill);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--surface-muted);
+    color: var(--text-muted);
+    font-size: 0.7rem;
+    font-weight: var(--weight-strong);
+    text-transform: none;
+}
+
+.mapper-detect-badge.is-auto {
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+    color: var(--status-success);
+}
+
+.mapper-detect-badge.is-saved {
+    background: var(--note-bg);
+    border-color: var(--note-color);
+    color: var(--note-text);
+}
+
+.custom-mapper-extra-toggle {
+    display: flex;
+    align-items: center;
+}
+
+.custom-mapper-extra-toggle code {
+    font-family: var(--font-mono);
+    background: var(--surface-muted);
+    padding: 1px 5px;
+    border-radius: calc(var(--radius) * 0.65);
+}
+
+.custom-mapper-table-wrap {
+    max-height: 380px;
+    overflow-y: auto;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+}
+
+.custom-mapper-table {
+    border: none;
+}
+
+.custom-mapper-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--surface-muted);
+}
+
+.mapper-col-name {
+    font-weight: var(--weight-strong);
+    word-break: break-word;
+}
+
+.mapper-type-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.12rem 0.48rem;
+    border-radius: var(--radius-pill);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--surface-muted);
+    color: var(--text-color);
+    font-size: 0.73rem;
+    font-weight: var(--weight-strong);
+    white-space: nowrap;
+}
+
+.mapper-type-badge.is-date,
+.mapper-type-badge.is-datetime,
+.mapper-type-badge.is-time {
+    background: var(--note-bg);
+    border-color: var(--note-color);
+    color: var(--note-text);
+}
+
+.mapper-type-badge.is-currency,
+.mapper-type-badge.is-decimal,
+.mapper-type-badge.is-integer {
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+    color: var(--status-success);
+}
+
+.mapper-type-badge.is-empty {
+    opacity: 0.55;
+}
+
+.mapper-samples-cell {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.28rem;
+    align-items: center;
+}
+
+.mapper-sample-pill {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 0.1rem 0.4rem;
+    border-radius: calc(var(--radius) * 0.65);
+    background: var(--surface-muted);
+    border: var(--border-width) solid var(--hairline-color);
+    color: var(--text-muted);
+}
+
+.mapper-field-select {
+    width: 100%;
+}
+
+.custom-mapper-preview:empty {
+    display: none;
+}
+
+.mapper-preview-header {
+    font-size: 0.8rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+    margin-bottom: 0.4rem;
+}
+
+.mapper-preview-table {
+    font-size: 0.78rem;
+}
+
+.custom-mapper-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding-top: 0.5rem;
+    border-top: var(--border-width) solid var(--hairline-color);
+}
+
+.mapper-validation-msg {
+    font-size: 0.84rem;
+    font-weight: var(--weight-strong);
+}
+
+.mapper-validation-msg.is-warning {
+    color: var(--status-warning);
+}
+
+.mapper-validation-msg.is-error {
+    color: var(--status-error);
+}
+
+.mapper-validation-msg.is-ready {
+    color: var(--status-success);
 }
 
 .import-callout.is-error .import-issue-reason {

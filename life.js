@@ -2,6 +2,13 @@ import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, dbService } from './src/db.js';
 import { DataImporter } from './src/services/data-importer.js';
 import { rollbackImportBatch } from './src/services/data-repository.js';
 import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from './src/utils/archive-filter.js';
+import {
+    buildTableMappingConfigForCsv,
+    CUSTOM_CSV_TABLES,
+    getCustomCsvTableMeta,
+    parseColumnMapOverrides,
+    resolveTargetTableName
+} from './src/utils/custom-csv-mapper.js';
 import { decodeImportBytes } from './src/utils/file-decoder.js';
 import {
     applyExitCode,
@@ -27,18 +34,62 @@ async function loadJsZip(host) {
     return cachedJsZipPromise;
 }
 
+async function importDecodedPayload(filename, text, utf8Bytes, options = {}, displayLabel = filename) {
+    if (options.targetTable) {
+        const mappingBuild = buildTableMappingConfigForCsv(text, options.targetTable, {
+            filename,
+            source: options.source,
+            overrideSource: Boolean(options.source),
+            delimiter: options.delimiter,
+            dateOrder: options.dateOrder,
+            defaultCurrency: options.currency,
+            accountName: options.account,
+            columnOverrides: options.columnOverrides
+        });
+        if (!mappingBuild.ok) {
+            console.error(`Error mapping ${displayLabel} to "${options.targetTable}": ${mappingBuild.error}`);
+            return { errors: 1, imported: 0 };
+        }
+
+        const result = await DataImporter.import(filename, text, {
+            ...options,
+            customMapping: mappingBuild.config,
+            utf8Bytes
+        });
+        if (result.skippedUnchanged) {
+            console.log(result.message);
+            return { errors: 0, imported: 0 };
+        }
+        if ((result.success || 0) === 0) {
+            const errMsg = result.message || 'No valid rows matched the target table schema.';
+            console.error(`Error importing ${displayLabel} into "${options.targetTable}": ${errMsg}`);
+            return { errors: Math.max(1, result.errors || 0), imported: 0 };
+        }
+        console.log(
+            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${mappingBuild.config.source}", errors: ${result.errors || 0}).`
+        );
+        return { errors: result.errors || 0, imported: result.success || 0 };
+    }
+
+    const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
+    console.log(displayLabel !== filename ? `${displayLabel}: ${result.message || 'Processed'}` : (result.message || `Processed ${displayLabel}`));
+    return { errors: result.errors || 0, imported: result.success || 0 };
+}
+
 async function processZipFile(host, zipPath, options = {}) {
     const JSZip = await loadJsZip(host);
     const rawBytes = await host.readBytes(zipPath);
     const zip = await JSZip.loadAsync(rawBytes);
 
     let totalErrors = 0;
+    let totalImported = 0;
     const entries = Object.values(zip.files)
         .filter(entry => !entry.dir)
         .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
 
     for (const entry of entries) {
         if (!isSupportedArchiveEntry(entry.name)) continue;
+        if (options.targetTable && !/\.(?:csv|tsv|txt)(?:\.gz)?$/i.test(entry.name)) continue;
         const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
             ? entry._data.uncompressedSize
             : 0;
@@ -48,17 +99,18 @@ async function processZipFile(host, zipPath, options = {}) {
         }
         const entryBytes = await entry.async('uint8array');
         const { filename, text, utf8Bytes } = await decodeImportBytes(entryBytes, entry.name);
-        const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
-        console.log(`${entry.name}: ${result.message || 'Processed'}`);
-        totalErrors += result.errors || 0;
+        const outcome = await importDecodedPayload(filename, text, utf8Bytes, options, entry.name);
+        totalErrors += outcome.errors;
+        totalImported += outcome.imported;
     }
 
-    return totalErrors;
+    return { errors: totalErrors, imported: totalImported };
 }
 
 async function processPath(host, inputPath, options = {}, isRootCall = true) {
     const stat = await host.stat(inputPath);
     let totalErrors = 0;
+    let totalImported = 0;
 
     if (stat.isDirectory) {
         const files = [...(await host.readDir(inputPath))].sort(compareArchiveEntryOrder);
@@ -70,32 +122,49 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
             if (!childStat.isDirectory && !isZip && !isSupportedArchiveEntry(file)) {
                 continue;
             }
-            totalErrors += await processPath(host, childPath, options, false);
+            if (!childStat.isDirectory && !isZip && options.targetTable && !/\.(?:csv|tsv|txt)(?:\.gz)?$/i.test(file)) {
+                continue;
+            }
+            const outcome = await processPath(host, childPath, options, false);
+            totalErrors += outcome.errors;
+            totalImported += outcome.imported;
         }
     } else if (inputPath.toLowerCase().endsWith('.zip')) {
-        totalErrors += await processZipFile(host, inputPath, options);
+        const outcome = await processZipFile(host, inputPath, options);
+        totalErrors += outcome.errors;
+        totalImported += outcome.imported;
     } else {
         if (!isRootCall && !isSupportedArchiveEntry(baseName(inputPath))) {
-            return 0;
+            return { errors: 0, imported: 0 };
         }
         if (stat.size > MAX_ARCHIVE_ENTRY_BYTES) {
             console.warn(`Skipping oversized file (${Math.round(stat.size / (1024 * 1024))} MB > 100 MB): ${inputPath}`);
-            return 0;
+            return { errors: 0, imported: 0 };
         }
-        totalErrors += await processFile(host, inputPath, options);
+        const outcome = await processFile(host, inputPath, options);
+        totalErrors += outcome.errors;
+        totalImported += outcome.imported;
     }
 
-    return totalErrors;
+    return { errors: totalErrors, imported: totalImported };
 }
 
 async function processFile(host, filePath, options = {}) {
     const rawBytes = await host.readBytes(filePath);
     const rawName = baseName(filePath);
     const { filename, text, utf8Bytes } = await decodeImportBytes(rawBytes, rawName);
+    return importDecodedPayload(filename, text, utf8Bytes, options, rawName);
+}
 
-    const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
-    console.log(result.message || `Processed ${rawName}`);
-    return result.errors || 0;
+async function processStdin(host, options = {}) {
+    const rawBytes = await host.readStdinBytes();
+    if (!rawBytes || rawBytes.byteLength === 0) {
+        console.error('Error: Standard input is empty.');
+        return { errors: 1, imported: 0 };
+    }
+    const syntheticName = `${options.source || options.targetTable || options.provider || 'stdin'}.csv`;
+    const { filename, text, utf8Bytes } = await decodeImportBytes(rawBytes, syntheticName);
+    return importDecodedPayload(filename, text, utf8Bytes, options, 'stdin');
 }
 
 async function summary(host, dbPath) {
@@ -271,28 +340,253 @@ async function rollbackBatchCli(host, dbPath, batchIdRaw) {
     }
 }
 
-async function importCmd(host, dbPath, inputPath, args) {
-    if (!(await host.exists(inputPath))) {
-        console.error(`Error: Input path does not exist: ${inputPath}`);
+function normalizeCliDelimiter(raw) {
+    if (raw === undefined || raw === null || raw === '') return 'auto';
+    if (raw === '\t') return '\t';
+    const v = String(raw).trim().toLowerCase();
+    if (v === 'auto') return 'auto';
+    if (v === ',' || v === 'comma') return ',';
+    if (v === ';' || v === 'semicolon' || v === 'semi') return ';';
+    if (v === '\\t' || v === 'tab' || v === 'tsv') return '\t';
+    return null;
+}
+
+function normalizeCliDateOrder(raw) {
+    if (raw === undefined || raw === null || raw === '') return 'auto';
+    const v = String(raw).trim().toLowerCase();
+    if (v === 'auto') return 'auto';
+    if (v === 'ymd' || v === 'iso') return 'ymd';
+    if (v === 'mdy' || v === 'us') return 'mdy';
+    if (v === 'dmy' || v === 'eu') return 'dmy';
+    return null;
+}
+
+function schemaCmd(rawTable) {
+    if (!rawTable) {
+        console.log('\nImportable SQLite Tables (--table <name>):');
+        console.log('='.repeat(78));
+        console.log(`${'Table'.padEnd(22)} | ${'Time Key'.padEnd(10)} | Description`);
+        console.log('-'.repeat(78));
+        for (const meta of CUSTOM_CSV_TABLES) {
+            const timeKey = meta.timeMode === 'none' ? '(none)' : (meta.timeMode === 'date' ? 'date' : 'timestamp');
+            console.log(`${meta.table.padEnd(22)} | ${timeKey.padEnd(10)} | ${meta.label}`);
+        }
+        console.log('='.repeat(78));
+        console.log('Inspect columns & unit helpers for a table: node life.js schema <table_name>');
+        return 0;
+    }
+
+    const resolved = resolveTargetTableName(rawTable);
+    if (!resolved) {
+        const allTables = CUSTOM_CSV_TABLES.map(t => t.table).join(', ');
+        console.error(`Error: Unknown table "${rawTable}".\nValid tables: ${allTables}`);
         return 1;
     }
 
+    const meta = getCustomCsvTableMeta(resolved);
+    const schemaFields = meta.fields.filter(f => !f.key.startsWith('_'));
+    const helperFields = meta.fields.filter(f => f.key.startsWith('_') && f.type !== 'extra');
+
+    console.log(`\nTable: ${meta.table} (${meta.label})`);
+    if (meta.overflowCol) {
+        console.log(`Overflow JSON column: ${meta.overflowCol}`);
+    }
+    console.log('\nSQLite Schema Columns (use directly as CSV headers):');
+    for (const f of schemaFields) {
+        const req = f.required ? ' [required]' : '';
+        const typeDesc = f.type === 'datetime'
+            ? 'datetime (ISO 8601 or Unix ms/s)'
+            : (f.type === 'date' ? 'date (YYYY-MM-DD)' : f.type);
+        console.log(`  ${f.key.padEnd(28)} ${typeDesc}${req}`);
+    }
+
+    if (helperFields.length > 0) {
+        console.log('\nUnit-Conversion & Helper Targets (matched by alias or via --map <col>=<target>):');
+        for (const f of helperFields) {
+            console.log(`  ${f.key.padEnd(28)} ${f.label}`);
+        }
+    }
+
+    const sampleCols = schemaFields
+        .filter(f => !f.schemaOnly || f.key === 'amount_cents' || f.key === 'balance_cents')
+        .slice(0, 4)
+        .map(f => f.key)
+        .join(',');
+    console.log(`\nExample:\n  node life.js import <db_path> - --table ${meta.table} --source agent <<'CSV'\n  ${sampleCols}\n  CSV`);
+    return 0;
+}
+
+function parseImportCliArgs(rawArgs) {
+    const positionals = [];
     let provider = null;
+    let rawTable = null;
+    let source = null;
+    const mapSpecs = [];
+    let rawDelimiter = 'auto';
+    let rawDateOrder = 'auto';
+    let currency = '';
+    let account = '';
     let demo = false;
     let skipUnchangedFiles = false;
     let backup = false;
+    let useStdin = false;
 
-    for (let i = 3; i < args.length; i++) {
-        if (args[i] === '--provider') {
-            provider = args[i + 1];
-            i++;
-        } else if (args[i] === '--demo') {
-            demo = true;
-        } else if (args[i] === '--skip-unchanged') {
-            skipUnchangedFiles = true;
-        } else if (args[i] === '--backup') {
-            backup = true;
+    const valueFlags = new Set([
+        '--provider', '--table', '--source', '--map',
+        '--delimiter', '--date-order', '--currency', '--account'
+    ]);
+
+    for (let i = 1; i < rawArgs.length; i++) {
+        const arg = rawArgs[i];
+        if (arg === '-') {
+            positionals.push(arg);
+            continue;
         }
+        if (!arg.startsWith('-')) {
+            positionals.push(arg);
+            continue;
+        }
+
+        let flag = arg;
+        let inlineVal = null;
+        const eqIdx = arg.indexOf('=');
+        if (eqIdx !== -1) {
+            flag = arg.slice(0, eqIdx);
+            inlineVal = arg.slice(eqIdx + 1);
+        }
+
+        if (flag === '--demo') {
+            demo = true;
+            continue;
+        }
+        if (flag === '--skip-unchanged') {
+            skipUnchangedFiles = true;
+            continue;
+        }
+        if (flag === '--backup') {
+            backup = true;
+            continue;
+        }
+        if (flag === '--stdin') {
+            useStdin = true;
+            continue;
+        }
+
+        if (valueFlags.has(flag)) {
+            const val = inlineVal !== null ? inlineVal : rawArgs[++i];
+            if (val === undefined) {
+                return { error: `Missing value for ${flag}.` };
+            }
+            if (flag === '--provider') provider = val;
+            else if (flag === '--table') rawTable = val;
+            else if (flag === '--source') source = val;
+            else if (flag === '--map') mapSpecs.push(val);
+            else if (flag === '--delimiter') rawDelimiter = val;
+            else if (flag === '--date-order') rawDateOrder = val;
+            else if (flag === '--currency') currency = val;
+            else if (flag === '--account') account = val;
+            continue;
+        }
+
+        return { error: `Unknown import option "${arg}".` };
+    }
+
+    const dbPath = positionals[0] || null;
+    const inputPath = positionals[1] || (useStdin ? '-' : null);
+
+    return {
+        dbPath,
+        inputPath,
+        provider,
+        rawTable,
+        source,
+        mapSpecs,
+        rawDelimiter,
+        rawDateOrder,
+        currency,
+        account,
+        demo,
+        skipUnchangedFiles,
+        backup,
+        useStdin: useStdin || inputPath === '-'
+    };
+}
+
+async function importCmd(host, rawArgs) {
+    const parsed = parseImportCliArgs(rawArgs);
+    if (parsed.error) {
+        console.error(`Error: ${parsed.error}`);
+        printUsage();
+        return 1;
+    }
+
+    const {
+        dbPath,
+        inputPath,
+        provider,
+        rawTable,
+        source,
+        mapSpecs,
+        rawDelimiter,
+        rawDateOrder,
+        currency,
+        account,
+        demo,
+        skipUnchangedFiles,
+        backup,
+        useStdin
+    } = parsed;
+
+    if (!dbPath || !inputPath) {
+        console.error('Error: Missing database path or input path (pass "-" or --stdin to read from standard input).');
+        printUsage();
+        return 1;
+    }
+
+    if (rawTable && provider) {
+        console.error('Error: Cannot combine --table and --provider. Use --table <table> [--source <slug>] for CSV table imports.');
+        return 1;
+    }
+
+    let targetTable = null;
+    if (rawTable) {
+        targetTable = resolveTargetTableName(rawTable);
+        if (!targetTable) {
+            const allTables = CUSTOM_CSV_TABLES.map(t => t.table).join(', ');
+            console.error(`Error: Unknown target table "${rawTable}".\nValid tables: ${allTables}`);
+            return 1;
+        }
+    }
+
+    const delimiter = normalizeCliDelimiter(rawDelimiter);
+    if (!delimiter) {
+        console.error(`Error: Invalid --delimiter "${rawDelimiter}". Expected auto, ",", ";", or "tab".`);
+        return 1;
+    }
+
+    const dateOrder = normalizeCliDateOrder(rawDateOrder);
+    if (!dateOrder) {
+        console.error(`Error: Invalid --date-order "${rawDateOrder}". Expected auto, ymd, mdy, or dmy.`);
+        return 1;
+    }
+
+    let columnOverrides = [];
+    if (mapSpecs.length > 0) {
+        if (!targetTable) {
+            console.error('Error: --map requires --table <table_name>.');
+            return 1;
+        }
+        try {
+            columnOverrides = parseColumnMapOverrides(mapSpecs);
+        } catch (err) {
+            console.error(`Error: ${err.message}`);
+            return 1;
+        }
+    }
+
+    if (!useStdin && !(await host.exists(inputPath))) {
+        console.error(`Error: Input path does not exist: ${inputPath}`);
+        return 1;
     }
 
     const dbExists = await host.exists(dbPath);
@@ -330,10 +624,30 @@ async function importCmd(host, dbPath, inputPath, args) {
             dbService.query('COMMIT');
         }
 
-        const totalErrors = await processPath(host, inputPath, { provider, demo, skipUnchangedFiles }, true);
+        const importOptions = {
+            provider,
+            targetTable,
+            source,
+            delimiter,
+            dateOrder,
+            currency,
+            account,
+            columnOverrides,
+            demo,
+            skipUnchangedFiles
+        };
+
+        const outcome = useStdin
+            ? await processStdin(host, importOptions)
+            : await processPath(host, inputPath, importOptions, true);
+
+        if (!dbExists && !demo && outcome.imported === 0 && outcome.errors > 0) {
+            return 1;
+        }
+
         dbService.verifyIntegrity();
         await host.writeBytesAtomic(dbPath, dbService.export());
-        return totalErrors > 0 ? 1 : 0;
+        return outcome.errors > 0 ? 1 : 0;
     } finally {
         dbService.close();
     }
@@ -394,13 +708,11 @@ export async function runCli(args, host = cliHost) {
             }
             return await rollbackBatchCli(host, args[1], args[2]);
         }
+        if (command === 'schema') {
+            return schemaCmd(args[1] || null);
+        }
         if (command === 'import') {
-            if (!args[1] || !args[2]) {
-                console.error('Error: Missing database path or input path.');
-                printUsage();
-                return 1;
-            }
-            return await importCmd(host, args[1], args[2], args);
+            return await importCmd(host, args);
         }
 
         console.error(`Error: Unknown command "${command}"`);
@@ -416,19 +728,28 @@ function printUsage() {
     console.log(`
 Usage:
   node life.js summary <db_path>
+  node life.js schema [table_name]
   node life.js verify <db_path>
   node life.js optimize <db_path>
   node life.js export <db_path> <output_dir> [--format jsonl|csv]
   node life.js rollback <db_path> <batch_id>
-  node life.js import <db_path> <file_or_dir_path> [options]
+  node life.js import <db_path> <file_or_dir_or_-> [options]
 
   (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
 
 Import Options:
-  --provider <name>  Force a specific data provider (pge, tesla, sfcu, withings, cronometer, google_timeline, google_calendar, spotify, flume, divelog, twitter)
-  --skip-unchanged   Skip files whose SHA-256 already exists in import_batches
-  --backup           Copy <db_path> to <db_path>.bak before importing
-  --demo             Seed demo accounts and generate 2025 demo notes
+  --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all 21 tables)
+  --source <slug>       Set provenance source tag for --table imports (defaults to filename slug)
+  --map <col=field,...> Override CSV column-to-field mapping for --table (repeatable; use col=ignore to skip a column)
+  --delimiter <char>    CSV delimiter for --table: auto (default), ",", ";", or "tab"
+  --date-order <order>  Slash-date order for --table: auto (default), ymd, mdy, or dmy
+  --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
+  --account <name>      Target account name for finance transactions / account_balances --table imports
+  --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
+  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, withings, cronometer, google_timeline, google_calendar, spotify, flume, divelog, twitter)
+  --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
+  --backup              Copy <db_path> to <db_path>.bak before importing
+  --demo                Seed demo accounts and generate 2025 demo notes
 `);
 }
 

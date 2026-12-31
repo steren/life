@@ -54,21 +54,38 @@ node life.js summary demo.sqlite
 
 ### Import & Maintain Data
 
-To import a file or all files in a directory recursively:
+To import a file, all files in a directory recursively, or CSV/TSV piped over `stdin` (`-`):
 
 ```bash
-node life.js import <db_path> <file_or_dir_path> [options]
+node life.js import <db_path> <file_or_dir_or_-> [options]
 ```
 
 Options:
-- `--provider <name>`: Force a specific data importer (e.g., `pge`, `tesla`, `sfcu`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `divelog`, `twitter`).
+- `--table <name>`: Import CSV/TSV directly into any of the 21 SQLite tables (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
+- `--source <slug>`: Provenance `source` tag for `--table` imports (defaults to the filename slug).
+- `--map <col=field,...>`: Override or bind CSV columns for `--table` imports (repeatable; pass `col=ignore` to skip a column).
+- `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
+- `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance `--table` imports (`transactions`, `account_balances`, `accounts`).
+- `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
+- `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `divelog`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
 - `--backup`: Write `<db_path>.bak` before modifying an existing database.
 - `--demo`: Seeds the `accounts` table with standard demo accounts and adds custom note annotations for 2025 records.
 
-Additional long-term maintenance commands:
+Agent CSV push example (`stdin` heredoc):
 
 ```bash
+node life.js schema dives                               # Inspect exact schema columns & unit helpers
+node life.js import life.sqlite - --table dives --source agent_divelog --backup <<'CSV'
+timestamp,dive_number,spot,country,max_depth_meters,duration_minutes,bottom_temp_c,note
+2026-03-14T09:30:00,142,Blue Corner,Palau,29.4,48,28.0,Grey reef sharks on incoming current
+CSV
+```
+
+Additional schema inspection and long-term maintenance commands:
+
+```bash
+node life.js schema [table_name]                        # List all 21 importable tables or columns for one table
 node life.js verify <db_path>                           # Integrity, foreign-key, and schema header check
 node life.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
 node life.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table

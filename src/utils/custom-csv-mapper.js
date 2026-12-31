@@ -1,0 +1,1945 @@
+import { CSVParser } from './csv-parser.js';
+import { parseMinorUnits } from './currency.js';
+import { parseFlexibleTimestamp } from './date-parser.js';
+import { extractDateKey, formatLocalDate } from './day-range.js';
+import { resolveDiveCoordinates } from './dive-coordinates.js';
+
+const LITERS_PER_US_GALLON = 3.785411784;
+const METERS_PER_FOOT = 0.3048;
+const METERS_PER_MILE = 1609.344;
+const KG_PER_LB = 0.45359237;
+const THERMS_PER_CCF = 1.037;
+const KWH_PER_THERM = 29.3001;
+
+const SOURCE_FIELD = {
+    key: 'source',
+    label: 'Source Tag (per-row)',
+    type: 'text',
+    exactOnly: true,
+    schemaOnly: true,
+    aliases: ['source']
+};
+
+const ALL_NUTRITION_DECIMAL_COLUMNS = [
+    'energy_kcal', 'alcohol_g', 'caffeine_mg', 'water_g',
+    'b1_mg', 'b2_mg', 'b3_mg', 'b5_mg', 'b6_mg', 'b12_ug', 'folate_ug',
+    'vitamin_a_ug', 'vitamin_c_mg', 'vitamin_d_ug', 'vitamin_e_mg', 'vitamin_k_ug',
+    'calcium_mg', 'copper_mg', 'iron_mg', 'magnesium_mg', 'manganese_mg',
+    'phosphorus_mg', 'potassium_mg', 'selenium_ug', 'sodium_mg', 'zinc_mg',
+    'carbs_g', 'fiber_g', 'starch_g', 'sugars_g', 'added_sugars_g', 'net_carbs_g',
+    'fat_g', 'cholesterol_mg', 'monounsaturated_g', 'polyunsaturated_g',
+    'saturated_g', 'trans_fats_g', 'omega_3_g', 'omega_6_g',
+    'cystine_g', 'histidine_g', 'isoleucine_g', 'leucine_g', 'lysine_g',
+    'methionine_g', 'phenylalanine_g', 'protein_g', 'threonine_g',
+    'tryptophan_g', 'tyrosine_g', 'valine_g'
+];
+
+function buildRemainingNutrientFields(alreadyDefinedKeys) {
+    const existing = new Set(alreadyDefinedKeys);
+    const out = [];
+    for (const col of ALL_NUTRITION_DECIMAL_COLUMNS) {
+        if (existing.has(col)) continue;
+        const baseName = col.replace(/_(?:kcal|mg|ug|g)$/, '').replace(/_/g, ' ');
+        const aliases = [col];
+        if (baseName.length >= 4) aliases.push(baseName);
+        if (/^b\d+$/.test(baseName)) aliases.push(`vitamin ${baseName}`);
+        out.push({
+            key: col,
+            label: col,
+            type: 'decimal',
+            schemaOnly: true,
+            aliases
+        });
+    }
+    out.push({
+        key: 'extra_nutrients_json',
+        label: 'Extra Nutrients JSON',
+        type: 'text',
+        exactOnly: true,
+        schemaOnly: true,
+        aliases: ['extra_nutrients_json']
+    });
+    return out;
+}
+
+/**
+ * Target table definitions for interactive CSV column mapping, grouped by domain.
+ * Virtual fields (prefixed with `_`) provide built-in unit conversions, sign conventions,
+ * and split Date + Time merging before committing to SQLite.
+ */
+export const CUSTOM_CSV_TABLES = [
+    // --- Energy & Water ---
+    {
+        table: 'electricity_hourly',
+        label: 'Electricity — Solar, Grid & Cost',
+        group: 'Energy & Water',
+        category: 'energy',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['kwh', 'wh', 'solar', 'pv', 'grid', 'powerwall', 'electric', 'electricity', 'consumption', 'export', 'import', 'inverter', 'ev', 'charging'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date time', 'datetime', 'timestamp', 'date', 'start date', 'period', 'hour'] },
+            { key: '_time_of_day', label: 'Start Time (combines with Date)', type: 'time', aliases: ['start time', 'time', 'hour of day', 'heure'] },
+            { key: 'grid_import_kwh', label: 'Grid Import (kWh)', type: 'decimal', aliases: ['import (kwh)', 'from grid (kwh)', 'grid import', 'import kwh', 'imported', 'delivered', 'grid usage', 'kwh used', 'usage (kwh)'] },
+            { key: '_grid_import_wh', label: 'Grid Import (Wh → kWh)', type: 'decimal', aliases: ['import (wh)', 'from grid (wh)', 'grid import wh'] },
+            { key: 'grid_export_kwh', label: 'Grid Export (kWh)', type: 'decimal', aliases: ['export (kwh)', 'to grid (kwh)', 'grid export', 'export kwh', 'exported', 'received', 'feed in'] },
+            { key: '_grid_export_wh', label: 'Grid Export (Wh → kWh)', type: 'decimal', aliases: ['export (wh)', 'to grid (wh)', 'grid export wh'] },
+            { key: '_net_grid_kwh', label: 'Net Grid Flow (kWh, +import / -export)', type: 'decimal', aliases: ['net grid', 'grid (kwh)', 'net usage (kwh)', 'net kwh', 'net meter'] },
+            { key: 'solar_kwh', label: 'Solar Production (kWh)', type: 'decimal', aliases: ['solar energy (kwh)', 'solar (kwh)', 'solar', 'pv (kwh)', 'solar generation', 'solar produced', 'production (kwh)', 'generated (kwh)'] },
+            { key: '_solar_wh', label: 'Solar Production (Wh → kWh)', type: 'decimal', aliases: ['solar (wh)', 'pv (wh)', 'production (wh)', 'solar wh'] },
+            { key: 'home_consumption_kwh', label: 'Home Consumption (kWh)', type: 'decimal', aliases: ['home (kwh)', 'home consumption', 'consumption (kwh)', 'load (kwh)', 'house (kwh)', 'total usage (kwh)'] },
+            { key: 'vehicle_kwh', label: 'EV / Vehicle Charging (kWh)', type: 'decimal', aliases: ['vehicle (kwh)', 'ev (kwh)', 'wall connector', 'car charging'] },
+            { key: 'battery_kwh', label: 'Battery / Powerwall (kWh)', type: 'decimal', aliases: ['from powerwall (kwh)', 'powerwall (kwh)', 'battery (kwh)', 'storage (kwh)'] },
+            { key: 'cost_usd', label: 'Cost (USD)', type: 'currency', aliases: ['cost', 'cost ($)', 'cost (usd)', 'bill', 'charge ($)', 'electric cost'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comment', 'comments', 'remarks', 'remark', 'memo'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'gas_daily',
+        label: 'Natural Gas — Daily Usage & Cost',
+        group: 'Energy & Water',
+        category: 'energy',
+        timeMode: 'date',
+        overflowCol: null,
+        keywords: ['therm', 'therms', 'natural gas', 'gas usage', 'ccf', 'gaz'],
+        fields: [
+            { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'day', 'billing date', 'usage date'] },
+            { key: 'usage_therms', label: 'Gas Usage (therms)', type: 'decimal', aliases: ['usage (therms)', 'therms', 'gas (therms)', 'usage', 'gas usage'] },
+            { key: '_usage_ccf', label: 'Gas Usage (CCF → therms)', type: 'decimal', aliases: ['ccf', 'usage (ccf)', 'hundred cubic feet'] },
+            { key: '_usage_kwh_gas', label: 'Gas Usage (kWh → therms)', type: 'decimal', aliases: ['gas (kwh)', 'kwh gas'] },
+            { key: 'cost_usd', label: 'Cost (USD)', type: 'currency', aliases: ['cost', 'cost ($)', 'cost (usd)', 'amount ($)'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comment', 'comments', 'remarks', 'remark', 'memo'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'water_daily',
+        label: 'Water — Daily Usage',
+        group: 'Energy & Water',
+        category: 'water',
+        timeMode: 'date',
+        overflowCol: null,
+        keywords: ['water', 'liters', 'litres', 'gallons', 'flume', 'eau', 'm3'],
+        fields: [
+            { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'datetime', 'date_time', 'day'] },
+            { key: 'usage_liters', label: 'Water Usage (Liters)', type: 'decimal', aliases: ['liters', 'litres', 'water_usage_l', 'usage (l)', 'volume (l)', 'water (l)'] },
+            { key: '_usage_gallons', label: 'Water Usage (US Gallons → Liters)', type: 'decimal', aliases: ['gallons', 'gal', 'water_usage_gal', 'usage (gal)', 'usage (gallons)', 'water (gal)'] },
+            { key: '_usage_m3', label: 'Water Usage (m³ → Liters)', type: 'decimal', aliases: ['m3', 'cubic meters', 'usage (m3)'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comment', 'comments', 'remarks', 'remark', 'memo'] },
+            SOURCE_FIELD
+        ]
+    },
+
+    // --- Health & Fitness ---
+    {
+        table: 'dives',
+        label: 'Scuba Dives — Dive Log',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: 'extra_json',
+        keywords: ['dive', 'spot', 'depth', 'profondeur', 'plongee', 'bottom temp', 'surface temp', 'scuba', 'divers', 'buddy', 'tank', 'visibility'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'dive date', 'timestamp'] },
+            { key: '_time_of_day', label: 'Time of Dive (combines with Date)', type: 'time', aliases: ['time', 'heure', 'time in', 'entry time', 'start time'] },
+            { key: 'dive_number', label: 'Dive Number (#)', type: 'integer', aliases: ['number', 'dive number', 'dive #', 'no', '#', 'num', 'numero'] },
+            { key: 'spot', label: 'Dive Site / Spot', type: 'text', aliases: ['spot', 'dive site', 'site', 'location name', 'reef'] },
+            { key: 'city', label: 'City / Island', type: 'text', aliases: ['city', 'ville', 'island', 'town', 'area'] },
+            { key: 'region', label: 'Region / State', type: 'text', aliases: ['region', 'state', 'province'] },
+            { key: 'country', label: 'Country', type: 'text', aliases: ['country', 'pays'] },
+            { key: 'lat', label: 'Latitude', type: 'decimal', aliases: ['lat', 'latitude', 'gps lat'] },
+            { key: 'lng', label: 'Longitude', type: 'decimal', aliases: ['lng', 'lon', 'longitude', 'gps lon', 'gps lng'] },
+            { key: 'max_depth_meters', label: 'Max Depth (meters)', type: 'decimal', aliases: ['depth (m)', 'max depth (m)', 'max depth', 'depth', 'profondeur', 'profondeur (m)'] },
+            { key: '_max_depth_feet', label: 'Max Depth (feet → meters)', type: 'decimal', aliases: ['depth (ft)', 'max depth (ft)', 'depth feet'] },
+            { key: 'duration_minutes', label: 'Duration / Bottom Time (minutes)', type: 'decimal', aliases: ['time (min)', 'duration (min)', 'duration', 'bottom time', 'duree', 'minutes'] },
+            { key: 'bottom_temp_c', label: 'Bottom Water Temp (°C)', type: 'decimal', aliases: ['bottom temp', 'bottom temp (°c)', 'bottom temp (c)', 'temperature fond', 'température fond', 'water temp', 'temp (c)'] },
+            { key: '_bottom_temp_f', label: 'Bottom Water Temp (°F → °C)', type: 'decimal', aliases: ['bottom temp (°f)', 'bottom temp (f)', 'water temp (f)'] },
+            { key: 'surface_temp_c', label: 'Surface Water Temp (°C)', type: 'decimal', aliases: ['surface temp', 'surface temp (°c)', 'temperature surface', 'température surface'] },
+            { key: '_surface_temp_f', label: 'Surface Water Temp (°F → °C)', type: 'decimal', aliases: ['surface temp (°f)', 'surface temp (f)'] },
+            { key: 'dive_type', label: 'Dive Type', type: 'text', aliases: ['type', 'dive type', 'activity'] },
+            { key: 'center', label: 'Dive Center / Shop', type: 'text', aliases: ['center', 'dive center', 'dive shop', 'club', 'operator', 'boat'] },
+            { key: 'divers', label: 'Dive Buddies / Divers', type: 'text', aliases: ['divers', 'buddy', 'buddies', 'partner', 'palanquee'] },
+            { key: 'total_divers', label: 'Total Divers Count', type: 'integer', aliases: ['# divers', 'total divers', 'diver count', 'group size'] },
+            { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'note', label: 'Observations / Notes', type: 'text', aliases: ['observations', 'notes', 'note', 'comments', 'comment', 'remarks', 'remark', 'memo', 'wildlife'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+    {
+        table: 'weight',
+        label: 'Weight & Body Composition',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['weight', 'poids', 'fat mass', 'muscle mass', 'bone mass', 'hydration', 'body fat'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp', 'measured at'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'weight_kg', label: 'Weight (kg)', type: 'decimal', aliases: ['weight (kg)', 'weight', 'poids', 'poids (kg)', 'kg'] },
+            { key: '_weight_lb', label: 'Weight (lb → kg)', type: 'decimal', aliases: ['weight (lb)', 'weight (lbs)', 'lbs', 'pounds'] },
+            { key: 'fat_mass_kg', label: 'Fat Mass (kg)', type: 'decimal', aliases: ['fat mass (kg)', 'fat mass', 'fat (kg)'] },
+            { key: '_fat_pct', label: 'Body Fat (% → kg)', type: 'decimal', aliases: ['body fat (%)', 'fat (%)', 'fat %', 'body fat %'] },
+            { key: 'muscle_mass_kg', label: 'Muscle Mass (kg)', type: 'decimal', aliases: ['muscle mass (kg)', 'muscle mass', 'lean mass (kg)'] },
+            { key: 'bone_mass_kg', label: 'Bone Mass (kg)', type: 'decimal', aliases: ['bone mass (kg)', 'bone mass'] },
+            { key: 'hydration_kg', label: 'Hydration / Water (kg)', type: 'decimal', aliases: ['hydration (kg)', 'body water (kg)', 'water mass (kg)'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments', 'comment'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'activities',
+        label: 'Workouts & Activities',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: 'extra_json',
+        keywords: ['workout', 'activity type', 'running', 'cycling', 'elevation', 'pace', 'average heart rate', 'strava', 'garmin'],
+        fields: [
+            { key: 'timestamp', label: 'Start Date / Timestamp', type: 'datetime', required: true, aliases: ['start', 'from', 'date', 'datetime', 'start time', 'activity date', 'timestamp'] },
+            { key: '_time_of_day', label: 'Start Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'end_timestamp', label: 'End Timestamp', type: 'datetime', aliases: ['end', 'to', 'end time', 'finish'] },
+            { key: '_duration_minutes', label: 'Duration (minutes → End Time)', type: 'decimal', aliases: ['duration (min)', 'duration (minutes)', 'moving time (min)', 'minutes'] },
+            { key: '_duration_seconds', label: 'Duration (seconds → End Time)', type: 'decimal', aliases: ['duration (s)', 'duration (sec)', 'elapsed time (s)', 'moving time'] },
+            { key: 'type', label: 'Activity Type (e.g. Running, Cycling)', type: 'text', aliases: ['activity type', 'type', 'sport', 'workout type', 'exercise'] },
+            { key: 'distance_meters', label: 'Distance (meters)', type: 'decimal', aliases: ['distance (m)', 'distance meters', 'meters'] },
+            { key: '_distance_km', label: 'Distance (km → meters)', type: 'decimal', aliases: ['distance (km)', 'km', 'kilometers'] },
+            { key: '_distance_miles', label: 'Distance (miles → meters)', type: 'decimal', aliases: ['distance (mi)', 'distance (miles)', 'miles'] },
+            { key: 'calories_kcal', label: 'Active Calories (kcal)', type: 'decimal', aliases: ['calories', 'calories (kcal)', 'kcal', 'active calories', 'energy (kcal)'] },
+            { key: 'steps', label: 'Steps', type: 'integer', aliases: ['steps', 'step count'] },
+            { key: 'elevation_meters', label: 'Elevation Gain (meters)', type: 'decimal', aliases: ['elevation', 'elevation (m)', 'elevation gain', 'ascent (m)'] },
+            { key: 'hr_average_bpm', label: 'Average Heart Rate (bpm)', type: 'integer', aliases: ['avg hr', 'average heart rate', 'hr (bpm)', 'heart rate', 'bpm'] },
+            { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'title', 'description', 'comments'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+    {
+        table: 'steps',
+        label: 'Daily Steps',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'date',
+        overflowCol: null,
+        keywords: ['steps', 'step count', 'daily steps', 'pedometer'],
+        fields: [
+            { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'day'] },
+            { key: 'count', label: 'Step Count', type: 'integer', required: true, aliases: ['steps', 'count', 'step count', 'value', 'total steps'] },
+            { key: 'type', label: 'Step / Activity Type', type: 'text', schemaOnly: true, aliases: ['type', 'activity type'] },
+            { key: 'distance_meters', label: 'Distance (meters)', type: 'decimal', aliases: ['distance (m)', 'distance', 'meters'] },
+            { key: '_distance_km', label: 'Distance (km → meters)', type: 'decimal', aliases: ['distance (km)', 'km'] },
+            { key: 'calories_kcal', label: 'Active Calories (kcal)', type: 'decimal', aliases: ['calories', 'calories (kcal)', 'kcal'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'sleep',
+        label: 'Sleep Sessions',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: 'extra_json',
+        keywords: ['sleep', 'bedtime', 'wake up', 'rem', 'deep sleep', 'light sleep', 'awake', 'snoring'],
+        fields: [
+            { key: 'timestamp', label: 'Wake-Up / End Timestamp', type: 'datetime', required: true, aliases: ['to', 'wake up', 'end', 'wake time', 'date', 'timestamp'] },
+            { key: 'start_timestamp', label: 'Bedtime / Start Timestamp', type: 'datetime', aliases: ['from', 'bedtime', 'start', 'sleep start', 'asleep'] },
+            { key: 'duration_hours', label: 'Sleep Duration (hours)', type: 'decimal', aliases: ['duration (h)', 'duration (hours)', 'hours', 'sleep hours', 'total sleep (h)'] },
+            { key: '_duration_minutes_sleep', label: 'Sleep Duration (minutes → hours)', type: 'decimal', aliases: ['duration (min)', 'asleep (min)', 'sleep minutes'] },
+            { key: 'deep_seconds', label: 'Deep Sleep (seconds)', type: 'integer', aliases: ['deep (s)', 'deep seconds'] },
+            { key: '_deep_minutes', label: 'Deep Sleep (minutes → seconds)', type: 'decimal', aliases: ['deep (min)', 'deep sleep (min)'] },
+            { key: 'light_seconds', label: 'Light Sleep (seconds)', type: 'integer', aliases: ['light (s)', 'light seconds'] },
+            { key: '_light_minutes', label: 'Light Sleep (minutes → seconds)', type: 'decimal', aliases: ['light (min)', 'light sleep (min)'] },
+            { key: 'rem_seconds', label: 'REM Sleep (seconds)', type: 'integer', aliases: ['rem (s)', 'rem seconds'] },
+            { key: '_rem_minutes', label: 'REM Sleep (minutes → seconds)', type: 'decimal', aliases: ['rem (min)', 'rem sleep (min)'] },
+            { key: 'awake_seconds', label: 'Awake Time (seconds)', type: 'integer', aliases: ['awake (s)', 'awake seconds'] },
+            { key: 'wake_up_seconds', label: 'Wake Up Duration (seconds)', type: 'integer', schemaOnly: true, aliases: ['wake_up_seconds', 'wake up (s)'] },
+            { key: 'duration_to_sleep_seconds', label: 'Latency to Sleep (seconds)', type: 'integer', schemaOnly: true, aliases: ['duration_to_sleep_seconds', 'duration to sleep (s)'] },
+            { key: 'duration_to_wake_up_seconds', label: 'Latency to Wake Up (seconds)', type: 'integer', schemaOnly: true, aliases: ['duration_to_wake_up_seconds', 'duration to wake up (s)'] },
+            { key: 'average_heart_rate_bpm', label: 'Average Heart Rate (bpm)', type: 'integer', aliases: ['average heart rate', 'avg hr', 'hr avg'] },
+            { key: 'heart_rate_min_bpm', label: 'Min Heart Rate (bpm)', type: 'integer', aliases: ['heart rate (min)', 'min hr'] },
+            { key: 'heart_rate_max_bpm', label: 'Max Heart Rate (bpm)', type: 'integer', aliases: ['heart rate (max)', 'max hr'] },
+            { key: 'snoring_seconds', label: 'Snoring (seconds)', type: 'integer', aliases: ['snoring (s)', 'snoring'] },
+            { key: 'snoring_episodes', label: 'Snoring Episodes', type: 'integer', schemaOnly: true, aliases: ['snoring_episodes', 'snoring episodes'] },
+            { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+    {
+        table: 'heart',
+        label: 'Blood Pressure & Heart Rate',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: 'extra_json',
+        keywords: ['systolic', 'diastolic', 'blood pressure', 'mmhg', 'pulse', 'heart rate'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'systolic_mmhg', label: 'Systolic (mmHg)', type: 'integer', aliases: ['systolic', 'systolic (mmhg)', 'sys'] },
+            { key: 'diastolic_mmhg', label: 'Diastolic (mmHg)', type: 'integer', aliases: ['diastolic', 'diastolic (mmhg)', 'dia'] },
+            { key: 'heart_rate_bpm', label: 'Heart Rate / Pulse (bpm)', type: 'integer', aliases: ['heart rate', 'pulse', 'bpm', 'heart rate (bpm)'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+    {
+        table: 'body_temperature',
+        label: 'Body Temperature',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['body temperature', 'fever', 'value (°c)', 'value (°f)', 'thermometer'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
+            { key: 'temperature_c', label: 'Temperature (°C)', type: 'decimal', aliases: ['temperature (°c)', 'temp (°c)', 'value (°c)', 'celsius', 'temperature'] },
+            { key: '_temperature_f', label: 'Temperature (°F → °C)', type: 'decimal', aliases: ['temperature (°f)', 'temp (°f)', 'value (°f)', 'fahrenheit'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'height',
+        label: 'Height',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['height', 'taille', 'stature'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
+            { key: 'height_m', label: 'Height (meters)', type: 'decimal', aliases: ['height (m)', 'height', 'meters'] },
+            { key: '_height_cm', label: 'Height (cm → meters)', type: 'decimal', aliases: ['height (cm)', 'cm', 'taille (cm)'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'nutrition_daily',
+        label: 'Nutrition — Daily Summary',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'date',
+        overflowCol: 'extra_nutrients_json',
+        keywords: ['energy (kcal)', 'protein (g)', 'carbs (g)', 'fat (g)', 'fiber (g)', 'daily nutrition', 'macros'],
+        fields: [
+            { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'day'] },
+            { key: 'energy_kcal', label: 'Calories (kcal)', type: 'decimal', aliases: ['energy (kcal)', 'calories', 'kcal', 'calories (kcal)'] },
+            { key: 'protein_g', label: 'Protein (g)', type: 'decimal', aliases: ['protein (g)', 'protein'] },
+            { key: 'carbs_g', label: 'Carbs (g)', type: 'decimal', aliases: ['carbs (g)', 'carbohydrates (g)', 'carbs', 'carbohydrates'] },
+            { key: 'fat_g', label: 'Fat (g)', type: 'decimal', aliases: ['fat (g)', 'total fat (g)', 'fat'] },
+            { key: 'fiber_g', label: 'Fiber (g)', type: 'decimal', aliases: ['fiber (g)', 'dietary fiber (g)', 'fiber'] },
+            { key: 'sugars_g', label: 'Sugars (g)', type: 'decimal', aliases: ['sugars (g)', 'sugar (g)', 'sugars'] },
+            { key: 'water_g', label: 'Water (g / mL)', type: 'decimal', aliases: ['water (g)', 'water (ml)', 'water'] },
+            { key: 'caffeine_mg', label: 'Caffeine (mg)', type: 'decimal', aliases: ['caffeine (mg)', 'caffeine'] },
+            { key: 'alcohol_g', label: 'Alcohol (g)', type: 'decimal', aliases: ['alcohol (g)', 'alcohol'] },
+            { key: 'sodium_mg', label: 'Sodium (mg)', type: 'decimal', aliases: ['sodium (mg)', 'sodium'] },
+            { key: 'cholesterol_mg', label: 'Cholesterol (mg)', type: 'decimal', aliases: ['cholesterol (mg)', 'cholesterol'] },
+            { key: 'saturated_g', label: 'Saturated Fat (g)', type: 'decimal', aliases: ['saturated (g)', 'saturated fat (g)'] },
+            { key: 'omega_3_g', label: 'Omega-3 (g)', type: 'decimal', aliases: ['omega-3 (g)', 'omega 3 (g)'] },
+            { key: 'vitamin_c_mg', label: 'Vitamin C (mg)', type: 'decimal', aliases: ['vitamin c (mg)'] },
+            { key: 'vitamin_d_ug', label: 'Vitamin D (µg)', type: 'decimal', aliases: ['vitamin d (µg)', 'vitamin d (ug)'] },
+            { key: 'calcium_mg', label: 'Calcium (mg)', type: 'decimal', aliases: ['calcium (mg)'] },
+            { key: 'iron_mg', label: 'Iron (mg)', type: 'decimal', aliases: ['iron (mg)'] },
+            { key: 'magnesium_mg', label: 'Magnesium (mg)', type: 'decimal', aliases: ['magnesium (mg)'] },
+            { key: 'potassium_mg', label: 'Potassium (mg)', type: 'decimal', aliases: ['potassium (mg)'] },
+            ...buildRemainingNutrientFields([
+                'energy_kcal', 'protein_g', 'carbs_g', 'fat_g', 'fiber_g', 'sugars_g',
+                'water_g', 'caffeine_mg', 'alcohol_g', 'sodium_mg', 'cholesterol_mg',
+                'saturated_g', 'omega_3_g', 'vitamin_c_mg', 'vitamin_d_ug',
+                'calcium_mg', 'iron_mg', 'magnesium_mg', 'potassium_mg'
+            ]),
+            { key: 'completed', label: 'Completed (boolean / 0-1)', type: 'boolean', aliases: ['completed'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_nutrients_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+    {
+        table: 'nutrition_servings',
+        label: 'Nutrition — Food & Meal Entries',
+        group: 'Health & Fitness',
+        category: 'health',
+        timeMode: 'timestamp',
+        overflowCol: 'extra_nutrients_json',
+        keywords: ['food name', 'meal', 'serving', 'breakfast', 'lunch', 'dinner', 'portion'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['day', 'date', 'datetime', 'timestamp'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'meal time', 'heure'] },
+            { key: 'food_name', label: 'Food Name', type: 'text', required: true, aliases: ['food name', 'food', 'item', 'dish', 'recipe'] },
+            { key: 'meal_group', label: 'Meal Group (e.g. Breakfast, Lunch)', type: 'text', aliases: ['group', 'meal', 'meal group'] },
+            { key: 'amount', label: 'Serving Amount', type: 'text', aliases: ['amount', 'serving', 'portion', 'quantity'] },
+            { key: 'category', label: 'Food Category', type: 'text', aliases: ['category'] },
+            { key: 'energy_kcal', label: 'Calories (kcal)', type: 'decimal', aliases: ['energy (kcal)', 'calories', 'kcal'] },
+            { key: 'protein_g', label: 'Protein (g)', type: 'decimal', aliases: ['protein (g)', 'protein'] },
+            { key: 'carbs_g', label: 'Carbs (g)', type: 'decimal', aliases: ['carbs (g)', 'carbs', 'carbohydrates (g)'] },
+            { key: 'fat_g', label: 'Fat (g)', type: 'decimal', aliases: ['fat (g)', 'fat'] },
+            ...buildRemainingNutrientFields(['energy_kcal', 'protein_g', 'carbs_g', 'fat_g']),
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_nutrients_json', type: 'extra', repeatable: true, aliases: [] }
+        ]
+    },
+
+    // --- Finance ---
+    {
+        table: 'transactions',
+        label: 'Finance — Bank & Card Transactions',
+        group: 'Finance',
+        category: 'finance',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['transaction', 'debit', 'credit', 'amount', 'montant', 'libelle', 'merchant', 'payee', 'post date', 'balance', 'amex', 'account', 'card'],
+        fields: [
+            { key: 'timestamp', label: 'Transaction Date', type: 'datetime', required: true, aliases: ['post date', 'posting date', 'transaction date', 'date', 'date operation', 'date de valeur', 'value date'] },
+            { key: 'description', label: 'Description / Merchant', type: 'text', required: true, aliases: ['description', 'merchant', 'payee', 'libelle', 'libellé', 'detail', 'name', 'narration'] },
+            { key: '_amount_major', label: 'Amount (signed: -expense / +income)', type: 'currency', aliases: ['amount', 'montant', 'montant (eur)', 'net amount', 'value'] },
+            { key: '_amount_major_inverted', label: 'Amount (inverted: +charge / -credit, e.g. Amex)', type: 'currency', aliases: ['charge', 'card amount'] },
+            { key: '_debit_major', label: 'Debit / Expense Column', type: 'currency', aliases: ['debit', 'débit', 'withdrawal', 'outflow', 'expense'] },
+            { key: '_credit_major', label: 'Credit / Income Column', type: 'currency', aliases: ['credit', 'crédit', 'deposit', 'inflow', 'income'] },
+            { key: 'amount_cents', label: 'Amount (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['amount_cents', 'amount cents'] },
+            { key: '_balance_major', label: 'Running Balance', type: 'currency', aliases: ['balance', 'solde', 'running balance', 'account balance'] },
+            { key: 'balance_cents', label: 'Running Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
+            { key: 'currency', label: 'Currency (ISO 4217, e.g. USD, EUR)', type: 'text', aliases: ['currency', 'devise', 'curr'] },
+            { key: 'category', label: 'Category', type: 'text', aliases: ['category', 'categorie', 'catégorie', 'type'] },
+            { key: 'account_id', label: 'Account ID', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['account_id', 'account id'] },
+            { key: 'account_name', label: 'Account Name', type: 'text', aliases: ['account name', 'account', 'card member', 'compte'] },
+            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number', 'card number', 'numero de compte', 'iban'] },
+            { key: 'status', label: 'Status (Posted / Pending)', type: 'text', aliases: ['status', 'state', 'statut'] },
+            { key: 'transaction_id', label: 'Transaction / Reference ID', type: 'text', aliases: ['transaction id', 'reference', 'ref', 'check', 'id'] },
+            { key: 'note', label: 'Note / Memo', type: 'text', aliases: ['memo', 'note', 'notes', 'additional details', 'extended details', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'account_balances',
+        label: 'Finance — Account Balance Snapshots',
+        group: 'Finance',
+        category: 'finance',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['net worth', 'balance history', 'account balance', 'closing balance'],
+        fields: [
+            { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp', 'as of'] },
+            { key: '_balance_major', label: 'Balance Amount', type: 'currency', aliases: ['balance', 'amount', 'value', 'solde', 'net worth'] },
+            { key: 'balance_cents', label: 'Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
+            { key: 'currency', label: 'Currency (ISO 4217)', type: 'text', aliases: ['currency', 'devise'] },
+            { key: 'account_id', label: 'Account ID', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['account_id', 'account id'] },
+            { key: 'account_name', label: 'Account Name', type: 'text', aliases: ['account', 'account name', 'name'] },
+            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'accounts',
+        label: 'Finance — Accounts',
+        group: 'Finance',
+        category: 'finance',
+        timeMode: 'none',
+        overflowCol: null,
+        keywords: ['account type', 'account_number', 'balance_cents', 'checking', 'savings', 'retirement'],
+        fields: [
+            { key: 'name', label: 'Account Name', type: 'text', required: true, aliases: ['name', 'account name', 'account', 'compte', 'label'] },
+            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number', 'number', 'iban', 'card number', 'numero de compte'] },
+            { key: 'type', label: 'Account Type (checking, savings, credit, retirement…)', type: 'text', aliases: ['type', 'account type', 'category'] },
+            { key: 'currency', label: 'Currency (ISO 4217)', type: 'text', aliases: ['currency', 'devise', 'curr'] },
+            { key: '_balance_major', label: 'Current Balance (major units)', type: 'currency', aliases: ['balance', 'current balance', 'solde', 'amount'] },
+            { key: 'balance_cents', label: 'Current Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'memo', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+
+    // --- Location & Calendar ---
+    {
+        table: 'place_visits',
+        label: 'Location — Place Visits',
+        group: 'Location & Calendar',
+        category: 'location',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['place', 'venue', 'address', 'checkin', 'check-in', 'visit'],
+        fields: [
+            { key: 'timestamp', label: 'Arrival / Start Timestamp', type: 'datetime', required: true, aliases: ['start', 'arrival', 'date', 'datetime', 'timestamp'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'start time'] },
+            { key: 'end_timestamp', label: 'Departure / End Timestamp', type: 'datetime', aliases: ['end', 'departure', 'end time'] },
+            { key: 'name', label: 'Place Name', type: 'text', aliases: ['name', 'place', 'place name', 'venue', 'title'] },
+            { key: 'address', label: 'Address', type: 'text', aliases: ['address', 'street', 'formatted address', 'location'] },
+            { key: 'lat', label: 'Latitude', type: 'decimal', required: true, aliases: ['lat', 'latitude'] },
+            { key: 'lng', label: 'Longitude', type: 'decimal', required: true, aliases: ['lng', 'lon', 'longitude'] },
+            { key: 'semantic_type', label: 'Category / Semantic Type', type: 'text', aliases: ['category', 'type', 'semantic type'] },
+            { key: 'place_id', label: 'Place ID', type: 'text', aliases: ['place id', 'id'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'location',
+        label: 'Location — GPS Coordinates',
+        group: 'Location & Calendar',
+        category: 'location',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['gps', 'latitude', 'longitude', 'altitude', 'accuracy', 'waypoint', 'trackpoint'],
+        fields: [
+            { key: 'timestamp', label: 'Timestamp', type: 'datetime', required: true, aliases: ['timestamp', 'datetime', 'date', 'time'] },
+            { key: 'lat', label: 'Latitude', type: 'decimal', required: true, aliases: ['lat', 'latitude'] },
+            { key: 'lng', label: 'Longitude', type: 'decimal', required: true, aliases: ['lng', 'lon', 'longitude'] },
+            { key: 'altitude_meters', label: 'Altitude (meters)', type: 'decimal', aliases: ['altitude', 'altitude (m)', 'elevation', 'ele'] },
+            { key: 'accuracy_meters', label: 'Accuracy (meters)', type: 'decimal', aliases: ['accuracy', 'accuracy (m)', 'hdop'] },
+            { key: 'activity_type', label: 'Travel / Activity Mode', type: 'text', aliases: ['activity', 'activity type', 'mode'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'name', 'label'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'calendar_events',
+        label: 'Calendar — Events',
+        group: 'Location & Calendar',
+        category: 'calendar',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['event', 'subject', 'summary', 'start date', 'end date', 'all day', 'calendar', 'meeting'],
+        fields: [
+            { key: 'timestamp', label: 'Start Date / Timestamp', type: 'datetime', required: true, aliases: ['start date', 'start', 'start time', 'date', 'dtstart'] },
+            { key: '_time_of_day', label: 'Start Time (combines with Start Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'end_timestamp', label: 'End Date / Timestamp', type: 'datetime', aliases: ['end date', 'end', 'end time', 'dtend'] },
+            { key: '_duration_minutes', label: 'Duration (minutes → End Time)', type: 'decimal', aliases: ['duration (min)', 'duration', 'minutes'] },
+            { key: 'title', label: 'Event Title / Subject', type: 'text', required: true, aliases: ['subject', 'summary', 'title', 'event', 'name'] },
+            { key: 'location', label: 'Location', type: 'text', aliases: ['location', 'place', 'room'] },
+            { key: 'description', label: 'Description', type: 'text', aliases: ['description', 'details', 'body'] },
+            { key: 'all_day', label: 'All-Day Event (boolean / 0-1)', type: 'boolean', aliases: ['all day', 'all day event', 'all_day'] },
+            { key: 'uid', label: 'Event UID', type: 'text', aliases: ['uid', 'event id', 'id'] },
+            { key: 'recurrence_id', label: 'Recurrence ID Timestamp', type: 'datetime', exactOnly: true, schemaOnly: true, aliases: ['recurrence_id'] },
+            { key: 'status', label: 'Event Status', type: 'text', schemaOnly: true, aliases: ['status'] },
+            { key: 'rrule', label: 'Recurrence Rule (RRULE)', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['rrule'] },
+            { key: 'exdates_json', label: 'Excluded Dates JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['exdates_json'] },
+            { key: 'tzid', label: 'Timezone (IANA TZID)', type: 'text', aliases: ['tzid', 'timezone', 'time zone'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes'] },
+            SOURCE_FIELD
+        ]
+    },
+
+    // --- Music & Social ---
+    {
+        table: 'music',
+        label: 'Music, Podcasts & Audiobooks',
+        group: 'Music & Social',
+        category: 'music',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['track', 'artist', 'album', 'song', 'scrobble', 'lastfm', 'played', 'podcast'],
+        fields: [
+            { key: 'timestamp', label: 'Played At / Timestamp', type: 'datetime', required: true, aliases: ['timestamp', 'played at', 'end time', 'endtime', 'date', 'datetime', 'ts'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time'] },
+            { key: 'track_name', label: 'Track / Episode Title', type: 'text', required: true, aliases: ['track', 'track name', 'song', 'title', 'episode', 'trackname'] },
+            { key: 'artist_name', label: 'Artist / Show Name', type: 'text', aliases: ['artist', 'artist name', 'artistname', 'author', 'podcast', 'show'] },
+            { key: 'album_name', label: 'Album Name', type: 'text', aliases: ['album', 'album name', 'albumname'] },
+            { key: 'duration_ms', label: 'Duration Played (ms)', type: 'integer', aliases: ['ms_played', 'msplayed', 'duration (ms)', 'duration_ms'] },
+            { key: '_duration_seconds', label: 'Duration Played (seconds → ms)', type: 'decimal', aliases: ['duration (s)', 'seconds', 'duration'] },
+            { key: '_duration_minutes', label: 'Duration Played (minutes → ms)', type: 'decimal', aliases: ['duration (min)', 'minutes'] },
+            { key: 'content_type', label: 'Content Type (track / podcast / audiobook)', type: 'text', aliases: ['content type', 'type'] },
+            { key: 'platform', label: 'Platform / Device', type: 'text', aliases: ['platform', 'device', 'client'] },
+            { key: 'media_uri', label: 'Track URI / ID', type: 'text', aliases: ['uri', 'media uri', 'track uri', 'id'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
+        table: 'posts',
+        label: 'Social Posts',
+        group: 'Music & Social',
+        category: 'social',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['post', 'tweet', 'full_text', 'reposts', 'retweets', 'likes', 'bluesky', 'mastodon'],
+        fields: [
+            { key: 'timestamp', label: 'Posted At / Timestamp', type: 'datetime', required: true, aliases: ['created_at', 'created at', 'date', 'datetime', 'timestamp', 'posted at'] },
+            { key: 'text', label: 'Post Text', type: 'text', required: true, aliases: ['text', 'full_text', 'content', 'body', 'message', 'post'] },
+            { key: 'likes', label: 'Likes Count', type: 'integer', aliases: ['likes', 'favorite_count', 'favorites'] },
+            { key: 'reposts', label: 'Reposts / Retweets Count', type: 'integer', aliases: ['reposts', 'retweet_count', 'retweets', 'shares'] },
+            { key: 'reply_to', label: 'Reply To Handle', type: 'text', aliases: ['reply_to', 'in_reply_to', 'reply to'] },
+            { key: 'post_id', label: 'Post ID', type: 'text', aliases: ['post_id', 'id', 'tweet_id'] },
+            { key: 'lang', label: 'Language Code', type: 'text', aliases: ['lang', 'language'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes'] },
+            SOURCE_FIELD
+        ]
+    }
+];
+
+const TABLE_NAME_ALIASES = {
+    electricity: 'electricity_hourly',
+    electric: 'electricity_hourly',
+    solar: 'electricity_hourly',
+    gas: 'gas_daily',
+    natural_gas: 'gas_daily',
+    water: 'water_daily',
+    dive: 'dives',
+    divelog: 'dives',
+    dive_log: 'dives',
+    dive_logs: 'dives',
+    activity: 'activities',
+    workout: 'activities',
+    workouts: 'activities',
+    step: 'steps',
+    temp: 'body_temperature',
+    temperature: 'body_temperature',
+    nutrition: 'nutrition_daily',
+    servings: 'nutrition_servings',
+    nutrition_serving: 'nutrition_servings',
+    transaction: 'transactions',
+    tx: 'transactions',
+    account_balance: 'account_balances',
+    balances: 'account_balances',
+    account: 'accounts',
+    place: 'place_visits',
+    places: 'place_visits',
+    place_visit: 'place_visits',
+    locations: 'location',
+    gps: 'location',
+    calendar: 'calendar_events',
+    calendar_event: 'calendar_events',
+    events: 'calendar_events',
+    post: 'posts',
+    tweet: 'posts',
+    tweets: 'posts'
+};
+
+export function resolveTargetTableName(rawName) {
+    if (!rawName) return null;
+    const cleaned = String(rawName).trim().toLowerCase().replace(/[-\s]+/g, '_');
+    const canonical = TABLE_NAME_ALIASES[cleaned] || cleaned;
+    return CUSTOM_CSV_TABLES.some(t => t.table === canonical) ? canonical : null;
+}
+
+export function getCustomCsvTableMeta(tableName) {
+    return CUSTOM_CSV_TABLES.find(t => t.table === tableName) || null;
+}
+
+function normalizeHeaderToken(str) {
+    return String(str ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[_\-/]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+export function slugifySourceName(filename) {
+    const base = String(filename || 'custom_csv')
+        .replace(/^.*[/\\]/, '')
+        .replace(/\.(?:csv|tsv|txt)(?:\.gz)?$/i, '')
+        .replace(/^\d{4}[-_+]\d{2}(?:[-_+]\d{2})?\s*/, '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '');
+    return base || 'custom_csv';
+}
+
+/**
+ * Parses flexible numeric strings including US thousands (`1,234.56`), European comma decimals
+ * (`28,5`, `1 234,56`), and trailing unit suffixes (`28.5 m`, `45 min`, `14.2 kWh`).
+ *
+ * @param {string|number|null|undefined} raw
+ * @returns {number} Finite float or `NaN`
+ */
+export function parseFlexibleNumber(raw) {
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : NaN;
+    if (raw === null || raw === undefined) return NaN;
+    let str = String(raw).trim();
+    if (!str) return NaN;
+
+    let negative = false;
+    if (/^\(.*\)$/.test(str)) {
+        negative = true;
+        str = str.slice(1, -1).trim();
+    } else if (str.endsWith('-')) {
+        negative = true;
+        str = str.slice(0, -1).trim();
+    }
+
+    // Strip currency symbols, spaces (including NBSP / narrow NBSP), and trailing unit words
+    str = str
+        .replace(/[\u00A0\u202F\s]/g, '')
+        .replace(/^[$€£¥₹CHF]+/i, '')
+        .replace(/[a-zA-Z°%µ/]+$/g, '');
+
+    if (!str) return NaN;
+
+    const lastComma = str.lastIndexOf(',');
+    const lastDot = str.lastIndexOf('.');
+    if (lastComma !== -1 && lastDot !== -1) {
+        if (lastComma > lastDot) {
+            // European: 1.234,56
+            str = str.replace(/\./g, '').replace(',', '.');
+        } else {
+            // US: 1,234.56
+            str = str.replace(/,/g, '');
+        }
+    } else if (lastComma !== -1) {
+        // Single comma: if followed by 3 digits and leading part is >= 1 digit with multiple commas, treat as thousands;
+        // otherwise if 1, 2, or !=3 decimal digits (e.g. "28,5" or "12,50"), treat as decimal comma!
+        const commaCount = (str.match(/,/g) || []).length;
+        const afterComma = str.slice(lastComma + 1);
+        if (commaCount > 1 || (afterComma.length === 3 && /^[+-]?[1-9]\d{0,2}$/.test(str.slice(0, lastComma)))) {
+            // Ambiguous `1,234` vs `1,234` kWh: in CSVs `1,234` without `.` is almost always thousands (1234),
+            // whereas `0,425` (leading 0) is decimal 0.425!
+            str = str.replace(/,/g, '');
+        } else {
+            str = str.replace(',', '.');
+        }
+    }
+
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(str)) return NaN;
+    const num = Number(str);
+    if (!Number.isFinite(num)) return NaN;
+    return negative ? -Math.abs(num) : num;
+}
+
+const SLASH_DATE_RE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?$/i;
+const TIME_ONLY_RE = /^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?$/i;
+
+export function parseTimeOfDayMs(raw) {
+    if (raw === null || raw === undefined) return null;
+    const m = TIME_ONLY_RE.exec(String(raw).trim());
+    if (!m) return null;
+    let h = Number(m[1]);
+    const min = Number(m[2]);
+    const sec = m[3] ? Number(m[3]) : 0;
+    const mer = m[4] ? m[4].toUpperCase() : null;
+    if (min > 59 || sec > 59) return null;
+    if (mer) {
+        if (h < 0 || h > 12) return null;
+        if (mer === 'AM') h = h === 12 ? 0 : h;
+        else h = h === 12 ? 12 : h + 12;
+    } else if (h < 0 || h > 23) {
+        return null;
+    }
+    return ((h * 3600) + (min * 60) + sec) * 1000;
+}
+
+/**
+ * Parses a date or timestamp string respecting `dateOrder` (`'auto' | 'ymd' | 'mdy' | 'dmy'`)
+ * and optional separate `timeStr` (`'14:30'`).
+ */
+export function parseMappedTimestamp(dateRaw, { dateOrder = 'auto', timeRaw = null } = {}) {
+    if (dateRaw === null || dateRaw === undefined) return NaN;
+    const str = String(dateRaw).trim();
+    if (!str) return NaN;
+
+    // Pure Unix epoch seconds (9-10 digits) or milliseconds (11-14 digits)
+    if (/^-?\d{11,14}$/.test(str)) return Number(str);
+    if (/^\d{9,10}$/.test(str)) return Number(str) * 1000;
+
+    let baseTs = NaN;
+    const slashMatch = SLASH_DATE_RE.exec(str);
+    if (slashMatch) {
+        const p1 = Number(slashMatch[1]);
+        const p2 = Number(slashMatch[2]);
+        const year = Number(slashMatch[3]);
+        const hasInlineTime = slashMatch[4] !== undefined;
+        let month;
+        let day;
+        if (dateOrder === 'dmy' || (dateOrder !== 'mdy' && p1 > 12 && p2 <= 12)) {
+            day = p1;
+            month = p2;
+        } else {
+            month = p1;
+            day = p2;
+        }
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+            const probe = new Date(Date.UTC(year, month - 1, day));
+            if (probe.getUTCFullYear() === year && probe.getUTCMonth() === month - 1 && probe.getUTCDate() === day) {
+                if (hasInlineTime) {
+                    const timePart = str.slice(str.indexOf(slashMatch[3]) + 4).trim();
+                    const timeMs = parseTimeOfDayMs(timePart);
+                    const midnight = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+                    baseTs = timeMs !== null ? midnight + timeMs : midnight;
+                } else {
+                    baseTs = new Date(year, month - 1, day, 0, 0, 0, 0).getTime();
+                }
+            }
+        }
+    } else {
+        baseTs = parseFlexibleTimestamp(str);
+    }
+
+    if (Number.isNaN(baseTs)) return NaN;
+
+    // Combine separate Time of Day column if base date didn't already carry a non-midnight time (or apply offset)
+    if (timeRaw !== null && timeRaw !== undefined && String(timeRaw).trim() !== '') {
+        const timeMs = parseTimeOfDayMs(timeRaw);
+        if (timeMs !== null) {
+            const d = new Date(baseTs);
+            const dayMidnight = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0).getTime();
+            return dayMidnight + timeMs;
+        }
+    }
+
+    return baseTs;
+}
+
+export function parseMappedDateKey(dateRaw, { dateOrder = 'auto' } = {}) {
+    if (dateRaw === null || dateRaw === undefined) return null;
+    const str = String(dateRaw).trim();
+    if (!str) return null;
+
+    if (dateOrder !== 'dmy') {
+        const isoOrUs = extractDateKey(str);
+        if (isoOrUs && !SLASH_DATE_RE.test(str)) return isoOrUs;
+    }
+
+    const ts = parseMappedTimestamp(str, { dateOrder });
+    if (Number.isNaN(ts)) return null;
+    return formatLocalDate(ts);
+}
+
+/**
+ * Inspects sample values for each CSV column and infers value types, date order (`ymd`/`mdy`/`dmy`),
+ * and currency hints.
+ */
+export function analyzeCsvColumns(headers, sampleRows) {
+    let sawDmy = false;
+    let sawMdy = false;
+    let sawEur = false;
+    let sawGbp = false;
+    let sawJpy = false;
+
+    const analyses = headers.map((header) => {
+        const normHeader = normalizeHeaderToken(header);
+        const nonEmpty = [];
+        for (const row of sampleRows) {
+            const v = row[header];
+            if (v !== undefined && v !== null && String(v).trim() !== '') {
+                nonEmpty.push(String(v).trim());
+                if (nonEmpty.length >= 25) break;
+            }
+        }
+
+        if (/\beur\b|€|montant|libelle|solde/.test(normHeader)) sawEur = true;
+        if (/\bgbp\b|£/.test(normHeader)) sawGbp = true;
+        if (/\bjpy\b|¥/.test(normHeader)) sawJpy = true;
+
+        if (nonEmpty.length === 0) {
+            return {
+                header,
+                normHeader,
+                inferredType: 'empty',
+                typeLabel: 'Empty',
+                samples: []
+            };
+        }
+
+        let dateCount = 0;
+        let dateTimeCount = 0;
+        let timeCount = 0;
+        let intCount = 0;
+        let decCount = 0;
+        let currencySymbolCount = 0;
+        let boolCount = 0;
+
+        for (const val of nonEmpty) {
+            if (val.includes('€') || /\bEUR\b/.test(val)) { sawEur = true; currencySymbolCount++; }
+            else if (val.includes('£') || /\bGBP\b/.test(val)) { sawGbp = true; currencySymbolCount++; }
+            else if (val.includes('¥') || /\bJPY\b/.test(val)) { sawJpy = true; currencySymbolCount++; }
+            else if (val.includes('$') || /\bUSD\b/.test(val)) { currencySymbolCount++; }
+
+            if (TIME_ONLY_RE.test(val)) {
+                timeCount++;
+                continue;
+            }
+
+            if (/^(?:true|false|yes|no|oui|non)$/i.test(val)) {
+                boolCount++;
+                continue;
+            }
+
+            const slash = SLASH_DATE_RE.exec(val);
+            if (slash) {
+                const p1 = Number(slash[1]);
+                const p2 = Number(slash[2]);
+                if (p1 > 12 && p2 <= 12) sawDmy = true;
+                else if (p2 > 12 && p1 <= 12) sawMdy = true;
+                if (slash[4] !== undefined) dateTimeCount++;
+                else dateCount++;
+                continue;
+            }
+
+            if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s]+\d{1,2}:\d{2})/.test(val)) {
+                dateTimeCount++;
+                continue;
+            }
+            if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(val)) {
+                dateCount++;
+                continue;
+            }
+
+            const num = parseFlexibleNumber(val);
+            if (!Number.isNaN(num) && !/^\d{4}-\d{2}$/.test(val)) {
+                if (Number.isInteger(num) && !/[.,]/.test(val)) intCount++;
+                else decCount++;
+            }
+        }
+
+        const total = nonEmpty.length;
+        const ratio = (c) => c / total;
+        let inferredType = 'text';
+        let typeLabel = 'Text';
+
+        if (ratio(timeCount) >= 0.75) {
+            inferredType = 'time';
+            typeLabel = 'Time';
+        } else if (ratio(dateTimeCount + dateCount) >= 0.75) {
+            if (dateTimeCount > 0) {
+                inferredType = 'datetime';
+                typeLabel = 'Date & Time';
+            } else {
+                inferredType = 'date';
+                typeLabel = 'Date';
+            }
+        } else if (ratio(boolCount) >= 0.8) {
+            inferredType = 'boolean';
+            typeLabel = 'Boolean';
+        } else if (ratio(intCount + decCount) >= 0.75) {
+            const looksMonetary = currencySymbolCount > 0 ||
+                /\b(?:amount|cost|price|debit|credit|balance|montant|solde|usd|eur)\b/.test(normHeader);
+            if (looksMonetary) {
+                inferredType = 'currency';
+                typeLabel = 'Money';
+            } else if (decCount > 0) {
+                inferredType = 'decimal';
+                typeLabel = 'Number';
+            } else {
+                inferredType = 'integer';
+                typeLabel = 'Integer';
+            }
+        }
+
+        return {
+            header,
+            normHeader,
+            inferredType,
+            typeLabel,
+            samples: nonEmpty.slice(0, 3)
+        };
+    });
+
+    const detectedDateOrder = sawDmy && !sawMdy ? 'dmy' : (sawMdy && !sawDmy ? 'mdy' : 'auto');
+    const detectedCurrency = sawEur ? 'EUR' : (sawGbp ? 'GBP' : (sawJpy ? 'JPY' : 'USD'));
+
+    return {
+        columns: analyses,
+        detectedDateOrder,
+        detectedCurrency
+    };
+}
+
+function scoreFieldMatch(field, colAnalysis) {
+    if (field.type === 'extra') return 0;
+    const h = colAnalysis.normHeader;
+    if (!h) return 0;
+
+    const keyNorm = normalizeHeaderToken(field.key.replace(/^_/, ''));
+    if (!field.key.startsWith('_') && h === keyNorm) {
+        return colAnalysis.inferredType === 'empty' ? 95 : 125;
+    }
+
+    let bestAliasScore = 0;
+    const candidates = [keyNorm, ...field.aliases.map(normalizeHeaderToken)];
+
+    for (const alias of candidates) {
+        if (!alias) continue;
+        if (h === alias) {
+            bestAliasScore = Math.max(bestAliasScore, 100);
+        } else if (!field.exactOnly) {
+            if (h.replace(/\s*\([^)]*\)\s*/g, '').trim() === alias) {
+                bestAliasScore = Math.max(bestAliasScore, 92);
+            } else if (alias.length >= 3 && (h.startsWith(alias + ' ') || h.endsWith(' ' + alias) || h.includes(' ' + alias + ' '))) {
+                bestAliasScore = Math.max(bestAliasScore, 78);
+            } else if (alias.length >= 4 && h.includes(alias)) {
+                bestAliasScore = Math.max(bestAliasScore, 64);
+            }
+        }
+    }
+
+    if (bestAliasScore === 0) {
+        // Fallback: if header contains "date" or "time" and types align cleanly
+        if ((field.type === 'datetime' || field.type === 'date') &&
+            (colAnalysis.inferredType === 'date' || colAnalysis.inferredType === 'datetime') &&
+            /\b(?:date|day|time|jour|when)\b/.test(h)) {
+            bestAliasScore = 55;
+        } else if (field.type === 'time' && colAnalysis.inferredType === 'time') {
+            bestAliasScore = 60;
+        }
+    }
+
+    if (bestAliasScore === 0) return 0;
+
+    // Type compatibility adjustment
+    const colType = colAnalysis.inferredType;
+    if (colType === 'empty') return Math.round(bestAliasScore * 0.5);
+
+    if (field.type === 'datetime' || field.type === 'date') {
+        if (colType === 'date' || colType === 'datetime') return bestAliasScore + 15;
+        if (colType === 'integer' || colType === 'text') return Math.round(bestAliasScore * 0.55);
+        return 0;
+    }
+    if (field.type === 'time') {
+        return colType === 'time' ? bestAliasScore + 15 : (colType === 'text' ? Math.round(bestAliasScore * 0.4) : 0);
+    }
+    if (field.type === 'decimal' || field.type === 'integer' || field.type === 'currency') {
+        if (colType === 'decimal' || colType === 'integer' || colType === 'currency') return bestAliasScore + 10;
+        if (colType === 'date' || colType === 'datetime' || colType === 'time') return 0;
+        return Math.round(bestAliasScore * 0.45);
+    }
+    if (field.type === 'text') {
+        if (colType === 'date' || colType === 'datetime') return Math.round(bestAliasScore * 0.3);
+        return bestAliasScore;
+    }
+    return bestAliasScore;
+}
+
+/**
+ * Recommends a column-to-field mapping object (`{ [csvHeader]: targetFieldKey | '' }`)
+ * for a chosen `tableName`.
+ */
+export function suggestColumnMapping(tableName, columnAnalyses, { preserveExtra = null } = {}) {
+    const meta = getCustomCsvTableMeta(tableName);
+    const mapping = {};
+    for (const col of columnAnalyses) {
+        mapping[col.header] = '';
+    }
+    if (!meta) return mapping;
+
+    const hasImportBatchHeader = columnAnalyses.some(c => c.normHeader === 'import batch id');
+
+    // Build all candidate `(col, field, score)` pairs and greedily assign highest confidence first
+    const pairs = [];
+    for (const col of columnAnalyses) {
+        if (col.normHeader === 'import batch id') continue;
+        if (hasImportBatchHeader && col.normHeader === 'id') continue;
+        for (const field of meta.fields) {
+            if (field.type === 'extra') continue;
+            const score = scoreFieldMatch(field, col);
+            if (score >= 45) {
+                pairs.push({ header: col.header, fieldKey: field.key, repeatable: Boolean(field.repeatable), score });
+            }
+        }
+    }
+    pairs.sort((a, b) => b.score - a.score);
+
+    const assignedHeaders = new Set();
+    const assignedFields = new Set();
+
+    // Prevent mutually-redundant virtual unit fields from both auto-binding simultaneously
+    const conflictGroups = [
+        ['grid_import_kwh', '_grid_import_wh', '_net_grid_kwh'],
+        ['grid_export_kwh', '_grid_export_wh'],
+        ['solar_kwh', '_solar_wh'],
+        ['usage_therms', '_usage_ccf', '_usage_kwh_gas'],
+        ['usage_liters', '_usage_gallons', '_usage_m3'],
+        ['max_depth_meters', '_max_depth_feet'],
+        ['bottom_temp_c', '_bottom_temp_f'],
+        ['surface_temp_c', '_surface_temp_f'],
+        ['weight_kg', '_weight_lb'],
+        ['distance_meters', '_distance_km', '_distance_miles'],
+        ['duration_hours', '_duration_minutes_sleep'],
+        ['temperature_c', '_temperature_f'],
+        ['height_m', '_height_cm'],
+        ['amount_cents', '_amount_major', '_amount_major_inverted'],
+        ['balance_cents', '_balance_major'],
+        ['duration_ms', '_duration_seconds', '_duration_minutes']
+    ];
+
+    const conflictsWithAssigned = (fieldKey) => {
+        for (const group of conflictGroups) {
+            if (group.includes(fieldKey) && group.some(g => assignedFields.has(g))) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    for (const pair of pairs) {
+        if (assignedHeaders.has(pair.header)) continue;
+        if (!pair.repeatable && (assignedFields.has(pair.fieldKey) || conflictsWithAssigned(pair.fieldKey))) continue;
+        mapping[pair.header] = pair.fieldKey;
+        assignedHeaders.add(pair.header);
+        if (!pair.repeatable) assignedFields.add(pair.fieldKey);
+    }
+
+    // Fallback: if the required date/timestamp field wasn't matched by name, bind the first detected date/datetime column
+    if (meta.timeMode !== 'none') {
+        const primaryTimeKey = meta.timeMode === 'date' ? 'date' : 'timestamp';
+        if (!assignedFields.has(primaryTimeKey)) {
+            const firstDateCol = columnAnalyses.find(
+                c => !assignedHeaders.has(c.header) && (c.inferredType === 'datetime' || c.inferredType === 'date')
+            );
+            if (firstDateCol) {
+                mapping[firstDateCol.header] = primaryTimeKey;
+                assignedHeaders.add(firstDateCol.header);
+                assignedFields.add(primaryTimeKey);
+            }
+        }
+    }
+
+    const shouldPreserveExtra = preserveExtra !== null
+        ? preserveExtra
+        : (tableName === 'dives');
+    if (shouldPreserveExtra && meta.overflowCol) {
+        for (const col of columnAnalyses) {
+            if (col.normHeader === 'import batch id' || col.normHeader === 'id') continue;
+            if (!mapping[col.header] && col.inferredType !== 'empty') {
+                mapping[col.header] = '_extra';
+            }
+        }
+    }
+
+    return mapping;
+}
+
+/**
+ * Scores all 20 target tables against the CSV's headers, sample values, filename,
+ * and optional user-selected `preferredType` category, returning the best table and ranked list.
+ */
+export function detectBestTargetTable(columnAnalyses, { filename = '', preferredType = '' } = {}) {
+    const normFile = normalizeHeaderToken(String(filename || '').replace(/^.*[/\\]/, ''));
+    const allHeaderText = columnAnalyses.map(c => c.normHeader).join(' | ');
+
+    const ranked = CUSTOM_CSV_TABLES.map((meta) => {
+        let score = 0;
+
+        // 1. Filename keyword cues
+        for (const kw of meta.keywords) {
+            const normKw = normalizeHeaderToken(kw);
+            if (normKw.length >= 3 && normFile.includes(normKw)) {
+                score += 22;
+            }
+        }
+
+        // 2. Table domain keyword cues across headers
+        for (const kw of meta.keywords) {
+            const normKw = normalizeHeaderToken(kw);
+            if (normKw && allHeaderText.includes(normKw)) {
+                score += 18;
+            }
+        }
+
+        // 3. Field match quality from suggested column mapping
+        const suggested = suggestColumnMapping(meta.table, columnAnalyses, { preserveExtra: false });
+        let matchedNonTimeFields = 0;
+        let hasPrimaryTime = false;
+        const primaryTimeKey = meta.timeMode === 'none' ? null : (meta.timeMode === 'date' ? 'date' : 'timestamp');
+        const hasAnyDateCol = columnAnalyses.some(c => c.inferredType === 'date' || c.inferredType === 'datetime');
+
+        for (const col of columnAnalyses) {
+            const targetKey = suggested[col.header];
+            if (!targetKey || targetKey === '_extra' || targetKey === 'source') continue;
+            const field = meta.fields.find(f => f.key === targetKey);
+            if (!field) continue;
+            const fScore = scoreFieldMatch(field, col);
+            score += Math.round(fScore * 0.35);
+            if (primaryTimeKey && targetKey === primaryTimeKey) hasPrimaryTime = true;
+            else if (targetKey !== '_time_of_day') matchedNonTimeFields++;
+        }
+
+        if (meta.timeMode === 'none') {
+            if (hasAnyDateCol) {
+                score = Math.round(score * 0.2);
+            } else if (matchedNonTimeFields >= 2) {
+                score += 20 + matchedNonTimeFields * 8;
+            } else {
+                score = Math.round(score * 0.25);
+            }
+        } else if (hasPrimaryTime && matchedNonTimeFields > 0) {
+            score += 25 + matchedNonTimeFields * 8;
+        } else if (matchedNonTimeFields === 0) {
+            score = Math.round(score * 0.25);
+        }
+
+        // 4. Boost tables belonging to the user's selected `Type:` dropdown filter when set
+        if (preferredType && meta.category === preferredType) {
+            score += 45;
+        }
+
+        return {
+            table: meta.table,
+            label: meta.label,
+            category: meta.category,
+            score
+        };
+    });
+
+    ranked.sort((a, b) => b.score - a.score);
+    const best = ranked[0];
+    return {
+        bestTable: best && best.score > 20 ? best.table : (
+            preferredType
+                ? (CUSTOM_CSV_TABLES.find(t => t.category === preferredType)?.table || 'electricity_hourly')
+                : 'electricity_hourly'
+        ),
+        isAutoConfident: Boolean(best && best.score >= 55),
+        rankedTables: ranked
+    };
+}
+
+/**
+ * Analyzes a raw CSV text string in one call for UI initialization.
+ */
+export function analyzeCustomCsv(text, { filename = '', preferredType = '', delimiter = 'auto' } = {}) {
+    const parsed = CSVParser.parseForMapping(text, { delimiter, maxSampleRows: 35 });
+    const analysis = analyzeCsvColumns(parsed.headers, parsed.sampleRows);
+    const detection = detectBestTargetTable(analysis.columns, { filename, preferredType });
+    const columnMap = suggestColumnMapping(detection.bestTable, analysis.columns);
+
+    return {
+        delimiter: parsed.delimiter,
+        headers: parsed.headers,
+        totalRows: parsed.totalRows,
+        sampleRows: parsed.sampleRows,
+        columns: analysis.columns,
+        detectedDateOrder: analysis.detectedDateOrder,
+        detectedCurrency: analysis.detectedCurrency,
+        bestTable: detection.bestTable,
+        isAutoConfident: detection.isAutoConfident,
+        rankedTables: detection.rankedTables,
+        suggestedColumnMap: columnMap,
+        suggestedSource: slugifySourceName(filename)
+    };
+}
+
+/**
+ * Validates whether a `mappingConfig` satisfies the required fields of `mappingConfig.table`.
+ */
+export function validateCustomCsvMapping(mappingConfig) {
+    const meta = getCustomCsvTableMeta(mappingConfig?.table);
+    if (!meta) return { valid: false, reason: 'Select a target data type.' };
+
+    const assigned = new Set(Object.values(mappingConfig.columnMap || {}).filter(Boolean));
+    const timeKey = meta.timeMode === 'none' ? null : (meta.timeMode === 'date' ? 'date' : 'timestamp');
+    if (timeKey && !assigned.has(timeKey)) {
+        const label = meta.fields.find(f => f.key === timeKey)?.label || 'Date';
+        return { valid: false, reason: `Map a column to "${label}" to continue.` };
+    }
+
+    if (meta.table === 'transactions') {
+        const hasAmount = assigned.has('amount_cents') ||
+            assigned.has('_amount_major') ||
+            assigned.has('_amount_major_inverted') ||
+            assigned.has('_debit_major') ||
+            assigned.has('_credit_major');
+        if (!hasAmount) {
+            return { valid: false, reason: 'Map at least one Amount (or Debit / Credit / amount_cents) column.' };
+        }
+    }
+
+    if (meta.table === 'account_balances') {
+        if (!assigned.has('_balance_major') && !assigned.has('balance_cents')) {
+            return { valid: false, reason: 'Map a Balance column (major units or balance_cents).' };
+        }
+    }
+
+    if (meta.table === 'gas_daily') {
+        if (!assigned.has('usage_therms') && !assigned.has('_usage_ccf') && !assigned.has('_usage_kwh_gas')) {
+            return { valid: false, reason: 'Map a Gas Usage column (therms, CCF, or kWh).' };
+        }
+    }
+
+    if (meta.table === 'water_daily') {
+        if (!assigned.has('usage_liters') && !assigned.has('_usage_gallons') && !assigned.has('_usage_m3')) {
+            return { valid: false, reason: 'Map a Water Usage column (Liters, Gallons, or m³).' };
+        }
+    }
+
+    if (meta.table === 'weight' && !assigned.has('weight_kg') && !assigned.has('_weight_lb')) {
+        return { valid: false, reason: 'Map a Weight column (kg or lb).' };
+    }
+
+    if (meta.table === 'body_temperature' && !assigned.has('temperature_c') && !assigned.has('_temperature_f')) {
+        return { valid: false, reason: 'Map a Temperature column (°C or °F).' };
+    }
+
+    if (meta.table === 'height' && !assigned.has('height_m') && !assigned.has('_height_cm')) {
+        return { valid: false, reason: 'Map a Height column (m or cm).' };
+    }
+
+    for (const field of meta.fields) {
+        if (field.required && field.key !== timeKey && !assigned.has(field.key)) {
+            return { valid: false, reason: `Map a column to "${field.label}" to continue.` };
+        }
+    }
+
+    if (timeKey) {
+        const nonTimeCount = Array.from(assigned).filter(k => k !== timeKey && k !== '_time_of_day' && k !== 'source').length;
+        if (nonTimeCount === 0) {
+            return { valid: false, reason: 'Map at least one measurement or text column besides Date.' };
+        }
+    }
+
+    return { valid: true, reason: '' };
+}
+
+/**
+ * Parses CLI `--map` specifications (e.g. `["Date=timestamp,Val=weight_kg", "Note=note"]`)
+ * into `Array<{ csvColumn: string, targetField: string }>`.
+ */
+export function parseColumnMapOverrides(mapSpecs = []) {
+    const out = [];
+    for (const spec of mapSpecs) {
+        if (!spec) continue;
+        for (const token of String(spec).split(',')) {
+            const trimmed = token.trim();
+            if (!trimmed) continue;
+            const eqIdx = trimmed.indexOf('=');
+            if (eqIdx <= 0) {
+                throw new Error(`Invalid --map entry "${trimmed}". Expected "<csv_column>=<target_field>".`);
+            }
+            const csvColumn = trimmed.slice(0, eqIdx).trim();
+            const targetField = trimmed.slice(eqIdx + 1).trim();
+            out.push({ csvColumn, targetField });
+        }
+    }
+    return out;
+}
+
+/**
+ * Builds and validates a `customMapping` configuration for importing CSV/TSV text
+ * directly into `rawTableName` (used by `life.js import --table <name>`).
+ */
+export function buildTableMappingConfigForCsv(text, rawTableName, {
+    filename = 'custom.csv',
+    source = '',
+    overrideSource = false,
+    delimiter = 'auto',
+    dateOrder = 'auto',
+    defaultCurrency = '',
+    accountName = '',
+    columnOverrides = []
+} = {}) {
+    const resolvedTable = resolveTargetTableName(rawTableName);
+    if (!resolvedTable) {
+        const allTables = CUSTOM_CSV_TABLES.map(t => t.table).join(', ');
+        return {
+            ok: false,
+            error: `Unknown target table "${rawTableName}". Valid tables: ${allTables}`
+        };
+    }
+
+    const meta = getCustomCsvTableMeta(resolvedTable);
+    const parsed = CSVParser.parseForMapping(text, { delimiter, maxSampleRows: 35 });
+    if (parsed.headers.length === 0 || parsed.totalRows === 0) {
+        return {
+            ok: false,
+            error: 'CSV input is empty or contains no data rows.'
+        };
+    }
+
+    const analysis = analyzeCsvColumns(parsed.headers, parsed.sampleRows);
+    const columnMap = suggestColumnMapping(resolvedTable, analysis.columns);
+    const validFields = meta.fields.filter(f => f.type !== 'extra' || meta.overflowCol);
+
+    for (const { csvColumn, targetField } of columnOverrides) {
+        const exactHeader = parsed.headers.find(h => h === csvColumn)
+            || parsed.headers.find(h => h.trim().toLowerCase() === csvColumn.toLowerCase())
+            || parsed.headers.find(h => normalizeHeaderToken(h) === normalizeHeaderToken(csvColumn));
+        if (!exactHeader) {
+            return {
+                ok: false,
+                error: `Column "${csvColumn}" in --map was not found in CSV headers: [${parsed.headers.join(', ')}]`
+            };
+        }
+
+        if (!targetField || /^(?:ignore|none|skip|-)$/i.test(targetField)) {
+            columnMap[exactHeader] = '';
+            continue;
+        }
+
+        const fieldLower = targetField.toLowerCase();
+        const matchedField = validFields.find(f => f.key.toLowerCase() === fieldLower)
+            || validFields.find(f => f.key.toLowerCase() === `_${fieldLower}`);
+        if (!matchedField) {
+            const validKeys = validFields.map(f => f.key).join(', ');
+            return {
+                ok: false,
+                error: `Unknown target field "${targetField}" for table "${resolvedTable}". Valid fields: ${validKeys}`
+            };
+        }
+
+        if (!matchedField.repeatable) {
+            for (const key of Object.keys(columnMap)) {
+                if (columnMap[key] === matchedField.key) {
+                    columnMap[key] = '';
+                }
+            }
+        }
+        columnMap[exactHeader] = matchedField.key;
+    }
+
+    const effectiveSource = String(source || '').trim() || slugifySourceName(filename);
+    const effectiveCurrency = String(defaultCurrency || '').trim().toUpperCase() || analysis.detectedCurrency || 'USD';
+
+    const config = {
+        table: resolvedTable,
+        delimiter,
+        dateOrder: dateOrder || 'auto',
+        defaultCurrency: effectiveCurrency,
+        accountName: String(accountName || '').trim(),
+        source: effectiveSource,
+        overrideSource: Boolean(overrideSource),
+        columnMap
+    };
+
+    const check = validateCustomCsvMapping(config);
+    if (!check.valid) {
+        const mappedPairs = Object.entries(columnMap)
+            .filter(([, v]) => Boolean(v))
+            .map(([k, v]) => `${k} -> ${v}`)
+            .join(', ');
+        const schemaKeys = validFields.filter(f => !f.key.startsWith('_') && f.key !== 'source').map(f => f.key);
+        const helperKeys = validFields.filter(f => f.key.startsWith('_') && f.type !== 'extra').map(f => f.key);
+        return {
+            ok: false,
+            error: [
+                check.reason,
+                `  CSV headers      : ${parsed.headers.join(', ')}`,
+                `  Auto-mapped      : ${mappedPairs || '(none)'}`,
+                `  Schema columns   : ${schemaKeys.join(', ')}`,
+                ...(helperKeys.length > 0 ? [`  Unit helpers     : ${helperKeys.join(', ')}`] : []),
+                `  Tip: Match column headers to "node life.js schema ${resolvedTable}" or pass --map "<csv_col>=<field>".`
+            ].join('\n')
+        };
+    }
+
+    return {
+        ok: true,
+        config,
+        headers: parsed.headers,
+        totalRows: parsed.totalRows,
+        error: ''
+    };
+}
+
+function fToC(f) {
+    return Math.round(((f - 32) * 5 / 9) * 100) / 100;
+}
+
+/**
+ * Maps parsed CSV row objects into normalized SQLite table payloads using `mappingConfig`,
+ * applying unit conversions, date-order resolution, extra_json packing, and intra-bucket aggregation.
+ *
+ * @param {Array<Object>} rows
+ * @param {object} mappingConfig
+ * @returns {{ table: string, source: string, items: Array<Object>, skippedEmpty: number, errorCount: number }}
+ */
+export function mapCustomCsvRows(rows, mappingConfig) {
+    const meta = getCustomCsvTableMeta(mappingConfig?.table);
+    if (!meta) {
+        throw new Error(`Unsupported target table: ${mappingConfig?.table}`);
+    }
+
+    const table = meta.table;
+    const source = String(mappingConfig.source || 'custom_csv').trim() || 'custom_csv';
+    const overrideSource = Boolean(mappingConfig.overrideSource);
+    const dateOrder = mappingConfig.dateOrder || 'auto';
+    const defaultCurrency = String(mappingConfig.defaultCurrency || 'USD').trim().toUpperCase() || 'USD';
+    const defaultAccountName = String(mappingConfig.accountName || '').trim();
+    const columnMap = mappingConfig.columnMap || {};
+
+    const fieldByKey = new Map(meta.fields.map(f => [f.key, f]));
+    const activeEntries = Object.entries(columnMap).filter(([, targetKey]) => Boolean(targetKey));
+
+    let timeSourceCol = null;
+    let dateSourceCol = null;
+    for (const [csvCol, targetKey] of activeEntries) {
+        if (targetKey === '_time_of_day') timeSourceCol = csvCol;
+        if (targetKey === 'timestamp' || targetKey === 'date') dateSourceCol = csvCol;
+    }
+
+    const mappedItems = [];
+    let skippedEmpty = 0;
+    let errorCount = 0;
+
+    for (const row of rows) {
+        // Skip completely blank lines
+        const hasAnyCell = activeEntries.some(([csvCol]) => {
+            const v = row[csvCol];
+            return v !== undefined && v !== null && String(v).trim() !== '';
+        });
+        if (!hasAnyCell) {
+            skippedEmpty++;
+            continue;
+        }
+
+        const out = { source };
+        const extraObj = {};
+        let hasExtra = false;
+
+        // 1. Primary Date / Timestamp (when timeMode !== 'none')
+        const rawDateVal = dateSourceCol ? row[dateSourceCol] : null;
+        if (meta.timeMode === 'date') {
+            const dateKey = parseMappedDateKey(rawDateVal, { dateOrder });
+            if (!dateKey) {
+                errorCount++;
+                continue;
+            }
+            out.date = dateKey;
+        } else if (meta.timeMode !== 'none') {
+            const rawTimeVal = timeSourceCol ? row[timeSourceCol] : null;
+            const ts = parseMappedTimestamp(rawDateVal, { dateOrder, timeRaw: rawTimeVal });
+            if (Number.isNaN(ts)) {
+                errorCount++;
+                continue;
+            }
+            out.timestamp = ts;
+        }
+
+        // 2. Remaining mapped columns
+        let debitCents = null;
+        let creditCents = null;
+        let signedAmountRaw = null;
+        let invertedAmountRaw = null;
+        let balanceMajorRaw = null;
+        let fatPctVal = null;
+        let durationMinutesHelper = null;
+        let durationSecondsHelper = null;
+
+        for (const [csvCol, targetKey] of activeEntries) {
+            if (targetKey === 'timestamp' || targetKey === 'date' || targetKey === '_time_of_day') continue;
+            const rawVal = row[csvCol];
+            if (rawVal === undefined || rawVal === null) continue;
+            const strVal = String(rawVal).trim();
+            if (strVal === '') continue;
+
+            if (targetKey === '_extra') {
+                const numProbe = parseFlexibleNumber(strVal);
+                extraObj[csvCol] = (!Number.isNaN(numProbe) && /^[+-]?\d+(?:[.,]\d+)?$/.test(strVal))
+                    ? numProbe
+                    : strVal;
+                hasExtra = true;
+                continue;
+            }
+
+            // Virtual unit / currency / duration helpers
+            switch (targetKey) {
+                case '_grid_import_wh': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.grid_import_kwh = (out.grid_import_kwh || 0) + n / 1000;
+                    continue;
+                }
+                case '_grid_export_wh': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.grid_export_kwh = (out.grid_export_kwh || 0) + Math.abs(n) / 1000;
+                    continue;
+                }
+                case '_net_grid_kwh': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) {
+                        if (n >= 0) out.grid_import_kwh = (out.grid_import_kwh || 0) + n;
+                        else out.grid_export_kwh = (out.grid_export_kwh || 0) + Math.abs(n);
+                    }
+                    continue;
+                }
+                case '_solar_wh': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.solar_kwh = (out.solar_kwh || 0) + n / 1000;
+                    continue;
+                }
+                case '_usage_ccf': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.usage_therms = Math.round(n * THERMS_PER_CCF * 1000) / 1000;
+                    continue;
+                }
+                case '_usage_kwh_gas': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.usage_therms = Math.round((n / KWH_PER_THERM) * 1000) / 1000;
+                    continue;
+                }
+                case '_usage_gallons': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.usage_liters = Math.round(n * LITERS_PER_US_GALLON * 100) / 100;
+                    continue;
+                }
+                case '_usage_m3': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.usage_liters = Math.round(n * 1000 * 100) / 100;
+                    continue;
+                }
+                case '_max_depth_feet': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.max_depth_meters = Math.round(n * METERS_PER_FOOT * 100) / 100;
+                    continue;
+                }
+                case '_bottom_temp_f': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.bottom_temp_c = fToC(n);
+                    continue;
+                }
+                case '_surface_temp_f': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.surface_temp_c = fToC(n);
+                    continue;
+                }
+                case '_weight_lb': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n > 0) out.weight_kg = Math.round(n * KG_PER_LB * 100) / 100;
+                    continue;
+                }
+                case '_fat_pct': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) fatPctVal = n;
+                    continue;
+                }
+                case '_distance_km': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.distance_meters = Math.round(n * 1000);
+                    continue;
+                }
+                case '_distance_miles': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.distance_meters = Math.round(n * METERS_PER_MILE);
+                    continue;
+                }
+                case '_duration_minutes': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) durationMinutesHelper = n;
+                    continue;
+                }
+                case '_duration_seconds': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) durationSecondsHelper = n;
+                    continue;
+                }
+                case '_duration_minutes_sleep': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.duration_hours = Math.round((n / 60) * 100) / 100;
+                    continue;
+                }
+                case '_deep_minutes': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.deep_seconds = Math.round(n * 60);
+                    continue;
+                }
+                case '_light_minutes': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.light_seconds = Math.round(n * 60);
+                    continue;
+                }
+                case '_rem_minutes': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.rem_seconds = Math.round(n * 60);
+                    continue;
+                }
+                case '_temperature_f': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n)) out.temperature_c = fToC(n);
+                    continue;
+                }
+                case '_height_cm': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n > 0) out.height_m = Math.round((n / 100) * 1000) / 1000;
+                    continue;
+                }
+                case '_amount_major':
+                    signedAmountRaw = strVal;
+                    continue;
+                case '_amount_major_inverted':
+                    invertedAmountRaw = strVal;
+                    continue;
+                case '_debit_major':
+                    debitCents = strVal;
+                    continue;
+                case '_credit_major':
+                    creditCents = strVal;
+                    continue;
+                case '_balance_major':
+                    balanceMajorRaw = strVal;
+                    continue;
+                default:
+                    break;
+            }
+
+            const fieldMeta = fieldByKey.get(targetKey);
+            const fType = fieldMeta ? fieldMeta.type : 'text';
+
+            if (fType === 'datetime') {
+                const ts = parseMappedTimestamp(strVal, { dateOrder });
+                if (!Number.isNaN(ts)) out[targetKey] = ts;
+            } else if (fType === 'integer') {
+                const n = parseFlexibleNumber(strVal);
+                if (!Number.isNaN(n)) out[targetKey] = Math.round(n);
+            } else if (fType === 'decimal' || fType === 'currency') {
+                const n = parseFlexibleNumber(strVal);
+                if (!Number.isNaN(n)) out[targetKey] = n;
+            } else if (fType === 'boolean') {
+                out[targetKey] = /^(?:1|true|yes|y|oui)$/i.test(strVal) ? 1 : 0;
+            } else {
+                // Concatenate multiple columns mapped to `note` cleanly
+                if (targetKey === 'note' && out.note) {
+                    out.note = `${out.note} · ${strVal}`;
+                } else {
+                    out[targetKey] = strVal;
+                }
+            }
+        }
+
+        // 3. Post-field synthesis & domain validations
+        if (fatPctVal !== null && out.weight_kg > 0 && out.fat_mass_kg === undefined) {
+            out.fat_mass_kg = Math.round((out.weight_kg * fatPctVal / 100) * 100) / 100;
+        }
+
+        if (table === 'activities' || table === 'calendar_events') {
+            if (!out.end_timestamp && out.timestamp) {
+                if (durationMinutesHelper !== null) {
+                    out.end_timestamp = out.timestamp + Math.round(durationMinutesHelper * 60000);
+                } else if (durationSecondsHelper !== null) {
+                    out.end_timestamp = out.timestamp + Math.round(durationSecondsHelper * 1000);
+                }
+            }
+            if (table === 'activities' && !out.type) {
+                out.type = 'Workout';
+            }
+        }
+
+        if (table === 'music') {
+            if (out.duration_ms === undefined) {
+                if (durationSecondsHelper !== null) out.duration_ms = Math.round(durationSecondsHelper * 1000);
+                else if (durationMinutesHelper !== null) out.duration_ms = Math.round(durationMinutesHelper * 60000);
+                else out.duration_ms = 0;
+            }
+            if (out.content_type) {
+                const ct = String(out.content_type).toLowerCase();
+                out.content_type = (ct === 'podcast' || ct === 'audiobook') ? ct : 'track';
+            } else {
+                out.content_type = 'track';
+            }
+        }
+
+        if (table === 'sleep' && out.duration_hours === undefined && out.start_timestamp && out.timestamp > out.start_timestamp) {
+            out.duration_hours = Math.round(((out.timestamp - out.start_timestamp) / 3600000) * 100) / 100;
+        }
+
+        if (overrideSource || !out.source) {
+            out.source = source;
+        }
+
+        if (table === 'accounts') {
+            if (!out.name) {
+                errorCount++;
+                continue;
+            }
+            const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
+            out.currency = cur;
+            if (balanceMajorRaw !== null) {
+                const bCents = parseMinorUnits(balanceMajorRaw, cur);
+                if (bCents !== null) out.balance_cents = bCents;
+            }
+            if (out.balance_cents === undefined || out.balance_cents === null) {
+                out.balance_cents = 0;
+            }
+            if (!out.type) {
+                out.type = 'checking';
+            }
+        }
+
+        if (table === 'transactions' || table === 'account_balances') {
+            const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
+            out.currency = cur;
+            if (!out.account_name && defaultAccountName) {
+                out.account_name = defaultAccountName;
+            }
+
+            if (balanceMajorRaw !== null) {
+                const bCents = parseMinorUnits(balanceMajorRaw, cur);
+                if (bCents !== null) out.balance_cents = bCents;
+            }
+
+            if (table === 'transactions') {
+                let amountCents = (out.amount_cents !== undefined && out.amount_cents !== null)
+                    ? out.amount_cents
+                    : null;
+                if (signedAmountRaw !== null) {
+                    amountCents = parseMinorUnits(signedAmountRaw, cur);
+                } else if (invertedAmountRaw !== null) {
+                    const parsed = parseMinorUnits(invertedAmountRaw, cur);
+                    amountCents = parsed !== null ? -parsed : null;
+                } else if (debitCents !== null || creditCents !== null) {
+                    const d = debitCents !== null ? parseMinorUnits(debitCents, cur) : 0;
+                    const c = creditCents !== null ? parseMinorUnits(creditCents, cur) : 0;
+                    if (d !== null || c !== null) {
+                        amountCents = Math.abs(c || 0) - Math.abs(d || 0);
+                    }
+                }
+                if (amountCents === null) {
+                    errorCount++;
+                    continue;
+                }
+                out.amount_cents = amountCents;
+                if (!out.description) out.description = 'Transaction';
+            } else if (out.balance_cents === undefined || out.balance_cents === null) {
+                errorCount++;
+                continue;
+            }
+        }
+
+        if (table === 'dives') {
+            if (out.max_depth_meters !== undefined && out.max_depth_meters < 0) {
+                out.max_depth_meters = Math.abs(out.max_depth_meters);
+            }
+            if (out.duration_minutes !== undefined && out.duration_minutes < 0) {
+                out.duration_minutes = Math.abs(out.duration_minutes);
+            }
+            if (out.divers && typeof out.divers === 'string' && !out.divers.trim().startsWith('[')) {
+                const list = out.divers.split(/[,+]/).map(s => s.trim()).filter(Boolean);
+                out.divers = JSON.stringify(list);
+                if (out.total_divers === undefined && list.length > 0) {
+                    out.total_divers = list.length + 1;
+                }
+            }
+            if ((out.lat === undefined || out.lng === undefined) && (out.spot || out.city || out.country)) {
+                const resolved = resolveDiveCoordinates(out);
+                if (resolved) {
+                    out.lat = resolved[0];
+                    out.lng = resolved[1];
+                }
+            }
+        }
+
+        if ((table === 'location' || table === 'place_visits') &&
+            (out.lat === undefined || out.lng === undefined || out.lat < -90 || out.lat > 90 || out.lng < -180 || out.lng > 180)) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'weight' && !(out.weight_kg > 0)) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'height' && !(out.height_m > 0)) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'body_temperature' && out.temperature_c === undefined) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'water_daily' && out.usage_liters === undefined) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'gas_daily' && out.usage_therms === undefined) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'steps' && (out.count === undefined || out.count < 0)) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'nutrition_servings' && !out.food_name) {
+            errorCount++;
+            continue;
+        }
+
+        if (table === 'calendar_events' && !out.title) {
+            out.title = '(Busy)';
+        }
+
+        if (table === 'posts' && !out.text) {
+            errorCount++;
+            continue;
+        }
+
+        if (hasExtra && meta.overflowCol) {
+            if (out[meta.overflowCol]) {
+                try {
+                    const existingJson = JSON.parse(out[meta.overflowCol]);
+                    if (existingJson && typeof existingJson === 'object' && !Array.isArray(existingJson)) {
+                        out[meta.overflowCol] = JSON.stringify({ ...existingJson, ...extraObj });
+                    }
+                } catch {
+                    // Keep explicit JSON string as-is if non-object
+                }
+            } else {
+                out[meta.overflowCol] = JSON.stringify(extraObj);
+            }
+        }
+
+        mappedItems.push(out);
+    }
+
+    // 4. Table-level bucket aggregation for sub-hourly electricity and intraday daily water/gas
+    let finalItems = mappedItems;
+    if (table === 'electricity_hourly' && mappedItems.length > 0) {
+        const hasNonMidnight = mappedItems.some(item => {
+            const d = new Date(item.timestamp);
+            return d.getHours() !== 0 || d.getMinutes() !== 0;
+        });
+        const byHour = new Map();
+        const sumFields = ['grid_import_kwh', 'grid_export_kwh', 'solar_kwh', 'home_consumption_kwh', 'vehicle_kwh', 'battery_kwh', 'cost_usd'];
+        for (const item of mappedItems) {
+            const d = new Date(item.timestamp);
+            d.setMinutes(0, 0, 0);
+            const hourTs = d.getTime();
+            const existing = byHour.get(hourTs);
+            if (!existing) {
+                const clone = { ...item, timestamp: hourTs };
+                if (!hasNonMidnight) clone._isDailyAggregate = true;
+                byHour.set(hourTs, clone);
+            } else {
+                for (const f of sumFields) {
+                    if (item[f] !== undefined) {
+                        existing[f] = Math.round(((existing[f] || 0) + item[f]) * 10000) / 10000;
+                    }
+                }
+                if (item.note && !existing.note) existing.note = item.note;
+            }
+        }
+        finalItems = Array.from(byHour.values());
+    } else if ((table === 'water_daily' || table === 'gas_daily') && mappedItems.length > 1) {
+        const valField = table === 'water_daily' ? 'usage_liters' : 'usage_therms';
+        const byDate = new Map();
+        for (const item of mappedItems) {
+            const existing = byDate.get(item.date);
+            if (!existing) {
+                byDate.set(item.date, { ...item });
+            } else {
+                if (item[valField] !== undefined) {
+                    existing[valField] = Math.round(((existing[valField] || 0) + item[valField]) * 1000) / 1000;
+                }
+                if (table === 'gas_daily' && item.cost_usd !== undefined) {
+                    existing.cost_usd = Math.round(((existing.cost_usd || 0) + item.cost_usd) * 100) / 100;
+                }
+                if (item.note && !existing.note) existing.note = item.note;
+            }
+        }
+        finalItems = Array.from(byDate.values());
+    }
+
+    return {
+        table,
+        source,
+        items: finalItems,
+        skippedEmpty,
+        errorCount
+    };
+}

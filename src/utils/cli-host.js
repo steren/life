@@ -190,6 +190,32 @@ export const cliHost = {
         return textDecoder.decode(bytes);
     },
 
+    async readStdinBytes() {
+        const stream = globalThis.Deno?.stdin?.readable
+            || (typeof globalThis.Bun?.stdin?.stream === 'function' ? globalThis.Bun.stdin.stream() : null)
+            || globalThis.process?.stdin;
+        if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
+            throw new Error('Standard input stream is not available in this runtime.');
+        }
+        const chunks = [];
+        let totalLength = 0;
+        const encoder = new TextEncoder();
+        for await (const chunk of stream) {
+            const bytes = chunk instanceof Uint8Array
+                ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                : encoder.encode(String(chunk));
+            chunks.push(bytes);
+            totalLength += bytes.byteLength;
+        }
+        const out = new Uint8Array(totalLength);
+        let offset = 0;
+        for (const c of chunks) {
+            out.set(c, offset);
+            offset += c.byteLength;
+        }
+        return out;
+    },
+
     async writeBytes(pathOrUrl, uint8Array) {
         const target = resolveTarget(pathOrUrl);
         const bytes = uint8Array instanceof Uint8Array ? uint8Array : new Uint8Array(uint8Array);

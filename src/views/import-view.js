@@ -4,9 +4,66 @@ import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
 import { escapeHtml } from '../utils/html.js';
 import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
+import { CSVParser } from '../utils/csv-parser.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
+import { minorUnitsToMajor } from '../utils/currency.js';
+import {
+    CUSTOM_CSV_TABLES,
+    analyzeCustomCsv,
+    getCustomCsvTableMeta,
+    mapCustomCsvRows,
+    suggestColumnMapping,
+    validateCustomCsvMapping
+} from '../utils/custom-csv-mapper.js';
 import { saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 import { SUPPORTED_SOURCE_GROUPS } from '../utils/supported-sources.js';
+
+const SAVED_MAPPINGS_KEY = 'life_csv_mappings_v1';
+
+function buildHeaderSignature(headers) {
+    return (headers || []).map(h => String(h).trim().toLowerCase()).join('|');
+}
+
+function loadSavedCsvMapping(headers) {
+    if (!headers || headers.length === 0) return null;
+    try {
+        const raw = localStorage.getItem(SAVED_MAPPINGS_KEY);
+        if (!raw) return null;
+        const map = JSON.parse(raw);
+        const sig = buildHeaderSignature(headers);
+        return (map && typeof map === 'object' && map[sig]) ? map[sig] : null;
+    } catch {
+        return null;
+    }
+}
+
+function saveCsvMappingTemplate(headers, config) {
+    if (!headers || headers.length === 0 || !config) return;
+    try {
+        const raw = localStorage.getItem(SAVED_MAPPINGS_KEY);
+        const store = raw ? JSON.parse(raw) : {};
+        const sig = buildHeaderSignature(headers);
+        store[sig] = {
+            table: config.table,
+            dateOrder: config.dateOrder,
+            defaultCurrency: config.defaultCurrency,
+            accountName: config.accountName,
+            source: config.source,
+            columnMap: config.columnMap,
+            savedAt: Date.now()
+        };
+        // Cap stored templates to the 40 most recent signatures
+        const entries = Object.entries(store).sort((a, b) => (b[1]?.savedAt || 0) - (a[1]?.savedAt || 0)).slice(0, 40);
+        localStorage.setItem(SAVED_MAPPINGS_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {
+        // Ignore private-browsing / quota restrictions
+    }
+}
+
+function isMappableTabularFilename(name) {
+    const lower = String(name || '').toLowerCase().replace(/\.gz$/, '');
+    return lower.endsWith('.csv') || lower.endsWith('.tsv') || lower.endsWith('.txt');
+}
 
 const PROVIDER_LABELS = {
     pge: 'PG&E',
@@ -32,7 +89,8 @@ const PROVIDER_LABELS = {
     GoogleTimelineImporter: 'Google Timeline',
     GoogleCalendarImporter: 'Google Calendar',
     TwitterImporter: 'Twitter / X',
-    FlumeImporter: 'Flume'
+    FlumeImporter: 'Flume',
+    CustomCsvMapper: 'Custom CSV'
 };
 
 function formatProviderLabel(sourceOrName) {
@@ -201,10 +259,18 @@ export class ImportView extends HTMLElement {
     constructor() {
         super();
         this._activeFilter = 'all';
+        this._unrecognizedFiles = new Map();
+        this._mapperState = null;
+        this._onDocumentPaste = (e) => this.handleDocumentPaste(e);
     }
 
     connectedCallback() {
+        document.addEventListener('paste', this._onDocumentPaste);
         this.render();
+    }
+
+    disconnectedCallback() {
+        document.removeEventListener('paste', this._onDocumentPaste);
     }
 
     render() {
@@ -269,10 +335,18 @@ export class ImportView extends HTMLElement {
                                 <span class="separator">or</span>
                                 <button id="folder-btn" type="button" class="secondary-btn">Select Folder</button>
                             ` : ''}
+                            <span class="separator">or</span>
+                            <button id="map-custom-csv-btn" type="button" class="secondary-btn">Map Custom CSV…</button>
+                            <input type="file" id="custom-csv-input" accept=".csv,.tsv,.txt,.gz" hidden>
+                            <span class="separator">or</span>
+                            <button id="paste-csv-btn" type="button" class="secondary-btn">Paste Sheet / CSV…</button>
                         </div>
 
-                        <p class="import-drop-hint">Drop CSV, JSON, ICS, <code>.gz</code>, <code>.zip</code> archives, or folders anywhere in this box.</p>
+                        <p class="import-drop-hint">Drop CSV, JSON, ICS, <code>.gz</code>, <code>.zip</code> archives, or folders — or copy cells from Google Sheets / CSV and press <kbd class="inline-kbd">${/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '') ? '⌘V' : 'Ctrl+V'}</kbd> anywhere here.</p>
                     </div>
+
+                    <div id="paste-csv-area" class="paste-csv-area" hidden></div>
+                    <div id="custom-mapper-area" class="custom-mapper-area" hidden></div>
 
                     ${supportedListHtml}
 
@@ -282,6 +356,8 @@ export class ImportView extends HTMLElement {
         `;
 
         const input = this.querySelector('#csv-input');
+        const customCsvBtn = this.querySelector('#map-custom-csv-btn');
+        const customCsvInput = this.querySelector('#custom-csv-input');
         const folderBtn = this.querySelector('#folder-btn');
         const dropzone = this.querySelector('#import-dropzone');
         const typeSelect = this.querySelector('#type-select');
@@ -323,7 +399,8 @@ export class ImportView extends HTMLElement {
 
             providerSelect.innerHTML = '<option value="">(Auto-detect)</option>';
 
-            const list = (type && providers[type]) ? providers[type] : Object.values(providers).flat();
+            const list = (type && providers[type]) ? [...providers[type]] : Object.values(providers).flat();
+            list.push({ value: 'custom_csv', label: 'Custom CSV (Map columns…)' });
             list.forEach(p => {
                 const option = document.createElement('option');
                 option.value = p.value;
@@ -338,7 +415,41 @@ export class ImportView extends HTMLElement {
 
         updateProviders();
         typeSelect.addEventListener('change', updateProviders);
-        input.addEventListener('change', (e) => this.handleFileSelection(e.target.files));
+        input.addEventListener('change', (e) => {
+            const selected = Array.from(e.target.files || []);
+            e.target.value = '';
+            this.handleFileSelection(selected);
+        });
+
+        if (customCsvBtn && customCsvInput) {
+            customCsvBtn.addEventListener('click', () => customCsvInput.click());
+            customCsvInput.addEventListener('change', (e) => {
+                const file = e.target.files && e.target.files[0];
+                e.target.value = '';
+                if (file) {
+                    this.closePastePanel();
+                    this.openCustomCsvMapper(file);
+                }
+            });
+        }
+
+        const pasteCsvBtn = this.querySelector('#paste-csv-btn');
+        if (pasteCsvBtn) {
+            pasteCsvBtn.addEventListener('click', () => this.openPastePanel());
+        }
+
+        const statusArea = this.querySelector('#status-area');
+        if (statusArea) {
+            statusArea.addEventListener('click', (e) => {
+                const mapBtn = e.target.closest('[data-map-file]');
+                if (!mapBtn) return;
+                const key = mapBtn.dataset.mapFile;
+                const fileObj = this._unrecognizedFiles.get(key);
+                if (fileObj) {
+                    this.openCustomCsvMapper(fileObj);
+                }
+            });
+        }
 
         if (folderBtn) {
             folderBtn.addEventListener('click', () => this.handleFolderSelection());
@@ -396,7 +507,12 @@ export class ImportView extends HTMLElement {
 
             if (collected.length > 0) {
                 collected.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
-                await this.processFiles(collected);
+                const providerSelect = this.querySelector('#provider-select');
+                if (providerSelect && providerSelect.value === 'custom_csv') {
+                    await this.openCustomCsvMapper(collected[0]);
+                } else {
+                    await this.processFiles(collected);
+                }
             }
         });
     }
@@ -427,7 +543,755 @@ export class ImportView extends HTMLElement {
 
     async handleFileSelection(fileList) {
         if (!fileList || fileList.length === 0) return;
-        await this.processFiles(Array.from(fileList));
+        this.closePastePanel();
+        const arr = Array.from(fileList);
+        const providerSelect = this.querySelector('#provider-select');
+        if (providerSelect && providerSelect.value === 'custom_csv') {
+            await this.openCustomCsvMapper(arr[0]);
+            return;
+        }
+        await this.processFiles(arr);
+    }
+
+    handleDocumentPaste(e) {
+        if (!this.isConnected) return;
+        const searchDialog = document.getElementById('global-search-dialog');
+        if (searchDialog && searchDialog.open) return;
+        const modal = document.getElementById('modal-overlay');
+        if (modal && !modal.classList.contains('hidden')) return;
+
+        const active = document.activeElement;
+        if (active && active.id === 'paste-csv-textarea') return;
+        if (active && (
+            active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.tagName === 'SELECT' ||
+            active.isContentEditable
+        )) {
+            return;
+        }
+
+        const clip = e.clipboardData;
+        if (!clip) return;
+
+        const plainText = clip.getData('text/plain') || '';
+        const htmlText = clip.getData('text/html') || '';
+
+        if (!plainText.trim() && !htmlText.trim() && clip.files && clip.files.length > 0) {
+            e.preventDefault();
+            this.handleFileSelection(clip.files);
+            return;
+        }
+
+        const extracted = CSVParser.extractPastedText({ plainText, htmlText });
+        if (!extracted || !extracted.trim()) return;
+
+        e.preventDefault();
+        const providerSelect = this.querySelector('#provider-select');
+        const hasExplicitBuiltin = Boolean(
+            providerSelect &&
+            providerSelect.value &&
+            providerSelect.value !== 'custom_csv'
+        );
+        this.submitPastedContent(extracted, {
+            mode: hasExplicitBuiltin ? 'auto' : 'map'
+        });
+    }
+
+    _buildPastedFile(rawText, labelName = '') {
+        const trimmed = String(rawText || '').trim();
+        let ext = '.csv';
+        if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('window.YTD.')) {
+            ext = '.json';
+        } else if (trimmed.startsWith('BEGIN:VCALENDAR')) {
+            ext = '.ics';
+        }
+
+        const cleanLabel = String(labelName || '').trim().replace(/[/\\]+/g, '-');
+        let fileName;
+        if (cleanLabel) {
+            fileName = /\.(?:csv|tsv|txt|json|ics)$/i.test(cleanLabel) ? cleanLabel : `${cleanLabel}${ext}`;
+        } else {
+            fileName = ext === '.json'
+                ? 'pasted-data.json'
+                : (ext === '.ics' ? 'pasted-calendar.ics' : 'pasted-sheet.csv');
+        }
+
+        const file = new File([rawText], fileName, { type: 'text/plain' });
+        file._pastedText = rawText;
+        file._pastedLabel = cleanLabel;
+        return file;
+    }
+
+    openPastePanel({ initialText = '', initialLabel = '' } = {}) {
+        const pasteArea = this.querySelector('#paste-csv-area');
+        if (!pasteArea) return;
+
+        this.closeCustomCsvMapper();
+        pasteArea.hidden = false;
+
+        const canReadClipboard = Boolean(
+            typeof navigator !== 'undefined' &&
+            navigator.clipboard &&
+            typeof navigator.clipboard.readText === 'function'
+        );
+
+        pasteArea.innerHTML = `
+            <div class="custom-mapper-card paste-csv-card">
+                <div class="custom-mapper-header">
+                    <div class="custom-mapper-title-group">
+                        <h3>Paste Google Sheet or CSV</h3>
+                        <span class="custom-mapper-sub">
+                            Select cells in Google Sheets or Excel (including the header row), copy, and paste below — or paste raw CSV / TSV text.
+                        </span>
+                    </div>
+                    <div class="custom-mapper-header-actions">
+                        ${canReadClipboard ? '<button type="button" id="paste-read-clipboard-btn" class="secondary-btn text-small">Paste from Clipboard</button>' : ''}
+                        <button type="button" id="paste-cancel-btn" class="secondary-btn text-small">Cancel</button>
+                    </div>
+                </div>
+
+                <div class="paste-name-row">
+                    <label for="paste-name-input">Name / Source (optional)</label>
+                    <input type="text" id="paste-name-input" class="text-input"
+                        value="${escapeHtml(initialLabel)}"
+                        placeholder="e.g. dive-log, hilo-solar">
+                </div>
+
+                <textarea id="paste-csv-textarea" class="paste-csv-textarea" rows="8"
+                    aria-label="Google Sheet or CSV content"
+                    placeholder="Date&#9;Spot&#9;Depth (m)&#9;Time (min)&#10;2025-08-18&#9;Blue Corner&#9;28.4&#9;48"
+                    spellcheck="false">${escapeHtml(initialText)}</textarea>
+
+                <div class="custom-mapper-footer">
+                    <span id="paste-status-hint" class="mapper-validation-msg"></span>
+                    <div class="paste-footer-actions">
+                        <button type="button" id="paste-auto-import-btn" class="secondary-btn">Auto-Detect &amp; Import</button>
+                        <button type="button" id="paste-map-btn" class="primary-btn">Map Columns &amp; Preview</button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        const textarea = pasteArea.querySelector('#paste-csv-textarea');
+        const nameInput = pasteArea.querySelector('#paste-name-input');
+        const statusHint = pasteArea.querySelector('#paste-status-hint');
+        const autoBtn = pasteArea.querySelector('#paste-auto-import-btn');
+        const mapBtn = pasteArea.querySelector('#paste-map-btn');
+        const cancelBtn = pasteArea.querySelector('#paste-cancel-btn');
+        const clipBtn = pasteArea.querySelector('#paste-read-clipboard-btn');
+
+        const updatePasteStatus = () => {
+            const val = textarea.value;
+            const trimmed = val.trim();
+            if (!trimmed) {
+                statusHint.className = 'mapper-validation-msg';
+                statusHint.textContent = 'Waiting for pasted spreadsheet cells or CSV text…';
+                autoBtn.disabled = true;
+                mapBtn.disabled = true;
+                return;
+            }
+
+            const lines = trimmed.split(/\r?\n/).filter(l => l.trim() !== '');
+            const isJsonOrIcs = trimmed.startsWith('{') || trimmed.startsWith('[') ||
+                trimmed.startsWith('window.YTD.') || trimmed.startsWith('BEGIN:VCALENDAR');
+            const delim = isJsonOrIcs ? null : CSVParser.detectDelimiter(trimmed);
+            const formatDesc = isJsonOrIcs
+                ? (trimmed.startsWith('BEGIN:VCALENDAR') ? 'iCalendar (.ics)' : 'JSON')
+                : (delim === '\t'
+                    ? 'Google Sheets / TSV (tab-separated)'
+                    : (delim === ';' ? 'CSV (semicolon-separated)' : 'CSV (comma-separated)'));
+
+            if (!isJsonOrIcs && lines.length < 2) {
+                statusHint.className = 'mapper-validation-msg is-warning';
+                statusHint.textContent = 'Include both a header row and at least 1 data row.';
+                autoBtn.disabled = true;
+                mapBtn.disabled = true;
+                return;
+            }
+
+            statusHint.className = 'mapper-validation-msg is-ready';
+            statusHint.textContent = `${lines.length.toLocaleString()} lines ready · ${formatDesc}`;
+            autoBtn.disabled = false;
+            mapBtn.disabled = isJsonOrIcs;
+        };
+
+        textarea.addEventListener('input', updatePasteStatus);
+        textarea.addEventListener('paste', (e) => {
+            const clip = e.clipboardData;
+            if (!clip) return;
+            const plainText = clip.getData('text/plain') || '';
+            const htmlText = clip.getData('text/html') || '';
+            const extracted = CSVParser.extractPastedText({ plainText, htmlText });
+            if (extracted && extracted !== plainText) {
+                e.preventDefault();
+                textarea.value = extracted;
+                updatePasteStatus();
+            }
+        });
+
+        if (clipBtn) {
+            clipBtn.addEventListener('click', async () => {
+                try {
+                    const clipText = await navigator.clipboard.readText();
+                    if (clipText) {
+                        textarea.value = clipText;
+                        updatePasteStatus();
+                    }
+                } catch {
+                    statusHint.className = 'mapper-validation-msg is-warning';
+                    statusHint.textContent = 'Clipboard permission blocked — press Ctrl+V / ⌘V inside the text box.';
+                    textarea.focus();
+                }
+            });
+        }
+
+        cancelBtn.addEventListener('click', () => this.closePastePanel());
+        mapBtn.addEventListener('click', () => {
+            this.submitPastedContent(textarea.value, {
+                labelName: nameInput ? nameInput.value : '',
+                mode: 'map'
+            });
+        });
+        autoBtn.addEventListener('click', () => {
+            this.submitPastedContent(textarea.value, {
+                labelName: nameInput ? nameInput.value : '',
+                mode: 'auto'
+            });
+        });
+
+        updatePasteStatus();
+        requestAnimationFrame(() => textarea.focus());
+    }
+
+    closePastePanel() {
+        const pasteArea = this.querySelector('#paste-csv-area');
+        if (pasteArea) {
+            pasteArea.hidden = true;
+            pasteArea.innerHTML = '';
+        }
+    }
+
+    async submitPastedContent(rawText, { labelName = '', mode = 'map' } = {}) {
+        const text = String(rawText || '');
+        if (!text.trim()) return;
+
+        const file = this._buildPastedFile(text, labelName);
+        this.closePastePanel();
+
+        if (file.name.endsWith('.json') || file.name.endsWith('.ics')) {
+            await this.processFiles([file]);
+            return;
+        }
+
+        if (mode === 'auto') {
+            const providerSelect = this.querySelector('#provider-select');
+            const chosenProvider = (providerSelect && providerSelect.value !== 'custom_csv')
+                ? providerSelect.value
+                : '';
+            const probe = await DataImporter.parseAndMap(file.name, text, { provider: chosenProvider });
+            if (probe && !probe.abortedResult) {
+                await this.processFiles([file]);
+                return;
+            }
+            // Fall through directly into interactive Column Mapper if no built-in provider matched
+        }
+
+        await this.openCustomCsvMapper(file, { fromPaste: true });
+    }
+
+    async _readRawFileBytes(file) {
+        if (file instanceof Uint8Array) return file;
+        if (typeof file.bytes === 'function') return await file.bytes();
+        if (file.blob && typeof file.blob.arrayBuffer === 'function') {
+            return new Uint8Array(await file.blob.arrayBuffer());
+        }
+        if (typeof file.arrayBuffer === 'function') {
+            return new Uint8Array(await file.arrayBuffer());
+        }
+        throw new Error('Could not read selected CSV file.');
+    }
+
+    async openCustomCsvMapper(file, { delimiter = 'auto', fromPaste = false } = {}) {
+        const mapperArea = this.querySelector('#custom-mapper-area');
+        const typeSelect = this.querySelector('#type-select');
+        if (!mapperArea || !file) return;
+
+        this.closePastePanel();
+        mapperArea.hidden = false;
+        mapperArea.innerHTML = '<div class="import-loading-container">Analyzing CSV columns and types…</div>';
+
+        try {
+            const rawBytes = await this._readRawFileBytes(file);
+            const { filename: effectiveName, text } = await decodeImportBytes(rawBytes, file.name || 'custom.csv');
+            const preferredType = typeSelect ? typeSelect.value : '';
+            const analysis = analyzeCustomCsv(text, {
+                filename: effectiveName,
+                preferredType,
+                delimiter
+            });
+
+            if (analysis.headers.length === 0 || analysis.totalRows === 0) {
+                mapperArea.innerHTML = `
+                    <div class="import-callout is-error" role="alert">
+                        <div class="import-callout-header">Could not map ${escapeHtml(file.name || effectiveName)}</div>
+                        <p>No tabular headers or data rows were found in this file.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            const savedTemplate = loadSavedCsvMapping(analysis.headers);
+            const useSaved = Boolean(
+                savedTemplate &&
+                getCustomCsvTableMeta(savedTemplate.table) &&
+                (!preferredType || getCustomCsvTableMeta(savedTemplate.table)?.category === preferredType)
+            );
+
+            const activeTable = useSaved ? savedTemplate.table : analysis.bestTable;
+            const initialMap = useSaved
+                ? { ...suggestColumnMapping(activeTable, analysis.columns), ...savedTemplate.columnMap }
+                : analysis.suggestedColumnMap;
+
+            this._mapperState = {
+                file,
+                fromPaste: Boolean(fromPaste || (file && file._pastedText !== undefined)),
+                rawText: text,
+                filename: file.name || effectiveName,
+                delimiterMode: delimiter,
+                detectedDelimiter: analysis.delimiter,
+                headers: analysis.headers,
+                totalRows: analysis.totalRows,
+                sampleRows: analysis.sampleRows,
+                columns: analysis.columns,
+                detectedDateOrder: analysis.detectedDateOrder,
+                table: activeTable,
+                isAutoDetectedTable: !useSaved && analysis.isAutoConfident,
+                restoredFromSaved: useSaved,
+                dateOrder: useSaved ? (savedTemplate.dateOrder || 'auto') : 'auto',
+                defaultCurrency: useSaved ? (savedTemplate.defaultCurrency || analysis.detectedCurrency) : analysis.detectedCurrency,
+                accountName: useSaved ? (savedTemplate.accountName || '') : '',
+                source: useSaved ? (savedTemplate.source || analysis.suggestedSource) : analysis.suggestedSource,
+                columnMap: initialMap
+            };
+
+            this.renderCustomCsvMapper();
+            if (typeof mapperArea.scrollIntoView === 'function') {
+                mapperArea.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+        } catch (err) {
+            mapperArea.innerHTML = `
+                <div class="import-callout is-error" role="alert">
+                    <div class="import-callout-header">Failed to analyze CSV</div>
+                    <p>${escapeHtml(err.message || String(err))}</p>
+                </div>
+            `;
+        }
+    }
+
+    closeCustomCsvMapper() {
+        this._mapperState = null;
+        const mapperArea = this.querySelector('#custom-mapper-area');
+        if (mapperArea) {
+            mapperArea.hidden = true;
+            mapperArea.innerHTML = '';
+        }
+    }
+
+    renderCustomCsvMapper() {
+        const mapperArea = this.querySelector('#custom-mapper-area');
+        const st = this._mapperState;
+        if (!mapperArea || !st) return;
+
+        const meta = getCustomCsvTableMeta(st.table);
+        const groupsMap = new Map();
+        for (const tbl of CUSTOM_CSV_TABLES) {
+            if (!groupsMap.has(tbl.group)) groupsMap.set(tbl.group, []);
+            groupsMap.get(tbl.group).push(tbl);
+        }
+
+        const tableOptionsHtml = Array.from(groupsMap.entries()).map(([groupName, tables]) => `
+            <optgroup label="${escapeHtml(groupName)}">
+                ${tables.map(t => `<option value="${escapeHtml(t.table)}"${t.table === st.table ? ' selected' : ''}>${escapeHtml(t.label)}</option>`).join('')}
+            </optgroup>
+        `).join('');
+
+        const delimLabel = st.detectedDelimiter === ';'
+            ? 'Semicolon (;)'
+            : (st.detectedDelimiter === '\t' ? 'Tab (TSV)' : 'Comma (,)');
+        const autoDateHint = st.detectedDateOrder === 'dmy'
+            ? 'Auto (detected DD/MM/YYYY)'
+            : (st.detectedDateOrder === 'mdy' ? 'Auto (detected MM/DD/YYYY)' : 'Auto (ISO / US)');
+
+        const isFinance = st.table === 'transactions' || st.table === 'account_balances';
+        const existingAccounts = (dbService.driver && dataRepository.getTables().includes('accounts'))
+            ? dataRepository.getAccounts()
+            : [];
+        const hasOverflow = Boolean(meta && meta.overflowCol);
+        const allUnmappedAreExtra = hasOverflow && st.columns.some(c => st.columnMap[c.header] === '_extra');
+
+        const statusBadge = st.restoredFromSaved
+            ? '<span class="mapper-detect-badge is-saved">Restored saved mapping</span>'
+            : (st.isAutoDetectedTable
+                ? '<span class="mapper-detect-badge is-auto">Auto-detected type</span>'
+                : '<span class="mapper-detect-badge">Manual selection</span>');
+
+        const columnRowsHtml = st.columns.map((col, idx) => {
+            const selectedKey = st.columnMap[col.header] || '';
+            const samplePills = col.samples.length > 0
+                ? col.samples.map(s => `<code class="mapper-sample-pill" title="${escapeHtml(s)}">${escapeHtml(s.length > 34 ? s.slice(0, 33) + '…' : s)}</code>`).join(' ')
+                : '<span class="text-muted"><em>(all empty)</em></span>';
+
+            const fieldOpts = (meta ? meta.fields : [])
+                .filter(f => !f.schemaOnly || selectedKey === f.key)
+                .map(f => {
+                    const reqMark = f.required ? ' *' : '';
+                    return `<option value="${escapeHtml(f.key)}"${selectedKey === f.key ? ' selected' : ''}>${escapeHtml(f.label + reqMark)}</option>`;
+                }).join('');
+
+            return `
+                <tr>
+                    <td class="mapper-col-name">${escapeHtml(col.header)}</td>
+                    <td><span class="mapper-type-badge is-${escapeHtml(col.inferredType)}">${escapeHtml(col.typeLabel)}</span></td>
+                    <td class="mapper-samples-cell">${samplePills}</td>
+                    <td class="mapper-target-cell">
+                        <select class="select-input mapper-field-select" data-col-index="${idx}" aria-label="Map column ${escapeHtml(col.header)}">
+                            <option value=""${selectedKey === '' ? ' selected' : ''}>(Do not import)</option>
+                            ${fieldOpts}
+                        </select>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+        mapperArea.innerHTML = `
+            <div class="custom-mapper-card">
+                <div class="custom-mapper-header">
+                    <div class="custom-mapper-title-group">
+                        <h3>Map CSV Columns — ${escapeHtml(splitFilePath(st.filename).base)}</h3>
+                        <span class="custom-mapper-sub">
+                            ${st.totalRows.toLocaleString()} row${st.totalRows === 1 ? '' : 's'} · ${st.headers.length} columns · ${escapeHtml(delimLabel)}
+                        </span>
+                    </div>
+                    <div class="custom-mapper-header-actions">
+                        ${st.fromPaste ? '<button type="button" id="mapper-edit-paste-btn" class="secondary-btn text-small">Edit Pasted Text</button>' : ''}
+                        ${st.restoredFromSaved ? '<button type="button" id="mapper-reset-auto-btn" class="secondary-btn text-small">Reset to Auto</button>' : ''}
+                        <button type="button" id="mapper-cancel-btn" class="secondary-btn text-small">Cancel</button>
+                    </div>
+                </div>
+
+                <div class="custom-mapper-config">
+                    <div class="mapper-config-field mapper-config-wide">
+                        <label for="mapper-table-select">
+                            Target Data Type ${statusBadge}
+                        </label>
+                        <select id="mapper-table-select" class="select-input">${tableOptionsHtml}</select>
+                    </div>
+
+                    <div class="mapper-config-field">
+                        <label for="mapper-date-order">Date Format</label>
+                        <select id="mapper-date-order" class="select-input">
+                            <option value="auto"${st.dateOrder === 'auto' ? ' selected' : ''}>${escapeHtml(autoDateHint)}</option>
+                            <option value="ymd"${st.dateOrder === 'ymd' ? ' selected' : ''}>YYYY-MM-DD</option>
+                            <option value="mdy"${st.dateOrder === 'mdy' ? ' selected' : ''}>MM/DD/YYYY (US)</option>
+                            <option value="dmy"${st.dateOrder === 'dmy' ? ' selected' : ''}>DD/MM/YYYY (EU)</option>
+                        </select>
+                    </div>
+
+                    <div class="mapper-config-field">
+                        <label for="mapper-delimiter-select">Delimiter</label>
+                        <select id="mapper-delimiter-select" class="select-input">
+                            <option value="auto"${st.delimiterMode === 'auto' ? ' selected' : ''}>Auto (${escapeHtml(delimLabel)})</option>
+                            <option value=","${st.delimiterMode === ',' ? ' selected' : ''}>Comma (,)</option>
+                            <option value=";"${st.delimiterMode === ';' ? ' selected' : ''}>Semicolon (;)</option>
+                            <option value="\t"${st.delimiterMode === '\t' ? ' selected' : ''}>Tab (TSV)</option>
+                        </select>
+                    </div>
+
+                    <div class="mapper-config-field">
+                        <label for="mapper-source-input">Source Tag</label>
+                        <input type="text" id="mapper-source-input" class="text-input" value="${escapeHtml(st.source)}" placeholder="custom_csv">
+                    </div>
+
+                    ${isFinance ? `
+                        <div class="mapper-config-field">
+                            <label for="mapper-currency-input">Default Currency</label>
+                            <input type="text" id="mapper-currency-input" class="text-input" maxlength="3" value="${escapeHtml(st.defaultCurrency)}" placeholder="USD">
+                        </div>
+                        <div class="mapper-config-field">
+                            <label for="mapper-account-input">Account Name</label>
+                            <input type="text" id="mapper-account-input" class="text-input" list="mapper-accounts-datalist"
+                                value="${escapeHtml(st.accountName)}" placeholder="e.g. Amex, SG Checking">
+                            <datalist id="mapper-accounts-datalist">
+                                ${existingAccounts.map(a => `<option value="${escapeHtml(a.name || '')}"></option>`).join('')}
+                            </datalist>
+                        </div>
+                    ` : ''}
+                </div>
+
+                ${hasOverflow ? `
+                    <div class="custom-mapper-extra-toggle">
+                        <label class="checkbox-label">
+                            <input type="checkbox" id="mapper-preserve-extra-cb"${allUnmappedAreExtra ? ' checked' : ''}>
+                            Preserve unmapped columns in <code>${escapeHtml(meta.overflowCol)}</code>
+                        </label>
+                    </div>
+                ` : ''}
+
+                <div class="table-wrapper custom-mapper-table-wrap">
+                    <table class="data-table custom-mapper-table">
+                        <thead>
+                            <tr>
+                                <th scope="col" width="22%">CSV Column</th>
+                                <th scope="col" width="14%">Detected Type</th>
+                                <th scope="col" width="32%">Sample Values</th>
+                                <th scope="col" width="32%">Map To Field</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${columnRowsHtml}
+                        </tbody>
+                    </table>
+                </div>
+
+                <div id="mapper-preview-box" class="custom-mapper-preview"></div>
+
+                <div class="custom-mapper-footer">
+                    <span id="mapper-validation-msg" class="mapper-validation-msg"></span>
+                    <button type="button" id="mapper-import-btn" class="primary-btn">Import Mapped Rows</button>
+                </div>
+            </div>
+        `;
+
+        this._bindCustomCsvMapperEvents();
+        this._updateCustomCsvPreview();
+    }
+
+    _bindCustomCsvMapperEvents() {
+        const mapperArea = this.querySelector('#custom-mapper-area');
+        const st = this._mapperState;
+        if (!mapperArea || !st) return;
+
+        const cancelBtn = mapperArea.querySelector('#mapper-cancel-btn');
+        if (cancelBtn) cancelBtn.addEventListener('click', () => this.closeCustomCsvMapper());
+
+        const editPasteBtn = mapperArea.querySelector('#mapper-edit-paste-btn');
+        if (editPasteBtn) {
+            editPasteBtn.addEventListener('click', () => {
+                this.openPastePanel({
+                    initialText: st.rawText,
+                    initialLabel: (st.file && st.file._pastedLabel) || ''
+                });
+            });
+        }
+
+        const resetBtn = mapperArea.querySelector('#mapper-reset-auto-btn');
+        if (resetBtn) {
+            resetBtn.addEventListener('click', () => {
+                const fresh = analyzeCustomCsv(st.rawText, {
+                    filename: st.filename,
+                    delimiter: st.delimiterMode
+                });
+                st.table = fresh.bestTable;
+                st.isAutoDetectedTable = fresh.isAutoConfident;
+                st.restoredFromSaved = false;
+                st.dateOrder = 'auto';
+                st.defaultCurrency = fresh.detectedCurrency;
+                st.columnMap = fresh.suggestedColumnMap;
+                this.renderCustomCsvMapper();
+            });
+        }
+
+        const tableSelect = mapperArea.querySelector('#mapper-table-select');
+        if (tableSelect) {
+            tableSelect.addEventListener('change', (e) => {
+                st.table = e.target.value;
+                st.isAutoDetectedTable = false;
+                st.restoredFromSaved = false;
+                st.columnMap = suggestColumnMapping(st.table, st.columns);
+                this.renderCustomCsvMapper();
+            });
+        }
+
+        const delimSelect = mapperArea.querySelector('#mapper-delimiter-select');
+        if (delimSelect) {
+            delimSelect.addEventListener('change', (e) => {
+                this.openCustomCsvMapper(st.file, { delimiter: e.target.value });
+            });
+        }
+
+        const dateOrderSelect = mapperArea.querySelector('#mapper-date-order');
+        if (dateOrderSelect) {
+            dateOrderSelect.addEventListener('change', (e) => {
+                st.dateOrder = e.target.value;
+                this._updateCustomCsvPreview();
+            });
+        }
+
+        const sourceInput = mapperArea.querySelector('#mapper-source-input');
+        if (sourceInput) {
+            sourceInput.addEventListener('input', (e) => {
+                st.source = e.target.value;
+                this._updateCustomCsvPreview();
+            });
+        }
+
+        const curInput = mapperArea.querySelector('#mapper-currency-input');
+        if (curInput) {
+            curInput.addEventListener('input', (e) => {
+                st.defaultCurrency = e.target.value.toUpperCase();
+                this._updateCustomCsvPreview();
+            });
+        }
+
+        const acctInput = mapperArea.querySelector('#mapper-account-input');
+        if (acctInput) {
+            acctInput.addEventListener('input', (e) => {
+                st.accountName = e.target.value;
+                this._updateCustomCsvPreview();
+            });
+        }
+
+        const extraCb = mapperArea.querySelector('#mapper-preserve-extra-cb');
+        if (extraCb) {
+            extraCb.addEventListener('change', (e) => {
+                const keepExtra = e.target.checked;
+                st.columns.forEach((col, idx) => {
+                    const current = st.columnMap[col.header] || '';
+                    if (keepExtra && current === '' && col.inferredType !== 'empty') {
+                        st.columnMap[col.header] = '_extra';
+                    } else if (!keepExtra && current === '_extra') {
+                        st.columnMap[col.header] = '';
+                    }
+                    const sel = mapperArea.querySelector(`.mapper-field-select[data-col-index="${idx}"]`);
+                    if (sel) sel.value = st.columnMap[col.header] || '';
+                });
+                this._updateCustomCsvPreview();
+            });
+        }
+
+        mapperArea.querySelectorAll('.mapper-field-select').forEach(sel => {
+            sel.addEventListener('change', (e) => {
+                const idx = Number(sel.dataset.colIndex);
+                const col = st.columns[idx];
+                if (!col) return;
+                st.columnMap[col.header] = e.target.value;
+                this._updateCustomCsvPreview();
+            });
+        });
+
+        const importBtn = mapperArea.querySelector('#mapper-import-btn');
+        if (importBtn) {
+            importBtn.addEventListener('click', async () => {
+                const config = this._buildCurrentMappingConfig();
+                const check = validateCustomCsvMapping(config);
+                if (!check.valid) return;
+
+                saveCsvMappingTemplate(st.headers, config);
+                const targetFile = st.file;
+                this.closeCustomCsvMapper();
+
+                const providerSelect = this.querySelector('#provider-select');
+                if (providerSelect && providerSelect.value === 'custom_csv') {
+                    providerSelect.value = '';
+                }
+                await this.processFiles([targetFile], { customMapping: config });
+            });
+        }
+    }
+
+    _buildCurrentMappingConfig() {
+        const st = this._mapperState;
+        return {
+            table: st.table,
+            delimiter: st.delimiterMode || 'auto',
+            dateOrder: st.dateOrder || 'auto',
+            defaultCurrency: (st.defaultCurrency || 'USD').trim().toUpperCase() || 'USD',
+            accountName: (st.accountName || '').trim(),
+            source: (st.source || 'custom_csv').trim() || 'custom_csv',
+            columnMap: { ...st.columnMap }
+        };
+    }
+
+    _updateCustomCsvPreview() {
+        const mapperArea = this.querySelector('#custom-mapper-area');
+        const st = this._mapperState;
+        if (!mapperArea || !st) return;
+
+        const previewBox = mapperArea.querySelector('#mapper-preview-box');
+        const msgEl = mapperArea.querySelector('#mapper-validation-msg');
+        const importBtn = mapperArea.querySelector('#mapper-import-btn');
+        if (!previewBox || !msgEl || !importBtn) return;
+
+        const config = this._buildCurrentMappingConfig();
+        const check = validateCustomCsvMapping(config);
+
+        if (!check.valid) {
+            importBtn.disabled = true;
+            msgEl.className = 'mapper-validation-msg is-warning';
+            msgEl.textContent = check.reason;
+            previewBox.innerHTML = '';
+            return;
+        }
+
+        const previewMapped = mapCustomCsvRows(st.sampleRows, config);
+        if (previewMapped.items.length === 0) {
+            importBtn.disabled = true;
+            msgEl.className = 'mapper-validation-msg is-error';
+            msgEl.textContent = 'No sample rows produced valid records — check your Date Format or mapped columns.';
+            previewBox.innerHTML = '';
+            return;
+        }
+
+        importBtn.disabled = false;
+        const meta = getCustomCsvTableMeta(config.table);
+        msgEl.className = 'mapper-validation-msg is-ready';
+        msgEl.textContent = `Ready to import into ${meta ? meta.table : config.table} (source: "${config.source}")`;
+
+        const previewItems = previewMapped.items.slice(0, 4);
+        const displayCols = [];
+        const seenCols = new Set();
+        for (const item of previewItems) {
+            for (const k of Object.keys(item)) {
+                if (k === 'source' || k.startsWith('_') || seenCols.has(k)) continue;
+                seenCols.add(k);
+                displayCols.push(k);
+            }
+        }
+
+        const formatPreviewCell = (col, val, row) => {
+            if (val === null || val === undefined) return '';
+            if (col === 'timestamp' || col.endsWith('_timestamp')) {
+                const d = new Date(Number(val));
+                return Number.isNaN(d.getTime()) ? String(val) : d.toLocaleString();
+            }
+            if ((col === 'amount_cents' || col === 'balance_cents') && typeof val === 'number') {
+                const cur = (row.currency || config.defaultCurrency || 'USD').toUpperCase();
+                return `${minorUnitsToMajor(val, cur)} (${val} minor)`;
+            }
+            const s = String(val);
+            return s.length > 48 ? s.slice(0, 47) + '…' : s;
+        };
+
+        previewBox.innerHTML = `
+            <div class="mapper-preview-header">
+                Preview (${previewItems.length} of ${st.totalRows.toLocaleString()} rows${previewMapped.errorCount > 0 ? ` · ${previewMapped.errorCount} sample row${previewMapped.errorCount === 1 ? '' : 's'} skipped` : ''})
+            </div>
+            <div class="table-wrapper">
+                <table class="generic-table mapper-preview-table">
+                    <thead>
+                        <tr>${displayCols.map(c => `<th>${escapeHtml(c)}</th>`).join('')}</tr>
+                    </thead>
+                    <tbody>
+                        ${previewItems.map(row => `
+                            <tr>
+                                ${displayCols.map(c => `<td>${escapeHtml(formatPreviewCell(c, row[c], row))}</td>`).join('')}
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            </div>
+        `;
     }
 
     async handleFolderSelection() {
@@ -479,7 +1343,7 @@ export class ImportView extends HTMLElement {
         }
     }
 
-    async processFiles(files) {
+    async processFiles(files, extraOptions = {}) {
         const status = this.querySelector('#status-area');
         const typeSelect = this.querySelector('#type-select');
         const providerSelect = this.querySelector('#provider-select');
@@ -487,6 +1351,12 @@ export class ImportView extends HTMLElement {
 
         const waitFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         this._activeFilter = 'all';
+        this._unrecognizedFiles.clear();
+        for (const f of files) {
+            if (f && f.name && isMappableTabularFilename(f.name)) {
+                this._unrecognizedFiles.set(f.name, f);
+            }
+        }
 
         status.innerHTML = `
             <div id="import-summary-card" class="import-summary-card" aria-live="polite">
@@ -533,8 +1403,9 @@ export class ImportView extends HTMLElement {
 
         const options = {
             type: typeSelect.value,
-            provider: providerSelect.value,
-            skipUnchangedFiles: Boolean(skipCheckbox && skipCheckbox.checked)
+            provider: extraOptions.customMapping ? '' : providerSelect.value,
+            skipUnchangedFiles: Boolean(skipCheckbox && skipCheckbox.checked),
+            customMapping: extraOptions.customMapping || null
         };
 
         let successFiles = 0;
@@ -611,7 +1482,10 @@ export class ImportView extends HTMLElement {
                                         <span class="import-issue-file">${escapeHtml(rec.base)}</span>
                                         ${rec.dir ? `<span class="import-issue-path">${escapeHtml(rec.dir)}</span>` : ''}
                                     </div>
-                                    <span class="import-issue-reason">${escapeHtml(rec.detail)}</span>
+                                    <div class="import-issue-actions">
+                                        <span class="import-issue-reason">${escapeHtml(rec.detail)}</span>
+                                        ${rec.canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(rec.fullName)}">Map Columns…</button>` : ''}
+                                    </div>
                                 </li>
                             `).join('')}
                         </ul>
@@ -688,7 +1562,7 @@ export class ImportView extends HTMLElement {
             });
         };
 
-        const queueFileRow = ({ kind, badge, base, dir, provider, rows, detail }) => {
+        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, provider, rows, detail }) => {
             const li = document.createElement('li');
             li.className = `import-file-row is-${kind}`;
             li.dataset.kind = kind;
@@ -705,6 +1579,7 @@ export class ImportView extends HTMLElement {
                     ${detail ? `<span class="import-file-detail">${escapeHtml(detail)}</span>` : ''}
                 </div>
                 <div class="import-file-meta">
+                    ${canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(fullName)}">Map Columns…</button>` : ''}
                     ${provider ? `<span class="import-provider-badge">${escapeHtml(provider)}</span>` : ''}
                     ${rowCountText ? `<span class="import-row-count">${escapeHtml(rowCountText)}</span>` : ''}
                 </div>
@@ -716,6 +1591,12 @@ export class ImportView extends HTMLElement {
         const recordFileResult = (filename, result) => {
             const { dir, base } = splitFilePath(filename);
             const classified = classifyImportResult(result);
+            const canMapCsv = Boolean(
+                classified.kind === 'warning' &&
+                result &&
+                result.reason === 'unknown_format' &&
+                this._unrecognizedFiles.has(filename)
+            );
             if (classified.kind === 'error') {
                 errorFiles++;
                 importedRows += classified.rows;
@@ -723,7 +1604,7 @@ export class ImportView extends HTMLElement {
                 issuesDirty = true;
             } else if (classified.kind === 'warning') {
                 warningFiles++;
-                warningRecords.push({ base, dir, detail: classified.detail });
+                warningRecords.push({ base, dir, fullName: filename, canMapCsv, detail: classified.detail });
                 issuesDirty = true;
             } else if (classified.kind === 'skipped') {
                 skippedFiles++;
@@ -737,6 +1618,8 @@ export class ImportView extends HTMLElement {
                 badge: classified.badge,
                 base,
                 dir,
+                fullName: filename,
+                canMapCsv,
                 provider: classified.provider,
                 rows: classified.rows,
                 detail: classified.detail

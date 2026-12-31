@@ -70,8 +70,9 @@ Wire the new importer and any new browser modules in **four** places:
     *   Update `insert(table, data)` (including `import_batch_id`!) and `update(table, id, data, options)` (preserving existing non-empty `note` when `!options.demo`, and **not** overwriting the existing row's `import_batch_id` on update so batch rollback only removes rows originally introduced by that batch).
 2.  **Import UI Dropdown** ([src/views/import-view.js](src/views/import-view.js)):
     *   Add `{ value: 'my_device', label: 'My Device' }` to the `providers` map.
-3.  **CLI Usage Text** ([life.js](life.js) & [README.md](README.md)):
-    *   Add the new provider slug to the `--provider` option list.
+3.  **CLI & Custom CSV Mapper** ([life.js](life.js), [src/utils/custom-csv-mapper.js](src/utils/custom-csv-mapper.js) & [README.md](README.md)):
+    *   Add the new provider slug to the `--provider` option list in `life.js` and `README.md`.
+    *   If adding a new SQLite table or column, add it to `CUSTOM_CSV_TABLES` in `src/utils/custom-csv-mapper.js` so `life.js import --table` and the Custom CSV Mapper support it (`test/custom-csv-mapper.test.js` enforces full schema column coverage).
 4.  **Offline Service Worker Precache** ([sw.js](sw.js)):
     *   Add every new browser runtime `.js` file under `src/` to `PRECACHE_URLS` in `sw.js` (`test/lts-robustness.test.js` enforces 100% precache coverage of `src/`).
 

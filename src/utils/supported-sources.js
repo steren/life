@@ -34,5 +34,11 @@ export const SUPPORTED_SOURCE_GROUPS = [
             { name: 'Spotify', detail: 'Streaming history (.json / .zip)' },
             { name: 'Twitter / X', detail: 'Posts archive (tweets.js / .zip)' }
         ]
+    },
+    {
+        category: 'Custom Spreadsheets',
+        sources: [
+            { name: 'Any CSV / TSV', detail: 'Interactive column mapper with auto-detected types & unit conversion' }
+        ]
     }
 ];
