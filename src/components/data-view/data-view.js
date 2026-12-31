@@ -78,6 +78,10 @@ export class DataView extends HTMLElement {
 
     disconnectedCallback() {
         if (this.observer) this.observer.disconnect();
+        if (this._hoverRafId) {
+            cancelAnimationFrame(this._hoverRafId);
+            this._hoverRafId = null;
+        }
     }
 
     setupDatePicker(picker) {
@@ -176,16 +180,25 @@ export class DataView extends HTMLElement {
     }
 
     handleChartHover(e) {
-        const timestamp = e.detail.timestamp;
-        const sourceChart = e.target;
+        this._pendingHover = {
+            timestamp: e.detail.timestamp,
+            sourceChart: e.target
+        };
+        if (this._hoverRafId) return;
 
-        const charts = this.querySelectorAll('chart-card');
-        charts.forEach(chart => {
-            if (chart !== sourceChart) {
-                if (typeof chart.setHighlightTimestamp === 'function') {
-                    chart.setHighlightTimestamp(timestamp);
+        this._hoverRafId = requestAnimationFrame(() => {
+            this._hoverRafId = null;
+            const pending = this._pendingHover;
+            if (!pending || !this.isConnected) return;
+
+            const charts = this.querySelectorAll('chart-card');
+            charts.forEach(chart => {
+                if (chart !== pending.sourceChart) {
+                    if (typeof chart.setHighlightTimestamp === 'function') {
+                        chart.setHighlightTimestamp(pending.timestamp);
+                    }
                 }
-            }
+            });
         });
     }
 

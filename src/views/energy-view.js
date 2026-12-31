@@ -1,6 +1,7 @@
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
+import { shiftLocalDays } from '../utils/day-range.js';
 
 export class EnergyView extends DataView {
     constructor() {
@@ -9,12 +10,8 @@ export class EnergyView extends DataView {
 
     connectedCallback() {
         super.connectedCallback();
-        this.innerHTML = '<div class="loading-overlay">Loading Energy View...</div>';
-
-        setTimeout(() => {
-            this.setupView();
-            this.refresh();
-        }, 50);
+        this.setupView();
+        this.refresh();
     }
 
     setupView() {
@@ -22,17 +19,14 @@ export class EnergyView extends DataView {
         const template = document.getElementById('energy-view-template');
         const content = template.content.cloneNode(true);
         this.appendChild(content);
-
-        const loader = this.querySelector('.loading-overlay');
-        if (loader) loader.classList.remove('hidden');
     }
 
     async loadData() {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
-        // Read electricity_hourly once and reuse across all three electricity charts
-        const hourlyData = dataRepository.getTimeSeriesData('electricity_hourly', startDate, endDate, 'ASC');
+        // Single projected SQL read (including net_grid_kwh) shared across all three electricity charts
+        const hourlyData = dataRepository.getElectricitySeries(startDate, endDate);
 
         await this.renderMultiLineChart(
             'solar-chart',
@@ -48,14 +42,9 @@ export class EnergyView extends DataView {
             'kWh'
         );
 
-        const netGridData = hourlyData.map(row => ({
-            ...row,
-            net_grid_kwh: (row.grid_import_kwh || 0) - (row.grid_export_kwh || 0)
-        }));
-
         await this.renderMultiLineChart(
             'grid-flow-chart',
-            netGridData,
+            hourlyData,
             [{ label: 'Net Grid (Import-Export)', col: 'net_grid_kwh', color: ChartColors.Orange }],
             startDate,
             endDate,
@@ -76,13 +65,25 @@ export class EnergyView extends DataView {
 
         const costByDay = new Map();
         const addCosts = (rows, key) => {
-            rows.forEach(row => {
-                if (row.cost_usd == null) return;
-                const dayTs = new Date(row.timestamp).setHours(0, 0, 0, 0);
-                const entry = costByDay.get(dayTs) || { timestamp: dayTs, electricity_cost: null, gas_cost: null };
-                entry[key] = (entry[key] || 0) + row.cost_usd;
-                costByDay.set(dayTs, entry);
-            });
+            let curDayStart = -Infinity;
+            let curDayEnd = -Infinity;
+            let curEntry = null;
+
+            for (let i = 0; i < rows.length; i++) {
+                const row = rows[i];
+                if (row.cost_usd == null) continue;
+                const ts = row.timestamp;
+                if (ts < curDayStart || ts >= curDayEnd) {
+                    curDayStart = new Date(ts).setHours(0, 0, 0, 0);
+                    curDayEnd = shiftLocalDays(curDayStart, 1);
+                    curEntry = costByDay.get(curDayStart);
+                    if (!curEntry) {
+                        curEntry = { timestamp: curDayStart, electricity_cost: null, gas_cost: null };
+                        costByDay.set(curDayStart, curEntry);
+                    }
+                }
+                curEntry[key] = (curEntry[key] || 0) + row.cost_usd;
+            }
         };
 
         addCosts(hourlyData, 'electricity_cost');

@@ -120,8 +120,18 @@ export class FinanceView extends DataView {
         const chartCard = this.querySelector('chart-card[chart-id="finance-balance-chart"]');
         if (!chartRow || !chartCard) return;
 
-        const allSnapshots = dataRepository.getAccountBalances({
-            accountId: this.currentAccount
+        const parsedRangeStartTs = this.startDate ? parseLocalDate(this.startDate).getTime() : null;
+        let parsedRangeEndTs = null;
+        if (this.endDate) {
+            const endD = parseLocalDate(this.endDate);
+            endD.setHours(23, 59, 59, 999);
+            parsedRangeEndTs = endD.getTime();
+        }
+
+        const allSnapshots = dataRepository.getAccountBalancesWindow({
+            accountId: this.currentAccount,
+            startTs: parsedRangeStartTs,
+            endTs: parsedRangeEndTs
         });
 
         if (allSnapshots.length === 0) {
@@ -129,8 +139,8 @@ export class FinanceView extends DataView {
             return;
         }
 
-        const rangeStartTs = this.startDate
-            ? parseLocalDate(this.startDate).getTime()
+        const rangeStartTs = parsedRangeStartTs !== null
+            ? parsedRangeStartTs
             : new Date(allSnapshots[0].timestamp).setHours(0, 0, 0, 0);
         const rangeEndDate = this.endDate
             ? parseLocalDate(this.endDate)
@@ -154,14 +164,23 @@ export class FinanceView extends DataView {
         const pointers = new Map();
         const currentBalances = new Map(); // account_id -> { currency, cents }
         for (const [accId, entry] of byAccount.entries()) {
-            pointers.set(accId, 0);
             entry.list.sort((a, b) => a.timestamp - b.timestamp);
+            // Seed carry-forward balance prior to rangeStartTs directly without walking pre-range years
+            let idx = 0;
+            while (idx < entry.list.length && entry.list[idx].timestamp < rangeStartTs) {
+                currentBalances.set(accId, {
+                    currency: entry.currency,
+                    cents: Number(entry.list[idx].balance_cents || 0)
+                });
+                idx++;
+            }
+            pointers.set(accId, idx);
         }
 
         const currencyList = Array.from(currencies).sort();
         const chartData = [];
         const firstSnapDayTs = new Date(allSnapshots[0].timestamp).setHours(0, 0, 0, 0);
-        const walkStartTs = Math.min(rangeStartTs, firstSnapDayTs);
+        const walkStartTs = Math.max(rangeStartTs, firstSnapDayTs);
 
         for (let dayTs = walkStartTs; dayTs <= effectiveEndDayTs; dayTs = shiftLocalDays(dayTs, 1)) {
             const nextDayTs = shiftLocalDays(dayTs, 1);

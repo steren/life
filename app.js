@@ -86,11 +86,11 @@ let autoSaveTimer = null;
 let draftSaveTimer = null;
 
 function scheduleWorkingDraftSave(delayMs = 1200) {
-    if (dbService.fileHandle || dbService.isReadOnlyNewerSchema) return;
+    if (dbService.fileHandle || dbService.isReadOnlyNewerSchema || dbService.isImportingBatch) return;
     if (draftSaveTimer) clearTimeout(draftSaveTimer);
     draftSaveTimer = setTimeout(async () => {
         draftSaveTimer = null;
-        if (!state.isDirty || dbService.fileHandle || !dbService.driver) return;
+        if (!state.isDirty || dbService.fileHandle || !dbService.driver || dbService.isImportingBatch) return;
         try {
             await saveOpfsWorkingDraft(dbService.export());
         } catch (err) {
@@ -100,6 +100,7 @@ function scheduleWorkingDraftSave(delayMs = 1200) {
 }
 
 function scheduleAutoSave(delayMs = 400) {
+    if (dbService.isImportingBatch) return;
     if (!dbService.fileHandle) {
         scheduleWorkingDraftSave();
         return;
@@ -108,7 +109,7 @@ function scheduleAutoSave(delayMs = 400) {
     if (autoSaveTimer) clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(async () => {
         autoSaveTimer = null;
-        if (!state.isDirty || !dbService.fileHandle) return;
+        if (!state.isDirty || !dbService.fileHandle || dbService.isImportingBatch) return;
         state.isSaving = true;
         updateStatus();
         try {
@@ -149,6 +150,22 @@ async function init() {
         state.isDirty = true;
         updateStatus();
         scheduleAutoSave();
+    };
+
+    // Keep dirty/save timers synchronized when ImportView or RawDataView writes directly to disk
+    dbService.onSaved = () => {
+        if (autoSaveTimer) {
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
+        }
+        if (draftSaveTimer) {
+            clearTimeout(draftSaveTimer);
+            draftSaveTimer = null;
+        }
+        state.isDbLoaded = !!dbService.db;
+        state.isDirty = false;
+        state.lastSavedTime = Date.now();
+        updateStatus();
     };
 
     // Listen for multi-tab / external disk modification conflicts
@@ -478,6 +495,29 @@ function setupEventListeners() {
     // Routing
     window.addEventListener('hashchange', handleRouting);
     window.addEventListener('load', handleRouting);
+
+    // Refresh global date picker bounds when data is imported into a new or existing session
+    document.addEventListener('data-imported', () => {
+        const wasLoaded = state.isDbLoaded;
+        state.isDbLoaded = !!dbService.db;
+        const bounds = dataRepository.getDataDateBounds();
+        if (bounds && bounds.maxTimestamp) {
+            if (elements.datePicker && typeof elements.datePicker.setDataBounds === 'function') {
+                elements.datePicker.setDataBounds(bounds.minDate, bounds.maxDate);
+            }
+            if (!wasLoaded) {
+                const startDateObj = new Date(bounds.maxTimestamp);
+                startDateObj.setFullYear(startDateObj.getFullYear() - 1);
+                state.endDate = bounds.maxDate;
+                state.startDate = `${startDateObj.getFullYear()}-${String(startDateObj.getMonth() + 1).padStart(2, '0')}-${String(startDateObj.getDate()).padStart(2, '0')}`;
+                if (elements.datePicker) {
+                    elements.datePicker.startDate = state.startDate;
+                    elements.datePicker.endDate = state.endDate;
+                }
+            }
+        }
+        updateStatus();
+    });
 
     // DB Selection (Event Delegation)
     document.addEventListener('change', async (e) => {

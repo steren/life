@@ -32,6 +32,16 @@ function attachUnit(formattedNum, { unit = '', unitPrefix = '' } = {}) {
     return formattedNum;
 }
 
+function ensureSortedByTimestamp(data) {
+    if (!Array.isArray(data) || data.length < 2) return data || [];
+    for (let i = 1; i < data.length; i++) {
+        if (data[i].timestamp < data[i - 1].timestamp) {
+            return [...data].sort((a, b) => a.timestamp - b.timestamp);
+        }
+    }
+    return data;
+}
+
 export class ChartCard extends HTMLElement {
     constructor() {
         super();
@@ -43,6 +53,8 @@ export class ChartCard extends HTMLElement {
         this._yMax = null;
         this._yGrace = null;
         this._seriesMeta = null;
+        this._highlightedIndex = -1;
+        this._lastEmittedHoverTs = undefined;
     }
 
     static get observedAttributes() {
@@ -200,9 +212,11 @@ export class ChartCard extends HTMLElement {
         // Reset timestamps & notes map (populated per time bucket below)
         this.timestamps = [];
         this.notesMap = new Map();
+        this._highlightedIndex = -1;
+        this._lastEmittedHoverTs = undefined;
 
-        // Sort data by timestamp just in case (work on a shallow copy so callers aren't mutated)
-        const sortedData = [...data].sort((a, b) => a.timestamp - b.timestamp);
+        // Avoid copying & sorting 50k+ SQLite rows when already ordered ascending
+        const sortedData = ensureSortedByTimestamp(data);
 
         // Determine range in local time so 'YYYY-MM-DD' matches the date picker's local days
         let startTs, endTs;
@@ -256,6 +270,10 @@ export class ChartCard extends HTMLElement {
 
         let dataIdx = 0;
         let currentTs = startTs;
+        const reusableDate = new Date(0);
+        let cachedDayStart = -Infinity;
+        let cachedDayEnd = -Infinity;
+        let cachedYmd = '';
 
         // Advance past any records before startTs
         while (dataIdx < sortedData.length && sortedData[dataIdx].timestamp < startTs) {
@@ -274,47 +292,74 @@ export class ChartCard extends HTMLElement {
                 nextTs = shiftLocalDays(currentTs, 1);
             }
 
-            const dateObj = new Date(currentTs);
-            const ymd = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
-            if (effectiveInterval === 'monthly') {
-                labels.push(`${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`);
-            } else if (effectiveInterval !== 'hourly') {
-                labels.push(ymd);
+            if (effectiveInterval === 'hourly') {
+                reusableDate.setTime(currentTs);
+                if (currentTs < cachedDayStart || currentTs >= cachedDayEnd) {
+                    cachedYmd = `${reusableDate.getFullYear()}-${String(reusableDate.getMonth() + 1).padStart(2, '0')}-${String(reusableDate.getDate()).padStart(2, '0')}`;
+                    cachedDayStart = new Date(reusableDate.getFullYear(), reusableDate.getMonth(), reusableDate.getDate()).getTime();
+                    cachedDayEnd = shiftLocalDays(cachedDayStart, 1);
+                }
+                const hm = `${String(reusableDate.getHours()).padStart(2, '0')}:${String(reusableDate.getMinutes()).padStart(2, '0')}`;
+                labels.push(`${cachedYmd} ${hm}`);
             } else {
-                const hm = `${String(dateObj.getHours()).padStart(2, '0')}:${String(dateObj.getMinutes()).padStart(2, '0')}`;
-                labels.push(`${ymd} ${hm}`);
+                reusableDate.setTime(currentTs);
+                const yyyy = reusableDate.getFullYear();
+                const mm = String(reusableDate.getMonth() + 1).padStart(2, '0');
+                if (effectiveInterval === 'monthly') {
+                    labels.push(`${yyyy}-${mm}`);
+                } else {
+                    const dd = String(reusableDate.getDate()).padStart(2, '0');
+                    labels.push(`${yyyy}-${mm}-${dd}`);
+                }
             }
             this.timestamps.push(currentTs);
 
-            const bucketRows = [];
+            const bucketStartIdx = dataIdx;
             while (dataIdx < sortedData.length && sortedData[dataIdx].timestamp < nextTs) {
-                if (sortedData[dataIdx].timestamp >= currentTs) {
-                    bucketRows.push(sortedData[dataIdx]);
-                }
                 dataIdx++;
             }
+            const bucketEndIdx = dataIdx;
 
-            if (bucketRows.length > 0) {
-                const notes = bucketRows.map(r => r.note).filter(Boolean);
-                if (notes.length > 0) {
-                    this.notesMap.set(currentTs, notes.join('; '));
+            if (bucketEndIdx > bucketStartIdx) {
+                let noteStr = '';
+                for (let b = bucketStartIdx; b < bucketEndIdx; b++) {
+                    const n = sortedData[b].note;
+                    if (n) {
+                        noteStr = noteStr ? `${noteStr}; ${n}` : n;
+                    }
+                }
+                if (noteStr) {
+                    this.notesMap.set(currentTs, noteStr);
+                }
+
+                for (let sIdx = 0; sIdx < series.length; sIdx++) {
+                    const s = series[sIdx];
+                    const key = s.key;
+                    let sum = 0;
+                    let count = 0;
+                    let singleVal = null;
+                    for (let b = bucketStartIdx; b < bucketEndIdx; b++) {
+                        const v = sortedData[b][key];
+                        if (v !== null && v !== undefined && !Number.isNaN(v)) {
+                            singleVal = v;
+                            sum += Number(v);
+                            count++;
+                        }
+                    }
+                    if (count === 0) {
+                        normalizedData[key].push(null);
+                    } else if (count === 1) {
+                        normalizedData[key].push(singleVal);
+                    } else {
+                        const aggMode = s.aggregation || aggregation;
+                        normalizedData[key].push(aggMode === 'sum' ? sum : sum / count);
+                    }
+                }
+            } else {
+                for (let sIdx = 0; sIdx < series.length; sIdx++) {
+                    normalizedData[series[sIdx].key].push(null);
                 }
             }
-
-            series.forEach(s => {
-                const vals = bucketRows
-                    .map(r => r[s.key])
-                    .filter(v => v !== null && v !== undefined && !Number.isNaN(v));
-                const aggMode = s.aggregation || aggregation;
-                if (vals.length === 1) {
-                    normalizedData[s.key].push(vals[0]);
-                } else if (vals.length > 1) {
-                    const sum = vals.reduce((acc, v) => acc + Number(v), 0);
-                    normalizedData[s.key].push(aggMode === 'sum' ? sum : sum / vals.length);
-                } else {
-                    normalizedData[s.key].push(null);
-                }
-            });
 
             currentTs = nextTs;
         }
@@ -336,6 +381,7 @@ export class ChartCard extends HTMLElement {
         // Initialize cached colors before building datasets
         this._updateThemeColors();
 
+        const hasNotes = this.notesMap.size > 0;
         const datasets = [];
         series.forEach(s => {
             const resolvedColor = this._resolveColor(s.color);
@@ -345,34 +391,67 @@ export class ChartCard extends HTMLElement {
             const seriesUnit = s.unit ?? unit;
             const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
             const seriesFormatter = s.valueFormatter || null;
+            const rawValues = normalizedData[s.key];
+            const len = rawValues.length;
+
+            let rawPointRadius = 0;
+            let rawPointBg = resolvedColor;
+            let rawPointBorder = resolvedColor;
+            let rawPointBorderWidth = 0;
+
+            // Check whether any isolated point or note requires per-index point arrays
+            let needsRawRadiusArray = hasNotes;
+            if (!needsRawRadiusArray) {
+                for (let i = 0; i < len; i++) {
+                    const val = rawValues[i];
+                    if (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) {
+                        needsRawRadiusArray = true;
+                        break;
+                    }
+                }
+            }
+
+            if (needsRawRadiusArray) {
+                rawPointRadius = new Array(len);
+                if (hasNotes) {
+                    rawPointBg = new Array(len);
+                    rawPointBorder = new Array(len);
+                    rawPointBorderWidth = new Array(len);
+                }
+                for (let i = 0; i < len; i++) {
+                    const ts = this.timestamps[i];
+                    const isNote = hasNotes && this.notesMap.has(ts);
+                    if (isNote) {
+                        rawPointRadius[i] = 6;
+                        rawPointBg[i] = this._themeColors.noteInlineColor;
+                        rawPointBorder[i] = this._themeColors.noteColor;
+                        rawPointBorderWidth[i] = 2;
+                    } else {
+                        const val = rawValues[i];
+                        rawPointRadius[i] = (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) ? 3 : 0;
+                        if (hasNotes) {
+                            rawPointBg[i] = resolvedColor;
+                            rawPointBorder[i] = resolvedColor;
+                            rawPointBorderWidth[i] = 0;
+                        }
+                    }
+                }
+            }
+
             // Original Daily Data (Faded)
             const rawDataset = {
                 label: cleanLabel,
                 _unit: seriesUnit,
                 _unitPrefix: seriesUnitPrefix,
                 _valueFormatter: seriesFormatter,
-                data: normalizedData[s.key],
+                data: rawValues,
                 borderColor: this._hexToRgba(resolvedColor, 0.2),
                 borderWidth: 1,
-                pointRadius: normalizedData[s.key].map((val, idx, arr) => {
-                    const ts = this.timestamps[idx];
-                    if (this.notesMap.has(ts)) return 6;
-                    if (val !== null && val !== undefined && arr[idx - 1] == null && arr[idx + 1] == null) return 3;
-                    return 0;
-                }),
+                pointRadius: rawPointRadius,
                 pointHoverRadius: 6,
-                pointBackgroundColor: normalizedData[s.key].map((val, idx) => {
-                    const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? this._themeColors.noteInlineColor : resolvedColor;
-                }),
-                pointBorderColor: normalizedData[s.key].map((val, idx) => {
-                    const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? this._themeColors.noteColor : resolvedColor;
-                }),
-                pointBorderWidth: normalizedData[s.key].map((val, idx) => {
-                    const ts = this.timestamps[idx];
-                    return this.notesMap.has(ts) ? 2 : 0;
-                }),
+                pointBackgroundColor: rawPointBg,
+                pointBorderColor: rawPointBorder,
+                pointBorderWidth: rawPointBorderWidth,
                 tension: 0,
                 stepped: 'middle',
                 fill: false,
@@ -387,6 +466,19 @@ export class ChartCard extends HTMLElement {
                 ? '(3m Avg)'
                 : (effectiveInterval === 'weekly' ? '(4w Avg)' : '(7d Avg)');
             const avgSeries = movingAverages[s.key];
+            let avgPointRadius = 0;
+            for (let i = 0; i < avgSeries.length; i++) {
+                const val = avgSeries[i];
+                if (val !== null && val !== undefined && avgSeries[i - 1] == null && avgSeries[i + 1] == null) {
+                    avgPointRadius = new Array(avgSeries.length);
+                    for (let j = 0; j < avgSeries.length; j++) {
+                        const v = avgSeries[j];
+                        avgPointRadius[j] = (v !== null && v !== undefined && avgSeries[j - 1] == null && avgSeries[j + 1] == null) ? 3 : 0;
+                    }
+                    break;
+                }
+            }
+
             const avgDataset = {
                 label: `${cleanLabel} ${avgSuffix}`,
                 _unit: seriesUnit,
@@ -395,9 +487,7 @@ export class ChartCard extends HTMLElement {
                 data: avgSeries,
                 borderColor: resolvedColor,
                 borderWidth: 2,
-                pointRadius: avgSeries.map((val, idx, arr) =>
-                    (val !== null && val !== undefined && arr[idx - 1] == null && arr[idx + 1] == null) ? 3 : 0
-                ),
+                pointRadius: avgPointRadius,
                 pointBackgroundColor: resolvedColor,
                 pointHoverRadius: 4,
                 tension: 0.4,
@@ -444,11 +534,14 @@ export class ChartCard extends HTMLElement {
 
                 if (event.type === 'mouseout' || !args.inChartArea) {
                     if (noteHoverEl) noteHoverEl.classList.add('hidden');
-                    this.dispatchEvent(new CustomEvent('chart-hover', {
-                        detail: { timestamp: null, originalEvent: event },
-                        bubbles: true,
-                        composed: true
-                    }));
+                    if (this._lastEmittedHoverTs !== null) {
+                        this._lastEmittedHoverTs = null;
+                        this.dispatchEvent(new CustomEvent('chart-hover', {
+                            detail: { timestamp: null, originalEvent: event },
+                            bubbles: true,
+                            composed: true
+                        }));
+                    }
                     return;
                 }
 
@@ -457,7 +550,12 @@ export class ChartCard extends HTMLElement {
                     if (elements && elements.length > 0) {
                         const index = elements[0].index;
                         const timestamp = this.timestamps[index];
-                        
+
+                        if (this._lastEmittedHoverTs === timestamp) {
+                            return;
+                        }
+                        this._lastEmittedHoverTs = timestamp;
+
                         if (noteHoverEl) {
                             if (this.notesMap && this.notesMap.has(timestamp)) {
                                 noteHoverEl.textContent = `📝 ${this.notesMap.get(timestamp)}`;
@@ -485,6 +583,8 @@ export class ChartCard extends HTMLElement {
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                animation: false,
+                normalized: true,
                 interaction: {
                     mode: 'index',
                     intersect: false,
@@ -595,10 +695,13 @@ export class ChartCard extends HTMLElement {
     }
 
     _resolveColor(color) {
-        if (!color) return getThemeColor('--primary-color');
-        if (color.startsWith('--')) return getThemeColor(color);
+        const readProp = (prop) => this._rootComputedStyle
+            ? this._rootComputedStyle.getPropertyValue(prop).trim()
+            : getThemeColor(prop);
+        if (!color) return readProp('--primary-color');
+        if (color.startsWith('--')) return readProp(color);
         const varMatch = color.match(/^var\(\s*(--[a-zA-Z0-9-]+)\s*\)$/);
-        if (varMatch) return getThemeColor(varMatch[1]);
+        if (varMatch) return readProp(varMatch[1]);
         return color;
     }
 
@@ -620,12 +723,17 @@ export class ChartCard extends HTMLElement {
     }
 
     _updateThemeColors() {
-        const textColor = getThemeColor('--text-color');
-        const textMuted = getThemeColor('--text-muted') || textColor;
-        const borderColor = getThemeColor('--border-color');
-        const cardBg = getThemeColor('--card-bg');
-        const noteColor = getThemeColor('--note-color');
-        const noteInlineColor = getThemeColor('--note-inline-color');
+        const rootEl = document.body || document.documentElement;
+        const style = typeof getComputedStyle === 'function' && rootEl ? getComputedStyle(rootEl) : null;
+        this._rootComputedStyle = style;
+        const read = (prop) => style ? style.getPropertyValue(prop).trim() : getThemeColor(prop);
+
+        const textColor = read('--text-color');
+        const textMuted = read('--text-muted') || textColor;
+        const borderColor = read('--border-color');
+        const cardBg = read('--card-bg');
+        const noteColor = read('--note-color');
+        const noteInlineColor = read('--note-inline-color');
 
         this._themeColors = {
             textPrimary: textColor,
@@ -675,17 +783,20 @@ export class ChartCard extends HTMLElement {
                 const avgDs = datasets[idx * 2 + 1];
                 if (rawDs) {
                     rawDs.borderColor = this._hexToRgba(resolvedColor, 0.2);
-                    if (Array.isArray(rawDs.data)) {
+                    if (this.notesMap && this.notesMap.size > 0 && Array.isArray(rawDs.data)) {
                         rawDs.pointBackgroundColor = rawDs.data.map((_, i) =>
-                            this.notesMap && this.notesMap.has(this.timestamps[i])
+                            this.notesMap.has(this.timestamps[i])
                                 ? this._themeColors.noteInlineColor
                                 : resolvedColor
                         );
                         rawDs.pointBorderColor = rawDs.data.map((_, i) =>
-                            this.notesMap && this.notesMap.has(this.timestamps[i])
+                            this.notesMap.has(this.timestamps[i])
                                 ? this._themeColors.noteColor
                                 : resolvedColor
                         );
+                    } else {
+                        rawDs.pointBackgroundColor = resolvedColor;
+                        rawDs.pointBorderColor = resolvedColor;
                     }
                 }
                 if (avgDs) {
@@ -708,32 +819,45 @@ export class ChartCard extends HTMLElement {
 
         const noteHoverEl = this.querySelector('.chart-note-hover');
 
-        if (timestamp === null) {
-            this.chartInstance.tooltip.setActiveElements([], { x: 0, y: 0 });
-            this.chartInstance.update('none'); // Update without animation
+        if (timestamp === null || this.timestamps.length === 0) {
+            if (this._highlightedIndex !== -1) {
+                this._highlightedIndex = -1;
+                this.chartInstance.tooltip.setActiveElements([], { x: 0, y: 0 });
+                this.chartInstance.update('none');
+            }
             if (noteHoverEl) noteHoverEl.classList.add('hidden');
             return;
         }
 
-        // Find closest index
-        // Since timestamps are sorted, we could binary search, but checking all is fine for small N.
-        let closestIndex = -1;
-        let minDiff = Infinity;
-
-        // Optimized: assume sorted
-        // actually just linear scan is fine for < 1000 points
-        for (let i = 0; i < this.timestamps.length; i++) {
-            const diff = Math.abs(this.timestamps[i] - timestamp);
-            if (diff < minDiff) {
-                minDiff = diff;
-                closestIndex = i;
+        // O(log N) binary search over sorted `this.timestamps`
+        const arr = this.timestamps;
+        let lo = 0;
+        let hi = arr.length - 1;
+        while (lo <= hi) {
+            const mid = (lo + hi) >>> 1;
+            const midVal = arr[mid];
+            if (midVal < timestamp) lo = mid + 1;
+            else if (midVal > timestamp) hi = mid - 1;
+            else {
+                lo = mid;
+                hi = mid;
+                break;
             }
         }
 
-        // Must be reasonably close? e.g. within half a step?
-        // Let's say if it's within the view range it's fine.
-        // Actually for sync, we want the closest point even if slightly off (e.g. hourly vs daily)
-        // accepted for now.
+        let closestIndex = -1;
+        if (lo >= arr.length) {
+            closestIndex = arr.length - 1;
+        } else if (hi < 0) {
+            closestIndex = 0;
+        } else {
+            closestIndex = (timestamp - arr[hi] <= arr[lo] - timestamp) ? hi : lo;
+        }
+
+        if (closestIndex === this._highlightedIndex) {
+            return;
+        }
+        this._highlightedIndex = closestIndex;
 
         if (closestIndex !== -1) {
             const activeElements = this.chartInstance.data.datasets.map((ds, i) => ({

@@ -1409,6 +1409,7 @@ chart-card canvas {
 
 .spin-animation {
     animation: import-spin 0.9s linear infinite;
+    will-change: transform;
     flex: 0 0 auto;
 }
 

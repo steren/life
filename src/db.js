@@ -2,6 +2,15 @@
 export const APP_APPLICATION_ID = 0x4c494645;
 export const APP_SCHEMA_VERSION = 1;
 
+const EXPECTED_SCHEMA_TABLES = [
+    'import_batches', 'location', 'place_visits', 'weight', 'sleep', 'steps',
+    'activities', 'accounts', 'account_balances', 'transactions',
+    'electricity_hourly', 'gas_daily', 'heart', 'body_temperature', 'height',
+    'water_daily', 'nutrition_daily', 'nutrition_servings', 'music', 'posts',
+    'calendar_events', 'dives'
+];
+const EXPECTED_MIN_INDEX_COUNT = 60;
+
 /**
  * Declarative versioned schema migration registry (`targetVersion -> (dbService) => void`).
  * Future schema upgrades (`2`, `3`, ...) execute sequentially inside atomic transactions
@@ -137,6 +146,74 @@ class SqlJsDriver {
         this.db.exec(sql);
     }
 
+    /**
+     * Creates a scoped prepared-statement cache for tight batch loops.
+     * Call `scope.close()` in a `finally` block to free all compiled WASM statements.
+     */
+    createStatementScope() {
+        const db = this.db;
+        const stmts = new Map();
+        let rowIdStmt = null;
+
+        const getStmt = (sql) => {
+            let stmt = stmts.get(sql);
+            if (!stmt) {
+                stmt = db.prepare(sql);
+                stmts.set(sql, stmt);
+            }
+            return stmt;
+        };
+
+        return {
+            run(sql, params = []) {
+                const stmt = getStmt(sql);
+                const bound = normalizeSqlParams(params);
+                try {
+                    stmt.run(bound);
+                } catch (err) {
+                    try { stmt.reset(); } catch {}
+                    throw err;
+                }
+            },
+            queryAll(sql, params = []) {
+                const stmt = getStmt(sql);
+                const bound = normalizeSqlParams(params);
+                try {
+                    stmt.bind(bound);
+                    const results = [];
+                    while (stmt.step()) {
+                        results.push(stmt.getAsObject());
+                    }
+                    return results;
+                } finally {
+                    try { stmt.reset(); } catch {}
+                }
+            },
+            lastInsertRowId() {
+                if (!rowIdStmt) {
+                    rowIdStmt = db.prepare('SELECT last_insert_rowid()');
+                }
+                try {
+                    rowIdStmt.step();
+                    const row = rowIdStmt.get();
+                    return row && row.length > 0 ? row[0] : null;
+                } finally {
+                    try { rowIdStmt.reset(); } catch {}
+                }
+            },
+            close() {
+                for (const stmt of stmts.values()) {
+                    try { stmt.free(); } catch {}
+                }
+                stmts.clear();
+                if (rowIdStmt) {
+                    try { rowIdStmt.free(); } catch {}
+                    rowIdStmt = null;
+                }
+            }
+        };
+    }
+
     export() {
         const bytes = this.db.export();
         // sql.js closes and reopens the SQLite handle inside export(), resetting connection pragmas
@@ -154,6 +231,9 @@ class DatabaseService {
         this.db = null;
         this.driver = null;
         this.tables = [];
+        this._tableColumnsCache = new Map();
+        this._schemaVerified = false;
+        this.isImportingBatch = false;
         this.fileHandle = null;
         this.lastKnownDiskMeta = null;
         this.hasExternalConflict = false;
@@ -163,6 +243,7 @@ class DatabaseService {
         this._saveChain = Promise.resolve();
         this.instanceId = Math.random().toString(36).slice(2, 12);
         this._onExternalConflict = null;
+        this._onSaved = null;
         this._syncChannel = null;
         this._initSyncChannel();
     }
@@ -297,26 +378,7 @@ class DatabaseService {
 
             this.verifyIntegrity();
             const data = this.export();
-
-            const writable = await handle.createWritable();
-            await writable.write(data);
-            await writable.close();
-
-            const meta = await this.recordHandleDiskMeta(handle);
-            if (this._syncChannel && meta && handle.name) {
-                try {
-                    this._syncChannel.postMessage({
-                        type: 'db-saved',
-                        instanceId: this.instanceId,
-                        fileName: handle.name,
-                        lastModified: meta.lastModified,
-                        size: meta.size
-                    });
-                } catch {
-                    // Ignore BroadcastChannel errors
-                }
-            }
-            return true;
+            return this._writeBytesToHandle(data, handle, { forceOverwrite: true });
         };
 
         const runWithLock = () => {
@@ -329,6 +391,81 @@ class DatabaseService {
         const op = this._saveChain.then(runWithLock);
         this._saveChain = op.catch(() => {});
         return op;
+    }
+
+    /**
+     * Writes pre-verified, pre-exported SQLite bytes (e.g. produced inside the
+     * Import Web Worker) to disk through the same lock and external-conflict guard
+     * as `saveToDisk`, without repeating main-thread `verifyIntegrity()` or `export()`.
+     */
+    saveExportedBytesToDisk(exportedBytes, handle = this.fileHandle, { forceOverwrite = false } = {}) {
+        const writeTask = async () => {
+            if (!exportedBytes || exportedBytes.byteLength === 0) return false;
+            if (this.isReadOnlyNewerSchema) {
+                throw new Error(
+                    `Refusing to overwrite database with newer schema version (${this.schemaVersion} > ${APP_SCHEMA_VERSION}).`
+                );
+            }
+            if (!handle) {
+                console.warn('Cannot save to disk: No file handle available.');
+                return false;
+            }
+            return this._writeBytesToHandle(exportedBytes, handle, { forceOverwrite });
+        };
+
+        const runWithLock = () => {
+            if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+                return navigator.locks.request('life-dashboard-file-save', writeTask);
+            }
+            return writeTask();
+        };
+
+        const op = this._saveChain.then(runWithLock);
+        this._saveChain = op.catch(() => {});
+        return op;
+    }
+
+    async _writeBytesToHandle(data, handle, { forceOverwrite = false } = {}) {
+        if (!forceOverwrite && handle === this.fileHandle && this.lastKnownDiskMeta && typeof handle.getFile === 'function') {
+            const currentFile = await handle.getFile();
+            if (currentFile.lastModified !== this.lastKnownDiskMeta.lastModified ||
+                currentFile.size !== this.lastKnownDiskMeta.size) {
+                this.hasExternalConflict = true;
+                if (this._onExternalConflict) {
+                    this._onExternalConflict({
+                        fileName: handle.name,
+                        lastModified: currentFile.lastModified,
+                        size: currentFile.size
+                    });
+                }
+                throw new DiskConflictError(
+                    `File "${handle.name}" changed on disk since this tab opened it. Reload or use Save As to avoid overwriting newer changes.`
+                );
+            }
+        }
+
+        const writable = await handle.createWritable();
+        await writable.write(data);
+        await writable.close();
+
+        const meta = await this.recordHandleDiskMeta(handle);
+        if (this._syncChannel && meta && handle.name) {
+            try {
+                this._syncChannel.postMessage({
+                    type: 'db-saved',
+                    instanceId: this.instanceId,
+                    fileName: handle.name,
+                    lastModified: meta.lastModified,
+                    size: meta.size
+                });
+            } catch {
+                // Ignore BroadcastChannel errors
+            }
+        }
+        if (this._onSaved) {
+            this._onSaved();
+        }
+        return true;
     }
 
     async connect(file) {
@@ -353,6 +490,8 @@ class DatabaseService {
         const bytes = uint8Array && uint8Array.byteLength > 0 ? uint8Array : undefined;
         this.db = new SQL.Database(bytes);
         this.driver = new SqlJsDriver(this.db);
+        this._tableColumnsCache.clear();
+        this._schemaVerified = false;
         this.lastKnownDiskMeta = null;
         this.hasExternalConflict = false;
 
@@ -416,11 +555,32 @@ class DatabaseService {
         this.ensureSchema();
     }
 
+    _hasCompleteCurrentSchema() {
+        if (!this.driver) return false;
+        if (this.schemaVersion !== APP_SCHEMA_VERSION) return false;
+        if (this.getApplicationId() !== APP_APPLICATION_ID) return false;
+
+        this.refreshTables();
+        const tableSet = new Set(this.tables);
+        for (const expected of EXPECTED_SCHEMA_TABLES) {
+            if (!tableSet.has(expected)) return false;
+        }
+        const idxCountRows = this.driver.queryAll(
+            "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+        );
+        const idxCount = idxCountRows.length > 0 ? Number(idxCountRows[0].cnt || 0) : 0;
+        return idxCount >= EXPECTED_MIN_INDEX_COUNT;
+    }
+
     ensureSchema() {
-        if (!this.driver || this.isReadOnlyNewerSchema) return;
+        if (!this.driver || this.isReadOnlyNewerSchema || this._schemaVerified) return;
 
         this.suppressModificationEvents = true;
         try {
+            if (this._hasCompleteCurrentSchema()) {
+                this._schemaVerified = true;
+                return;
+            }
             this.createSchema();
         } finally {
             this.suppressModificationEvents = false;
@@ -667,7 +827,7 @@ class DatabaseService {
             )`
         ];
 
-        schemas.forEach(sql => this.query(sql));
+        schemas.forEach(sql => this.driver.run(sql));
         this.refreshTables();
 
         const indexes = [
@@ -717,13 +877,13 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_import_batches_sha256 ON import_batches (sha256)`
         ];
 
-        indexes.forEach(sql => this.query(sql));
+        indexes.forEach(sql => this.driver.run(sql));
 
         // Partial indexes on import_batch_id make batch rollbacks O(log N) on multi-million-row tables
         // while occupying zero space for manually added rows (where import_batch_id IS NULL).
         for (const table of this.tables) {
             if (table === 'import_batches') continue;
-            this.query(
+            this.driver.run(
                 `CREATE INDEX IF NOT EXISTS "idx_${table}_batch_id" ON "${table}" (import_batch_id) WHERE import_batch_id IS NOT NULL`
             );
         }
@@ -737,6 +897,43 @@ class DatabaseService {
         this.schemaVersion = APP_SCHEMA_VERSION;
 
         this.refreshTables();
+        this._schemaVerified = true;
+    }
+
+    createStatementScope({ readOnly = false } = {}) {
+        if (!this.driver) throw new Error('Database not connected');
+        if (!readOnly && this.isReadOnlyNewerSchema) {
+            throw new Error(
+                `Database schema version (${this.schemaVersion}) is newer than this app supports (${APP_SCHEMA_VERSION}). Opened in read-only mode to prevent data loss.`
+            );
+        }
+        return this.driver.createStatementScope();
+    }
+
+    beginImportBatch() {
+        this.isImportingBatch = true;
+    }
+
+    endImportBatch({ notify = false } = {}) {
+        this.isImportingBatch = false;
+        if (notify) {
+            this.notifyModification();
+        }
+    }
+
+    /**
+     * Hot-swaps the in-memory WASM database with pre-verified SQLite bytes
+     * produced by the Import Web Worker while preserving `fileHandle` and `lastKnownDiskMeta`.
+     */
+    async replaceWithVerifiedBytes(uint8Array) {
+        const preservedHandle = this.fileHandle;
+        const preservedMeta = this.lastKnownDiskMeta;
+        const preservedConflict = this.hasExternalConflict;
+        await this.connectBytes(uint8Array, { skipSchemaInit: true });
+        this.fileHandle = preservedHandle;
+        this.lastKnownDiskMeta = preservedMeta;
+        this.hasExternalConflict = preservedConflict;
+        this._schemaVerified = true;
     }
 
     query(sql, params = []) {
@@ -746,7 +943,8 @@ class DatabaseService {
         const isSchemaChange = upperSql.startsWith('CREATE') || upperSql.startsWith('DROP') || upperSql.startsWith('ALTER');
         const isMutating = upperSql.startsWith('INSERT') || upperSql.startsWith('UPDATE') ||
             upperSql.startsWith('DELETE') || isSchemaChange;
-        const isReadQuery = upperSql.startsWith('SELECT') || upperSql.startsWith('PRAGMA');
+        const isReadQuery = upperSql.startsWith('SELECT') || upperSql.startsWith('PRAGMA') ||
+            upperSql.startsWith('WITH') || upperSql.startsWith('EXPLAIN');
 
         if (this.isReadOnlyNewerSchema && isMutating) {
             throw new Error(
@@ -763,6 +961,7 @@ class DatabaseService {
             }
 
             if (isSchemaChange) {
+                this._schemaVerified = false;
                 this.refreshTables();
             }
 
@@ -778,6 +977,7 @@ class DatabaseService {
     }
 
     refreshTables() {
+        this._tableColumnsCache.clear();
         if (!this.driver) {
             this.tables = [];
             return [];
@@ -789,6 +989,16 @@ class DatabaseService {
 
     getTables() {
         return this.tables;
+    }
+
+    getTableColumns(tableName) {
+        if (!this.driver || !this.tables.includes(tableName)) return [];
+        let cols = this._tableColumnsCache.get(tableName);
+        if (!cols) {
+            cols = this.driver.queryAll(`PRAGMA table_info("${tableName}")`);
+            this._tableColumnsCache.set(tableName, cols);
+        }
+        return cols;
     }
 
     getAll(tableName, limit = 1000) {
@@ -816,6 +1026,9 @@ class DatabaseService {
         this.driver = null;
         this.db = null;
         this.tables = [];
+        this._tableColumnsCache.clear();
+        this._schemaVerified = false;
+        this.isImportingBatch = false;
         this.isReadOnlyNewerSchema = false;
         this.hasExternalConflict = false;
         this.lastKnownDiskMeta = null;
@@ -825,8 +1038,12 @@ class DatabaseService {
         this._onModification = callback;
     }
 
+    set onSaved(callback) {
+        this._onSaved = callback;
+    }
+
     notifyModification() {
-        if (this.suppressModificationEvents) return;
+        if (this.suppressModificationEvents || this.isImportingBatch) return;
         if (this._onModification) {
             this._onModification();
         }

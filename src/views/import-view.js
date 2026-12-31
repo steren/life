@@ -123,45 +123,78 @@ function classifyImportResult(result) {
     };
 }
 
-function createImportWorkerBridge() {
+function createImportBatchWorker() {
     if (typeof Worker === 'undefined') return null;
     try {
         const worker = new Worker(new URL('../workers/import-worker.js', import.meta.url), { type: 'module' });
         let seq = 0;
-        const pending = new Map();
-
-        worker.onmessage = (e) => {
-            const { id, ok, parsed, error } = e.data || {};
-            const entry = pending.get(id);
-            if (!entry) return;
-            pending.delete(id);
-            if (ok) entry.resolve(parsed);
-            else entry.reject(new Error(error || 'Worker parse failed'));
-        };
-
-        worker.onerror = (err) => {
-            for (const entry of pending.values()) {
-                entry.reject(new Error(err.message || 'Import worker failed'));
-            }
-            pending.clear();
-        };
 
         return {
-            parse(filename, content, options) {
+            runBatch({ dbBytes, files, options, onEvent }) {
                 return new Promise((resolve, reject) => {
                     const id = ++seq;
-                    pending.set(id, { resolve, reject });
-                    worker.postMessage({ id, filename, content, options });
+                    const transferables = [];
+                    if (dbBytes && dbBytes.buffer instanceof ArrayBuffer && dbBytes.byteOffset === 0 && dbBytes.byteLength === dbBytes.buffer.byteLength) {
+                        transferables.push(dbBytes.buffer);
+                    }
+                    for (const f of files) {
+                        if (f.bytes instanceof Uint8Array && f.bytes.byteOffset === 0 && f.bytes.byteLength === f.bytes.buffer.byteLength) {
+                            transferables.push(f.bytes.buffer);
+                        }
+                    }
+
+                    const handleMessage = (e) => {
+                        const msg = e.data || {};
+                        if (msg.id !== id) return;
+                        if (msg.type === 'batch-done') {
+                            worker.removeEventListener('message', handleMessage);
+                            worker.removeEventListener('error', handleError);
+                            if (msg.ok) {
+                                resolve(msg);
+                            } else {
+                                reject(new Error(msg.error || 'Worker batch import failed'));
+                            }
+                            return;
+                        }
+                        if (typeof onEvent === 'function') {
+                            onEvent(msg);
+                        }
+                    };
+
+                    const handleError = (err) => {
+                        worker.removeEventListener('message', handleMessage);
+                        worker.removeEventListener('error', handleError);
+                        reject(new Error(err && err.message ? err.message : 'Import worker failed'));
+                    };
+
+                    worker.addEventListener('message', handleMessage);
+                    worker.addEventListener('error', handleError);
+                    worker.postMessage({ id, action: 'import-batch', dbBytes, files, options }, transferables);
                 });
             },
             terminate() {
                 worker.terminate();
-                pending.clear();
             }
         };
     } catch {
         return null;
     }
+}
+
+async function toWorkerFileDescriptors(files) {
+    const descriptors = [];
+    for (const file of files) {
+        if (typeof Blob !== 'undefined' && file instanceof Blob) {
+            descriptors.push({ name: file.name || 'file', blob: file });
+        } else if (typeof Blob !== 'undefined' && file && file.blob instanceof Blob) {
+            descriptors.push({ name: file.name || file.blob.name || 'file', blob: file.blob });
+        } else if (file && typeof file.bytes === 'function') {
+            descriptors.push({ name: file.name || 'file', bytes: await file.bytes() });
+        } else if (file && typeof file.arrayBuffer === 'function') {
+            descriptors.push({ name: file.name || 'file', bytes: new Uint8Array(await file.arrayBuffer()) });
+        }
+    }
+    return descriptors;
 }
 
 export class ImportView extends HTMLElement {
@@ -377,6 +410,7 @@ export class ImportView extends HTMLElement {
             const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
             fileList.push({
                 name: relPath,
+                blob: file,
                 arrayBuffer: () => file.arrayBuffer()
             });
         } else if (entry.isDirectory) {
@@ -433,6 +467,7 @@ export class ImportView extends HTMLElement {
                     const file = await entry.getFile();
                     fileList.push({
                         name: relPath,
+                        blob: file,
                         arrayBuffer: () => file.arrayBuffer()
                     });
                 } catch (e) {
@@ -496,14 +531,6 @@ export class ImportView extends HTMLElement {
 
         await waitFrame();
 
-        // Save a rolling OPFS pre-import snapshot whenever an active database already exists
-        if (dbService.driver && !dbService.isNode && dataRepository.getTables().length > 0) {
-            await saveOpfsCheckpoint(
-                dataRepository.exportDatabase(),
-                `Pre-import (${files.length} file${files.length === 1 ? '' : 's'})`
-            );
-        }
-
         const options = {
             type: typeSelect.value,
             provider: providerSelect.value,
@@ -515,10 +542,16 @@ export class ImportView extends HTMLElement {
         let errorFiles = 0;
         let warningFiles = 0;
         let skippedFiles = 0;
+        let totalFiles = files.length;
+        let processedFiles = 0;
+        let currentHeading = '';
 
         const errorRecords = [];
         const warningRecords = [];
-        const filesToProcess = [];
+        const pendingRowFragment = document.createDocumentFragment();
+        let hasPendingRows = false;
+        let issuesDirty = false;
+        let uiRafId = null;
 
         const renderKpis = () => {
             const pills = [
@@ -587,6 +620,7 @@ export class ImportView extends HTMLElement {
             }
 
             issuesStack.innerHTML = sections.join('');
+            issuesDirty = false;
         };
 
         const applyRowFilter = (filterKey) => {
@@ -623,8 +657,38 @@ export class ImportView extends HTMLElement {
             }
         };
 
-        const appendFileRow = ({ kind, badge, base, dir, provider, rows, detail }) => {
-            resultsCard.hidden = false;
+        const flushUi = () => {
+            if (uiRafId !== null) {
+                cancelAnimationFrame(uiRafId);
+                uiRafId = null;
+            }
+            const pct = totalFiles > 0 ? Math.min(100, Math.round((processedFiles / totalFiles) * 100)) : 100;
+            progressFill.style.width = `${pct}%`;
+            progressTrack.setAttribute('aria-valuenow', String(pct));
+            progressCountEl.textContent = totalFiles > 0 ? `${processedFiles} / ${totalFiles}` : '';
+            if (currentHeading) {
+                summaryHeading.textContent = currentHeading;
+            }
+            if (hasPendingRows) {
+                resultsCard.hidden = false;
+                fileListEl.appendChild(pendingRowFragment);
+                hasPendingRows = false;
+            }
+            renderKpis();
+            if (issuesDirty) {
+                renderIssuesCallouts();
+            }
+        };
+
+        const scheduleUiFlush = () => {
+            if (uiRafId !== null) return;
+            uiRafId = requestAnimationFrame(() => {
+                uiRafId = null;
+                flushUi();
+            });
+        };
+
+        const queueFileRow = ({ kind, badge, base, dir, provider, rows, detail }) => {
             const li = document.createElement('li');
             li.className = `import-file-row is-${kind}`;
             li.dataset.kind = kind;
@@ -645,194 +709,337 @@ export class ImportView extends HTMLElement {
                     ${rowCountText ? `<span class="import-row-count">${escapeHtml(rowCountText)}</span>` : ''}
                 </div>
             `;
-            fileListEl.appendChild(li);
-            return li;
+            pendingRowFragment.appendChild(li);
+            hasPendingRows = true;
+        };
+
+        const recordFileResult = (filename, result) => {
+            const { dir, base } = splitFilePath(filename);
+            const classified = classifyImportResult(result);
+            if (classified.kind === 'error') {
+                errorFiles++;
+                importedRows += classified.rows;
+                errorRecords.push({ base, dir, detail: classified.detail });
+                issuesDirty = true;
+            } else if (classified.kind === 'warning') {
+                warningFiles++;
+                warningRecords.push({ base, dir, detail: classified.detail });
+                issuesDirty = true;
+            } else if (classified.kind === 'skipped') {
+                skippedFiles++;
+            } else {
+                successFiles++;
+                importedRows += classified.rows;
+            }
+
+            queueFileRow({
+                kind: classified.kind,
+                badge: classified.badge,
+                base,
+                dir,
+                provider: classified.provider,
+                rows: classified.rows,
+                detail: classified.detail
+            });
         };
 
         renderKpis();
 
-        // Phase 1: Expand .zip archives
-        for (const file of files) {
-            if (file.name.toLowerCase().endsWith('.zip')) {
-                const { dir, base } = splitFilePath(file.name);
-                summaryHeading.textContent = `Extracting ${base}…`;
-                await waitFrame();
-
-                try {
-                    const zipInput = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
-                    const zip = await JSZip.loadAsync(zipInput);
-                    let extractedCount = 0;
-                    let skippedBinaryCount = 0;
-
-                    const entries = Object.values(zip.files)
-                        .filter(entry => !entry.dir)
-                        .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
-                    for (const entry of entries) {
-                        if (!isSupportedArchiveEntry(entry.name)) {
-                            skippedBinaryCount++;
-                            continue;
-                        }
-                        const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
-                            ? entry._data.uncompressedSize
-                            : 0;
-                        if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
-                            const entryParts = splitFilePath(entry.name);
-                            warningFiles++;
-                            warningRecords.push({
-                                ...entryParts,
-                                detail: 'Skipped oversized archive entry (> 100 MB)'
-                            });
-                            appendFileRow({
-                                kind: 'warning',
-                                badge: 'Oversized',
-                                ...entryParts,
-                                provider: '',
-                                rows: 0,
-                                detail: 'Skipped oversized archive entry (> 100 MB)'
-                            });
-                            continue;
-                        }
-
-                        filesToProcess.push({
-                            name: entry.name,
-                            bytes: () => entry.async('uint8array')
-                        });
-                        extractedCount++;
-                    }
-
-                    const skipNote = skippedBinaryCount > 0 ? ` (${skippedBinaryCount} non-data files ignored)` : '';
-                    appendFileRow({
-                        kind: 'neutral',
-                        badge: 'Archive',
-                        base,
-                        dir,
-                        provider: 'ZIP',
-                        rows: 0,
-                        detail: `Extracted ${extractedCount} data file${extractedCount === 1 ? '' : 's'}${skipNote}`
-                    });
-                } catch (err) {
-                    console.error('Zip extraction error', err);
-                    errorFiles++;
-                    errorRecords.push({
-                        base,
-                        dir,
-                        detail: `Failed to unzip: ${err.message}`
-                    });
-                    appendFileRow({
-                        kind: 'error',
-                        badge: 'Unzip Error',
-                        base,
-                        dir,
-                        provider: 'ZIP',
-                        rows: 0,
-                        detail: `Failed to unzip: ${err.message}`
-                    });
-                    renderKpis();
-                    renderIssuesCallouts();
-                }
-            } else {
-                filesToProcess.push(file);
-            }
-        }
-
-        const totalFiles = filesToProcess.length;
-        const workerBridge = createImportWorkerBridge();
-        let lastYieldTime = Date.now();
-        let processedFiles = 0;
-
-        const updateProgress = (currentBase) => {
-            const pct = totalFiles > 0 ? Math.round((processedFiles / totalFiles) * 100) : 100;
-            progressFill.style.width = `${pct}%`;
-            progressTrack.setAttribute('aria-valuenow', String(pct));
-            progressCountEl.textContent = totalFiles > 0 ? `${processedFiles} / ${totalFiles}` : '';
-            if (currentBase) {
-                summaryHeading.textContent = `Importing ${currentBase}…`;
-            }
-        };
+        // Suppress mid-batch auto-saves so we export & save once at the end of the entire batch
+        dbService.beginImportBatch();
+        let exportedFinalBytes = null;
+        let dbWasMutated = false;
 
         try {
-            for (const file of filesToProcess) {
-                const { dir, base } = splitFilePath(file.name);
-                updateProgress(base);
+            // Export existing DB once (shared between pre-import OPFS snapshot and worker transfer)
+            const hasExistingDb = Boolean(dbService.driver && !dbService.isNode && dataRepository.getTables().length > 0);
+            const existingDbSnapshot = hasExistingDb ? dataRepository.exportDatabase() : null;
+            if (existingDbSnapshot) {
+                // Save OPFS pre-import checkpoint from a copy if transferring buffer to worker
+                const workerBridgeProbe = typeof Worker !== 'undefined';
+                const checkpointCopy = workerBridgeProbe ? existingDbSnapshot.slice() : existingDbSnapshot;
+                await saveOpfsCheckpoint(
+                    checkpointCopy,
+                    `Pre-import (${files.length} file${files.length === 1 ? '' : 's'})`
+                );
+            }
 
-                const now = Date.now();
-                if (now - lastYieldTime > 45) {
-                    await waitFrame();
-                    lastYieldTime = Date.now();
-                }
+            const batchWorker = createImportBatchWorker();
+            let completedInWorker = false;
 
+            if (batchWorker) {
                 try {
-                    const rawBytes = typeof file.bytes === 'function'
-                        ? await file.bytes()
-                        : new Uint8Array(await file.arrayBuffer());
-                    const { filename: effectiveName, text } = await decodeImportBytes(rawBytes, file.name);
-                    let result;
-                    if (workerBridge) {
+                    const descriptors = await toWorkerFileDescriptors(files);
+                    const batchOutcome = await batchWorker.runBatch({
+                        dbBytes: existingDbSnapshot,
+                        files: descriptors,
+                        options,
+                        onEvent: (msg) => {
+                            if (msg.type === 'zip-start') {
+                                const { base } = splitFilePath(msg.filename);
+                                currentHeading = `Extracting ${base}…`;
+                                scheduleUiFlush();
+                            } else if (msg.type === 'zip-entry-oversized') {
+                                const entryParts = splitFilePath(msg.filename);
+                                warningFiles++;
+                                warningRecords.push({
+                                    ...entryParts,
+                                    detail: 'Skipped oversized archive entry (> 100 MB)'
+                                });
+                                issuesDirty = true;
+                                queueFileRow({
+                                    kind: 'warning',
+                                    badge: 'Oversized',
+                                    ...entryParts,
+                                    provider: '',
+                                    rows: 0,
+                                    detail: 'Skipped oversized archive entry (> 100 MB)'
+                                });
+                                scheduleUiFlush();
+                            } else if (msg.type === 'zip-done') {
+                                const { dir, base } = splitFilePath(msg.filename);
+                                const skipNote = msg.skippedBinaryCount > 0
+                                    ? ` (${msg.skippedBinaryCount} non-data files ignored)`
+                                    : '';
+                                queueFileRow({
+                                    kind: 'neutral',
+                                    badge: 'Archive',
+                                    base,
+                                    dir,
+                                    provider: 'ZIP',
+                                    rows: 0,
+                                    detail: `Extracted ${msg.extractedCount} data file${msg.extractedCount === 1 ? '' : 's'}${skipNote}`
+                                });
+                                scheduleUiFlush();
+                            } else if (msg.type === 'zip-error') {
+                                const { dir, base } = splitFilePath(msg.filename);
+                                const detail = `Failed to unzip: ${msg.error}`;
+                                errorFiles++;
+                                errorRecords.push({ base, dir, detail });
+                                issuesDirty = true;
+                                queueFileRow({
+                                    kind: 'error',
+                                    badge: 'Unzip Error',
+                                    base,
+                                    dir,
+                                    provider: 'ZIP',
+                                    rows: 0,
+                                    detail
+                                });
+                                scheduleUiFlush();
+                            } else if (msg.type === 'queue-ready') {
+                                totalFiles = msg.totalFiles;
+                                scheduleUiFlush();
+                            } else if (msg.type === 'file-start') {
+                                const { base } = splitFilePath(msg.filename);
+                                totalFiles = msg.totalFiles;
+                                processedFiles = msg.index;
+                                currentHeading = `Importing ${base}…`;
+                                scheduleUiFlush();
+                            } else if (msg.type === 'row-progress') {
+                                const { base } = splitFilePath(msg.filename);
+                                currentHeading = `Importing ${base} (${msg.rowsDone.toLocaleString()} / ${msg.rowsTotal.toLocaleString()} rows)…`;
+                                scheduleUiFlush();
+                            } else if (msg.type === 'file-done') {
+                                processedFiles = msg.index;
+                                totalFiles = msg.totalFiles;
+                                recordFileResult(msg.filename, msg.result);
+                                scheduleUiFlush();
+                            } else if (msg.type === 'file-error') {
+                                const { dir, base } = splitFilePath(msg.filename);
+                                processedFiles = msg.index;
+                                totalFiles = msg.totalFiles;
+                                errorFiles++;
+                                errorRecords.push({ base, dir, detail: msg.error });
+                                issuesDirty = true;
+                                queueFileRow({
+                                    kind: 'error',
+                                    badge: 'Error',
+                                    base,
+                                    dir,
+                                    provider: '',
+                                    rows: 0,
+                                    detail: msg.error
+                                });
+                                scheduleUiFlush();
+                            } else if (msg.type === 'status' && msg.heading) {
+                                currentHeading = msg.heading;
+                                scheduleUiFlush();
+                            }
+                        }
+                    });
+
+                    if (batchOutcome.dbModified && batchOutcome.exportedBytes) {
+                        exportedFinalBytes = batchOutcome.exportedBytes;
+                        await dbService.replaceWithVerifiedBytes(exportedFinalBytes);
+                        dbWasMutated = true;
+                    }
+                    completedInWorker = true;
+                } catch (workerErr) {
+                    console.warn('Worker batch import unavailable, falling back to main thread:', workerErr);
+                } finally {
+                    batchWorker.terminate();
+                }
+            }
+
+            if (!completedInWorker) {
+                // Main-thread fallback (e.g. non-Worker test runtimes), yielding regularly to keep UI responsive
+                const filesToProcess = [];
+                for (const file of files) {
+                    if (file.name.toLowerCase().endsWith('.zip')) {
+                        const { dir, base } = splitFilePath(file.name);
+                        currentHeading = `Extracting ${base}…`;
+                        flushUi();
+                        await waitFrame();
+
                         try {
-                            const parsed = await workerBridge.parse(effectiveName, text, options);
-                            result = parsed.abortedResult
-                                ? parsed.abortedResult
-                                : await DataImporter.commitParsedImport(effectiveName, parsed, options);
-                        } catch {
-                            result = await DataImporter.import(effectiveName, text, options);
+                            const zipInput = file.blob
+                                ? await file.blob.arrayBuffer()
+                                : (typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file);
+                            const zip = await JSZip.loadAsync(zipInput);
+                            let extractedCount = 0;
+                            let skippedBinaryCount = 0;
+
+                            const entries = Object.values(zip.files)
+                                .filter(entry => !entry.dir)
+                                .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
+                            for (const entry of entries) {
+                                if (!isSupportedArchiveEntry(entry.name)) {
+                                    skippedBinaryCount++;
+                                    continue;
+                                }
+                                const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
+                                    ? entry._data.uncompressedSize
+                                    : 0;
+                                if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
+                                    const entryParts = splitFilePath(entry.name);
+                                    warningFiles++;
+                                    warningRecords.push({
+                                        ...entryParts,
+                                        detail: 'Skipped oversized archive entry (> 100 MB)'
+                                    });
+                                    issuesDirty = true;
+                                    queueFileRow({
+                                        kind: 'warning',
+                                        badge: 'Oversized',
+                                        ...entryParts,
+                                        provider: '',
+                                        rows: 0,
+                                        detail: 'Skipped oversized archive entry (> 100 MB)'
+                                    });
+                                    continue;
+                                }
+
+                                filesToProcess.push({
+                                    name: entry.name,
+                                    bytes: () => entry.async('uint8array')
+                                });
+                                extractedCount++;
+                            }
+
+                            const skipNote = skippedBinaryCount > 0 ? ` (${skippedBinaryCount} non-data files ignored)` : '';
+                            queueFileRow({
+                                kind: 'neutral',
+                                badge: 'Archive',
+                                base,
+                                dir,
+                                provider: 'ZIP',
+                                rows: 0,
+                                detail: `Extracted ${extractedCount} data file${extractedCount === 1 ? '' : 's'}${skipNote}`
+                            });
+                            flushUi();
+                        } catch (err) {
+                            console.error('Zip extraction error', err);
+                            const detail = `Failed to unzip: ${err.message}`;
+                            errorFiles++;
+                            errorRecords.push({ base, dir, detail });
+                            issuesDirty = true;
+                            queueFileRow({
+                                kind: 'error',
+                                badge: 'Unzip Error',
+                                base,
+                                dir,
+                                provider: 'ZIP',
+                                rows: 0,
+                                detail
+                            });
+                            flushUi();
                         }
                     } else {
-                        result = await DataImporter.import(effectiveName, text, options);
+                        filesToProcess.push(file);
                     }
-
-                    const classified = classifyImportResult(result);
-                    if (classified.kind === 'error') {
-                        errorFiles++;
-                        importedRows += classified.rows;
-                        errorRecords.push({ base, dir, detail: classified.detail });
-                    } else if (classified.kind === 'warning') {
-                        warningFiles++;
-                        warningRecords.push({ base, dir, detail: classified.detail });
-                    } else if (classified.kind === 'skipped') {
-                        skippedFiles++;
-                    } else {
-                        successFiles++;
-                        importedRows += classified.rows;
-                    }
-
-                    appendFileRow({
-                        kind: classified.kind,
-                        badge: classified.badge,
-                        base,
-                        dir,
-                        provider: classified.provider,
-                        rows: classified.rows,
-                        detail: classified.detail
-                    });
-                } catch (err) {
-                    console.error(err);
-                    const detail = err && err.message ? err.message : String(err);
-                    errorFiles++;
-                    errorRecords.push({ base, dir, detail });
-                    appendFileRow({
-                        kind: 'error',
-                        badge: 'Error',
-                        base,
-                        dir,
-                        provider: '',
-                        rows: 0,
-                        detail
-                    });
                 }
 
-                processedFiles++;
-                renderKpis();
-                if (errorRecords.length > 0 || warningRecords.length > 0) {
-                    renderIssuesCallouts();
+                totalFiles = filesToProcess.length;
+                let lastYieldTime = Date.now();
+
+                for (const file of filesToProcess) {
+                    const { dir, base } = splitFilePath(file.name);
+                    currentHeading = `Importing ${base}…`;
+                    scheduleUiFlush();
+
+                    const now = Date.now();
+                    if (now - lastYieldTime > 32) {
+                        flushUi();
+                        await waitFrame();
+                        lastYieldTime = Date.now();
+                    }
+
+                    try {
+                        const rawBytes = typeof file.bytes === 'function'
+                            ? await file.bytes()
+                            : (file.blob
+                                ? new Uint8Array(await file.blob.arrayBuffer())
+                                : new Uint8Array(await file.arrayBuffer()));
+                        const { filename: effectiveName, text, utf8Bytes } = await decodeImportBytes(rawBytes, file.name);
+                        const result = await DataImporter.import(effectiveName, text, {
+                            ...options,
+                            utf8Bytes,
+                            suppressNotify: true,
+                            yieldEveryRows: 3000,
+                            onRowProgress: (rowsDone, rowsTotal) => {
+                                if (rowsTotal >= 5000) {
+                                    currentHeading = `Importing ${base} (${rowsDone.toLocaleString()} / ${rowsTotal.toLocaleString()} rows)…`;
+                                    scheduleUiFlush();
+                                }
+                            }
+                        });
+                        if (result.batchId !== null || result.success > 0) {
+                            dbWasMutated = true;
+                        }
+                        recordFileResult(file.name, result);
+                    } catch (err) {
+                        console.error(err);
+                        const detail = err && err.message ? err.message : String(err);
+                        errorFiles++;
+                        errorRecords.push({ base, dir, detail });
+                        issuesDirty = true;
+                        queueFileRow({
+                            kind: 'error',
+                            badge: 'Error',
+                            base,
+                            dir,
+                            provider: '',
+                            rows: 0,
+                            detail
+                        });
+                    }
+
+                    processedFiles++;
+                    scheduleUiFlush();
                 }
             }
         } finally {
-            if (workerBridge) {
-                workerBridge.terminate();
-            }
+            // If a file handle is attached and we already have verified worker bytes, we save directly below
+            // so we only trigger auto-save / working-draft notification when NOT immediately writing to disk.
+            const willSaveDirectlyToDisk = Boolean((successFiles > 0 || importedRows > 0 || dbWasMutated) && dataRepository.hasFileHandle());
+            dbService.endImportBatch({ notify: dbWasMutated && !willSaveDirectlyToDisk });
         }
 
-        updateProgress('');
+        currentHeading = '';
+        flushUi();
+        renderIssuesCallouts();
+
         const spinner = status.querySelector('#import-spinner');
         if (spinner) spinner.remove();
 
@@ -846,11 +1053,9 @@ export class ImportView extends HTMLElement {
             summaryHeading.textContent = 'Import completed successfully';
         }
 
-        renderKpis();
-        renderIssuesCallouts();
         renderFilterBar(fileListEl.querySelectorAll('.import-file-row').length);
 
-        if (successFiles > 0 || importedRows > 0) {
+        if (successFiles > 0 || importedRows > 0 || dbWasMutated) {
             this.dispatchEvent(new CustomEvent('data-imported', { bubbles: true }));
 
             saveBanner.hidden = false;
@@ -859,10 +1064,15 @@ export class ImportView extends HTMLElement {
                 saveBanner.textContent = 'Saving changes to database file…';
 
                 try {
-                    await dataRepository.saveDatabase();
+                    if (exportedFinalBytes) {
+                        await dbService.saveExportedBytesToDisk(exportedFinalBytes);
+                    } else {
+                        await dataRepository.saveDatabase();
+                    }
                     saveBanner.className = 'import-save-banner is-success';
                     saveBanner.textContent = 'Changes saved to database file.';
                 } catch (e) {
+                    dbService.notifyModification();
                     saveBanner.className = 'import-save-banner is-error';
                     saveBanner.setAttribute('role', 'alert');
                     saveBanner.textContent = 'Failed to auto-save changes: ' + e.message;

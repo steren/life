@@ -39,9 +39,7 @@ export function optimizeDatabase() {
 // --- Manual entry, editing & batch rollback ---
 
 export function getTableColumns(tableName) {
-    const tables = getTables();
-    if (!tables.includes(tableName)) return [];
-    return dbService.query(`PRAGMA table_info("${tableName}")`);
+    return dbService.getTableColumns(tableName);
 }
 
 function tableHasColumn(tableName, colName) {
@@ -223,6 +221,45 @@ export function getAccountBalances({ accountId, startDate, endDate } = {}) {
     return dbService.query(query, params);
 }
 
+/**
+ * Returns the latest carry-forward balance snapshot per account prior to `startTs`
+ * combined with all snapshots inside `[startTs, endTs]`, ordered ascending by timestamp.
+ * Avoids scanning decades of pre-range balance rows when rendering a bounded Finance chart.
+ */
+export function getAccountBalancesWindow({ accountId, startTs, endTs } = {}) {
+    const tables = getTables();
+    if (!tables.includes('account_balances')) return [];
+
+    if (startTs == null || endTs == null) {
+        return getAccountBalances({ accountId });
+    }
+
+    const acctFilter = accountId ? ' AND account_id = ?' : '';
+    const priorParams = accountId ? [startTs, accountId] : [startTs];
+    const priorRows = dbService.query(
+        `SELECT ab.*
+         FROM account_balances ab
+         JOIN (
+             SELECT account_id, MAX(timestamp) AS max_ts
+             FROM account_balances
+             WHERE timestamp < ?${acctFilter}
+             GROUP BY account_id
+         ) latest ON ab.account_id = latest.account_id AND ab.timestamp = latest.max_ts
+         ORDER BY ab.timestamp ASC, ab.id ASC`,
+        priorParams
+    );
+
+    const rangeParams = accountId ? [startTs, endTs, accountId] : [startTs, endTs];
+    const rangeRows = dbService.query(
+        `SELECT * FROM account_balances
+         WHERE timestamp >= ? AND timestamp <= ?${acctFilter}
+         ORDER BY timestamp ASC, id ASC`,
+        rangeParams
+    );
+
+    return priorRows.length > 0 ? [...priorRows, ...rangeRows] : rangeRows;
+}
+
 export function getTransactions({ accountId, startDate, endDate, limit = 50 } = {}) {
     const { rows } = getTransactionsPage({
         accountId,
@@ -295,6 +332,34 @@ export function getEnergyOldestDate() {
     const valid = minDates.filter(Boolean).sort();
     if (valid.length === 0) return formatLocalDate(new Date());
     return valid[0];
+}
+
+/**
+ * Projects only the columns needed by Energy charts and computes `net_grid_kwh`
+ * directly in SQLite so multi-year `electricity_hourly` slices never allocate
+ * duplicate 80k-object arrays in JS.
+ */
+export function getElectricitySeries(startDate, endDate) {
+    const tables = getTables();
+    if (!tables.includes('electricity_hourly')) return [];
+
+    let query = `SELECT timestamp,
+                        solar_kwh,
+                        home_consumption_kwh,
+                        (COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
+                        cost_usd,
+                        note
+                 FROM electricity_hourly`;
+    const params = [];
+    if (startDate && endDate) {
+        query += ' WHERE timestamp >= ? AND timestamp <= ?';
+        params.push(
+            new Date(startDate + 'T00:00:00').getTime(),
+            new Date(endDate + 'T23:59:59.999').getTime()
+        );
+    }
+    query += ' ORDER BY timestamp ASC';
+    return dbService.query(query, params);
 }
 
 export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC') {
@@ -476,14 +541,21 @@ export function getSpatialData(tableName, startDate, endDate, limit = 2000) {
         const total = countRows.length > 0 ? Number(countRows[0].count || 0) : 0;
         if (total > limit) {
             const stride = limit > 1 ? Math.ceil((total - 1) / (limit - 1)) : total;
+            // Stride over (timestamp, id) via the covering timestamp index first, then fetch
+            // full columns only for the <= `limit` sampled primary-key rowids.
             return dbService.query(
-                `SELECT * FROM (
-                    SELECT *, ROW_NUMBER() OVER (ORDER BY timestamp ASC) AS _rn
-                    FROM "${tableName}"${where}
+                `WITH sampled_ids AS (
+                    SELECT id FROM (
+                        SELECT id, ROW_NUMBER() OVER (ORDER BY timestamp ASC, id ASC) AS _rn
+                        FROM "${tableName}"${where}
+                    )
+                    WHERE (_rn - 1) % ? = 0 OR _rn = ?
+                    LIMIT ?
                 )
-                WHERE (_rn - 1) % ? = 0 OR _rn = ?
-                ORDER BY timestamp DESC
-                LIMIT ?`,
+                SELECT t.*
+                FROM "${tableName}" t
+                JOIN sampled_ids s ON t.id = s.id
+                ORDER BY t.timestamp DESC`,
                 [...params, stride, total, limit]
             );
         }
@@ -614,55 +686,70 @@ export function getDateRangeData(tableName, startDate, endDate) {
 export function getDaysWithData(sources, startTs, endTs) {
     const tables = getTables();
     const days = new Set();
+    if (!dbService.driver) return [];
 
-    for (const source of sources) {
-        const { table, where } = typeof source === 'string' ? { table: source } : source;
-        if (!tables.includes(table)) continue;
+    const scope = dbService.createStatementScope({ readOnly: true });
+    try {
+        for (const source of sources) {
+            const { table, where } = typeof source === 'string' ? { table: source } : source;
+            if (!tables.includes(table)) continue;
 
-        try {
-            if (table === 'place_visits') {
-                let query = 'SELECT timestamp, end_timestamp FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
-                if (where) query += ` AND (${where})`;
-                dbService.query(query, [endTs, startTs]).forEach(visit => {
-                    expandPlaceVisitDays(visit, startTs, endTs).forEach(d => days.add(d));
-                });
-                continue;
-            }
-
-            if (table === 'calendar_events') {
-                const occurrences = getCalendarEventsInRange(startTs, endTs, 'ASC');
-                occurrences.forEach(ev => {
-                    days.add(toDayKey(ev.timestamp));
-                });
-                continue;
-            }
-
-            if (tableHasColumn(table, 'date') && !tableHasColumn(table, 'timestamp')) {
-                let query = `SELECT DISTINCT date AS day FROM "${table}" WHERE date >= ? AND date <= ?`;
-                if (where) query += ` AND (${where})`;
-                dbService.query(query, [toDayKey(startTs), toDayKey(endTs)]).forEach(row => {
-                    if (!row.day) return;
-                    const ts = localNoonTs(row.day);
-                    if (ts >= startTs && ts <= endTs) {
-                        days.add(row.day);
-                    }
-                });
-                continue;
-            }
-
-            let query = `SELECT DISTINCT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts FROM "${table}"`;
-            query += ' WHERE timestamp >= ? AND timestamp <= ?';
-            if (where) query += ` AND (${where})`;
-
-            dbService.query(query, [startTs, endTs]).forEach(row => {
-                if (row.slot_ts !== null && row.slot_ts !== undefined) {
-                    const day = toDayKey(row.slot_ts);
-                    if (day) days.add(day);
+            try {
+                if (table === 'place_visits') {
+                    let query = 'SELECT timestamp, end_timestamp FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
+                    if (where) query += ` AND (${where})`;
+                    scope.queryAll(query, [endTs, startTs]).forEach(visit => {
+                        expandPlaceVisitDays(visit, startTs, endTs).forEach(d => days.add(d));
+                    });
+                    continue;
                 }
-            });
-        } catch (e) {
-            console.warn(`Could not list days with data for table ${table}`, e);
+
+                if (table === 'calendar_events') {
+                    const occurrences = getCalendarEventsInRange(startTs, endTs, 'ASC');
+                    occurrences.forEach(ev => {
+                        days.add(toDayKey(ev.timestamp));
+                    });
+                    continue;
+                }
+
+                if (tableHasColumn(table, 'date') && !tableHasColumn(table, 'timestamp')) {
+                    let query = `SELECT DISTINCT date AS day FROM "${table}" WHERE date >= ? AND date <= ?`;
+                    if (where) query += ` AND (${where})`;
+                    scope.queryAll(query, [toDayKey(startTs), toDayKey(endTs)]).forEach(row => {
+                        if (!row.day) return;
+                        const ts = localNoonTs(row.day);
+                        if (ts >= startTs && ts <= endTs) {
+                            days.add(row.day);
+                        }
+                    });
+                    continue;
+                }
+
+                // O(D log N) B-tree index skip-scan: jump straight from each discovered day to the
+                // start of the next local calendar day (`shiftLocalDays(ts, 1)`) instead of scanning
+                // hundreds of thousands of intra-day GPS/Music rows.
+                let skipSql = `SELECT timestamp FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`;
+                if (where) skipSql += ` AND (${where})`;
+                skipSql += ' ORDER BY timestamp ASC LIMIT 1';
+
+                let cursor = startTs;
+                while (cursor <= endTs) {
+                    const rows = scope.queryAll(skipSql, [cursor, endTs]);
+                    if (rows.length === 0 || rows[0].timestamp === null || rows[0].timestamp === undefined) {
+                        break;
+                    }
+                    const foundTs = Number(rows[0].timestamp);
+                    const day = toDayKey(foundTs);
+                    if (day) days.add(day);
+                    const nextDayStart = shiftLocalDays(foundTs, 1);
+                    cursor = nextDayStart > foundTs ? nextDayStart : foundTs + 1;
+                }
+            } catch (e) {
+                console.warn(`Could not list days with data for table ${table}`, e);
+            }
         }
+    } finally {
+        scope.close();
     }
 
     return Array.from(days).sort().reverse();
@@ -804,19 +891,24 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
         }
     }
 
-    const locSignals = [];
-    if (tables.includes('location')) {
-        const locPad = 36 * 3600000;
-        const buckets = dbService.query(
-            'SELECT (timestamp / 14400000) * 14400000 AS bucket_ts, AVG(lat) AS lat, AVG(lng) AS lng FROM location WHERE timestamp >= ? AND timestamp <= ? AND lat IS NOT NULL AND lng IS NOT NULL GROUP BY bucket_ts ORDER BY bucket_ts ASC',
-            [minTs - locPad, maxTs + locPad]
-        );
-        for (const b of buckets) {
-            locSignals.push({ ts: b.bucket_ts + 7200000, lat: b.lat, lng: b.lng });
+    let locSignals = null;
+    const getLocSignals = () => {
+        if (locSignals !== null) return locSignals;
+        locSignals = [];
+        if (tables.includes('location')) {
+            const locPad = 36 * 3600000;
+            const buckets = dbService.query(
+                'SELECT (timestamp / 14400000) * 14400000 AS bucket_ts, AVG(lat) AS lat, AVG(lng) AS lng FROM location WHERE timestamp >= ? AND timestamp <= ? AND lat IS NOT NULL AND lng IS NOT NULL GROUP BY bucket_ts ORDER BY bucket_ts ASC',
+                [minTs - locPad, maxTs + locPad]
+            );
+            for (const b of buckets) {
+                locSignals.push({ ts: b.bucket_ts + 7200000, lat: b.lat, lng: b.lng });
+            }
         }
-    }
+        return locSignals;
+    };
 
-    if (activitySignals.length === 0 && visitSignals.length === 0 && locSignals.length === 0) {
+    if (activitySignals.length === 0 && visitSignals.length === 0 && !tables.includes('location')) {
         return sleepRows;
     }
 
@@ -837,11 +929,14 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
             }
         }
 
-        // 3. Nearby 4-hour GPS location bucket within ±24h
-        if (resolvedOffset === null && locSignals.length > 0) {
-            const nearLoc = findNearestByTs(locSignals, row.timestamp, 24 * 3600000);
-            if (nearLoc) {
-                resolvedOffset = estimateOffsetMinutesFromCoords(row.timestamp, nearLoc.lat, nearLoc.lng);
+        // 3. Nearby 4-hour GPS location bucket within ±24h (queried lazily only if needed)
+        if (resolvedOffset === null) {
+            const locs = getLocSignals();
+            if (locs.length > 0) {
+                const nearLoc = findNearestByTs(locs, row.timestamp, 24 * 3600000);
+                if (nearLoc) {
+                    resolvedOffset = estimateOffsetMinutesFromCoords(row.timestamp, nearLoc.lat, nearLoc.lng);
+                }
             }
         }
 
@@ -933,7 +1028,7 @@ export function getDataDateBounds() {
     for (const table of tables) {
         if (METADATA_TABLES.has(table)) continue;
         try {
-            const columns = dbService.query(`PRAGMA table_info("${table}")`);
+            const columns = getTableColumns(table);
             const hasTimestamp = columns.some(c => c.name === 'timestamp');
             const hasDate = columns.some(c => c.name === 'date');
 

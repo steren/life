@@ -87,8 +87,11 @@ export class MapView extends DataView {
         try {
             if (this.markersLayer) {
                 this.map.removeLayer(this.markersLayer);
+                this.markersLayer = null;
             }
-            this.markersLayer = L.layerGroup().addTo(this.map);
+            // Populate layer group off-map first and bind lazy popup generators so 3,000+ markers
+            // mount in a single canvas pass without 3,000 upfront Intl Date formatting calls.
+            const layerGroup = L.layerGroup();
 
             const statsDiv = this.querySelector('#map-stats');
             statsDiv.textContent = '';
@@ -105,7 +108,7 @@ export class MapView extends DataView {
             const markerStroke = getThemeColor('--primary-text');
             let plottedCount = 0;
 
-            locationRows.forEach(row => {
+            for (const row of locationRows) {
                 if (row.lat != null && row.lng != null) {
                     const marker = L.circleMarker([row.lat, row.lng], {
                         radius: 5,
@@ -115,19 +118,23 @@ export class MapView extends DataView {
                         opacity: 1,
                         fillOpacity: 0.8
                     });
-                    const lines = [];
-                    if (row.timestamp) lines.push(`Time: ${escapeHtml(new Date(row.timestamp).toLocaleString())}`);
-                    if (row.activity_type) lines.push(`Activity: ${escapeHtml(row.activity_type)}`);
-                    if (row.note) lines.push(`Note: ${escapeHtml(row.note)}`);
-                    if (lines.length > 0) marker.bindPopup(lines.join('<br>'));
+                    if (row.timestamp || row.activity_type || row.note) {
+                        marker.bindPopup(() => {
+                            const lines = [];
+                            if (row.timestamp) lines.push(`Time: ${escapeHtml(new Date(row.timestamp).toLocaleString())}`);
+                            if (row.activity_type) lines.push(`Activity: ${escapeHtml(row.activity_type)}`);
+                            if (row.note) lines.push(`Note: ${escapeHtml(row.note)}`);
+                            return lines.join('<br>');
+                        });
+                    }
 
-                    this.markersLayer.addLayer(marker);
+                    layerGroup.addLayer(marker);
                     bounds.extend([row.lat, row.lng]);
                     plottedCount++;
                 }
-            });
+            }
 
-            visitRows.forEach(visit => {
+            for (const visit of visitRows) {
                 if (visit.lat != null && visit.lng != null) {
                     const marker = L.circleMarker([visit.lat, visit.lng], {
                         radius: 7,
@@ -139,21 +146,25 @@ export class MapView extends DataView {
                     });
                     marker._isPlaceVisit = true;
 
-                    const title = visit.name || visit.address || visit.semantic_type || 'Place Visit';
-                    const startStr = visit.timestamp ? new Date(visit.timestamp).toLocaleString() : '';
-                    const endStr = visit.end_timestamp ? new Date(visit.end_timestamp).toLocaleString() : '';
-                    const spanStr = endStr && endStr !== startStr ? `${startStr} – ${endStr}` : startStr;
-                    const lines = [`<strong>${escapeHtml(title)}</strong>`];
-                    if (visit.address && visit.name) lines.push(escapeHtml(visit.address));
-                    if (spanStr) lines.push(escapeHtml(spanStr));
-                    if (visit.note) lines.push(`Note: ${escapeHtml(visit.note)}`);
-                    marker.bindPopup(lines.join('<br>'));
+                    marker.bindPopup(() => {
+                        const title = visit.name || visit.address || visit.semantic_type || 'Place Visit';
+                        const startStr = visit.timestamp ? new Date(visit.timestamp).toLocaleString() : '';
+                        const endStr = visit.end_timestamp ? new Date(visit.end_timestamp).toLocaleString() : '';
+                        const spanStr = endStr && endStr !== startStr ? `${startStr} – ${endStr}` : startStr;
+                        const lines = [`<strong>${escapeHtml(title)}</strong>`];
+                        if (visit.address && visit.name) lines.push(escapeHtml(visit.address));
+                        if (spanStr) lines.push(escapeHtml(spanStr));
+                        if (visit.note) lines.push(`Note: ${escapeHtml(visit.note)}`);
+                        return lines.join('<br>');
+                    });
 
-                    this.markersLayer.addLayer(marker);
+                    layerGroup.addLayer(marker);
                     bounds.extend([visit.lat, visit.lng]);
                     plottedCount++;
                 }
-            });
+            }
+
+            this.markersLayer = layerGroup.addTo(this.map);
 
             if (plottedCount > 0) {
                 this.map.fitBounds(bounds);

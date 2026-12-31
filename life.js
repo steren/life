@@ -47,8 +47,8 @@ async function processZipFile(host, zipPath, options = {}) {
             continue;
         }
         const entryBytes = await entry.async('uint8array');
-        const { filename, text } = await decodeImportBytes(entryBytes, entry.name);
-        const result = await DataImporter.import(filename, text, options);
+        const { filename, text, utf8Bytes } = await decodeImportBytes(entryBytes, entry.name);
+        const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
         console.log(`${entry.name}: ${result.message || 'Processed'}`);
         totalErrors += result.errors || 0;
     }
@@ -91,9 +91,9 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
 async function processFile(host, filePath, options = {}) {
     const rawBytes = await host.readBytes(filePath);
     const rawName = baseName(filePath);
-    const { filename, text } = await decodeImportBytes(rawBytes, rawName);
+    const { filename, text, utf8Bytes } = await decodeImportBytes(rawBytes, rawName);
 
-    const result = await DataImporter.import(filename, text, options);
+    const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
     console.log(result.message || `Processed ${rawName}`);
     return result.errors || 0;
 }

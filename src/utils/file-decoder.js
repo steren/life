@@ -57,25 +57,42 @@ function detectBomOrUtf16(bytes) {
     return null;
 }
 
-export function decodeTextBytes(uint8Array) {
+function decodeTextWithFastUtf8(uint8Array) {
     const bytes = uint8Array instanceof Uint8Array ? uint8Array : new Uint8Array(uint8Array);
-    if (bytes.byteLength === 0) return '';
+    if (bytes.byteLength === 0) return { text: '', utf8Bytes: bytes };
 
     const detected = detectBomOrUtf16(bytes);
     if (detected) {
-        return new TextDecoder(detected.encoding).decode(bytes.subarray(detected.offset));
+        const sub = bytes.subarray(detected.offset);
+        return {
+            text: new TextDecoder(detected.encoding).decode(sub),
+            utf8Bytes: detected.encoding === 'utf-8' ? sub : null
+        };
     }
 
     try {
-        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return {
+            text: new TextDecoder('utf-8', { fatal: true }).decode(bytes),
+            utf8Bytes: bytes
+        };
     } catch {
         // Legacy single-byte Western European exports (Excel / European banks / dive logs)
         try {
-            return new TextDecoder('windows-1252').decode(bytes);
+            return {
+                text: new TextDecoder('windows-1252').decode(bytes),
+                utf8Bytes: null
+            };
         } catch {
-            return new TextDecoder('utf-8').decode(bytes);
+            return {
+                text: new TextDecoder('utf-8').decode(bytes),
+                utf8Bytes: null
+            };
         }
     }
+}
+
+export function decodeTextBytes(uint8Array) {
+    return decodeTextWithFastUtf8(uint8Array).text;
 }
 
 export async function decodeImportBytes(uint8Array, filename = '') {
@@ -84,8 +101,10 @@ export async function decodeImportBytes(uint8Array, filename = '') {
     if (looksGzipped && isGzipBytes(bytes)) {
         bytes = await gunzipBytes(bytes);
     }
+    const { text, utf8Bytes } = decodeTextWithFastUtf8(bytes);
     return {
         filename: stripCompressionExt(filename),
-        text: decodeTextBytes(bytes)
+        text,
+        utf8Bytes
     };
 }
