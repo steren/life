@@ -1,7 +1,7 @@
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
-import { parseLocalDate, shiftLocalDays } from '../utils/day-range.js';
+import { formatLocalDate, parseLocalDate, shiftLocalDays } from '../utils/day-range.js';
 import { minorUnitsToMajor } from '../utils/currency.js';
 import { escapeHtml } from '../utils/html.js';
 import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
@@ -390,7 +390,7 @@ export class FinanceView extends DataView {
             const hl = (val) => highlightSearchHtml(val, searchTokens);
 
             tbody.innerHTML = transactions.map(t => {
-                const date = escapeHtml(new Date(t.timestamp).toLocaleDateString());
+                const dateHtml = hl(formatLocalDate(t.timestamp) || '');
                 const descHtml = hl(t.description || 'Unknown');
                 const catHtml = t.category
                     ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
@@ -405,7 +405,7 @@ export class FinanceView extends DataView {
 
                 return `
                     <tr>
-                        <td>${date}</td>
+                        <td class="tabular-date">${dateHtml}</td>
                         <td>${descHtml}${catHtml}${noteHtml}</td>
                         <td class="align-right ${amountClass}">
                             ${hl(formattedAmount)}

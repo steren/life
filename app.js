@@ -10,7 +10,7 @@ import {
     normalizeStoredScheme,
     resolveActiveScheme
 } from './src/utils/color-scheme.js';
-import { formatLocalDate, parseLocalDate, shiftLocalDays } from './src/utils/day-range.js';
+import { formatLocalDate, formatLocalDateTime, parseLocalDate, shiftLocalDays } from './src/utils/day-range.js';
 import { getMapTileConfig, setMapTileConfig } from './src/utils/map-tiles.js';
 import {
     clearOpfsWorkingDraft,
@@ -974,7 +974,7 @@ async function renderView(viewName) {
 
             const draftBanner = state.pendingDraft ? `
                 <div class="resume-container">
-                    <button id="recover-draft-btn" class="primary-btn">Recover Unsaved Session (${new Date(state.pendingDraft.timestamp).toLocaleString()})</button>
+                    <button id="recover-draft-btn" class="primary-btn">Recover Unsaved Session (${escapeHtml(formatLocalDateTime(state.pendingDraft.timestamp, { omitMidnight: false }) || '')})</button>
                     <button id="discard-draft-btn" class="secondary-btn text-small">Discard Draft</button>
                 </div>
             ` : '';

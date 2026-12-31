@@ -1,6 +1,7 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
+import { formatLocalDate } from '../../utils/day-range.js';
 import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
 import { escapeHtml } from '../../utils/html.js';
 import { createMapTileLayer } from '../../utils/map-tiles.js';
@@ -356,7 +357,7 @@ export class HealthDivesView extends DataView {
                     border: var(--border-width) solid var(--border-color);
                     border-radius: var(--radius);
                     margin-top: 0.5rem;
-                    background: var(--surface-muted);
+                    background: var(--map-bg);
                 }
             </style>
             
@@ -440,7 +441,7 @@ export class HealthDivesView extends DataView {
                     <div class="dives-column">
                         <div class="dives-card" style="padding: 0.5rem; gap: 0.5rem;">
                             <h3 style="margin: 0.5rem 0.5rem 0 0.5rem;">Dive Sites Map</h3>
-                            <div id="dives-map" style="height: 310px; width: 100%; border: var(--border-width) solid var(--border-color); border-radius: var(--radius); background: var(--surface-muted);"></div>
+                            <div id="dives-map" style="height: 310px; width: 100%; border: var(--border-width) solid var(--border-color); border-radius: var(--radius); background: var(--map-bg);"></div>
                         </div>
                         
                         <div class="dives-card">
@@ -701,7 +702,7 @@ export class HealthDivesView extends DataView {
         }
 
         container.innerHTML = data.map(item => {
-            const date = new Date(item.timestamp).toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' });
+            const date = formatLocalDate(item.timestamp) || '';
             const depth = item.max_depth_meters ? `${item.max_depth_meters.toFixed(1)} m` : '--';
             const duration = item.duration_minutes ? `${item.duration_minutes} min` : '--';
             const bottomTemp = item.bottom_temp_c ?? null;

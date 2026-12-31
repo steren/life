@@ -16,12 +16,38 @@ export function parseLocalDate(dateStr) {
  * Formats a Date or Unix-ms timestamp as a local calendar date ('YYYY-MM-DD').
  */
 export function formatLocalDate(input) {
+    if (input === null || input === undefined) return null;
     const d = input instanceof Date ? input : new Date(input);
     if (Number.isNaN(d.getTime())) return null;
     const year = d.getFullYear();
     const month = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
+}
+
+/**
+ * Formats a Date or Unix-ms timestamp with an ISO 'YYYY-MM-DD' local date prefix:
+ * - Returns `'YYYY-MM-DD'` when `omitMidnight` is true and local time is `00:00:00.000`.
+ * - Otherwise returns `'YYYY-MM-DD HH:MM'` (or `'YYYY-MM-DD HH:MM:SS'` when seconds != 0).
+ */
+export function formatLocalDateTime(input, { omitMidnight = true } = {}) {
+    if (input === null || input === undefined) return null;
+    const d = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(d.getTime())) return null;
+    const dateStr = formatLocalDate(d);
+    const hh = d.getHours();
+    const mi = d.getMinutes();
+    const ss = d.getSeconds();
+    const ms = d.getMilliseconds();
+    if (omitMidnight && hh === 0 && mi === 0 && ss === 0 && ms === 0) {
+        return dateStr;
+    }
+    const hhStr = String(hh).padStart(2, '0');
+    const miStr = String(mi).padStart(2, '0');
+    if (ss !== 0) {
+        return `${dateStr} ${hhStr}:${miStr}:${String(ss).padStart(2, '0')}`;
+    }
+    return `${dateStr} ${hhStr}:${miStr}`;
 }
 
 /** First millisecond of a local calendar day ('YYYY-MM-DD'). */

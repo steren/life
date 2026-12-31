@@ -37,15 +37,47 @@ export function escapeLikePattern(token) {
     return String(token ?? '').replace(/[\\%_]/g, '\\$&');
 }
 
+function resolveIsoDateTokenBounds(token) {
+    const fullMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(token);
+    if (fullMatch) {
+        const y = Number(fullMatch[1]);
+        const m = Number(fullMatch[2]);
+        const d = Number(fullMatch[3]);
+        const check = new Date(y, m - 1, d);
+        if (check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d) {
+            return {
+                startTs: new Date(y, m - 1, d, 0, 0, 0, 0).getTime(),
+                endTs: new Date(y, m - 1, d, 23, 59, 59, 999).getTime()
+            };
+        }
+        return null;
+    }
+
+    const monthMatch = /^(\d{4})-(\d{2})$/.exec(token);
+    if (monthMatch) {
+        const y = Number(monthMatch[1]);
+        const m = Number(monthMatch[2]);
+        if (m >= 1 && m <= 12) {
+            return {
+                startTs: new Date(y, m - 1, 1, 0, 0, 0, 0).getTime(),
+                endTs: new Date(y, m, 0, 23, 59, 59, 999).getTime()
+            };
+        }
+    }
+    return null;
+}
+
 /**
  * Builds a parameterized SQLite `AND`-of-`OR`s clause requiring every token
- * to match at least one of `columnExprs` via `LIKE ? ESCAPE '\'`.
+ * to match at least one of `columnExprs` via `LIKE ? ESCAPE '\'` (or an optional
+ * Unix-ms timestamp range when the token is `'YYYY-MM-DD'` or `'YYYY-MM'`).
  *
  * @param {string[]} columnExprs SQL expressions (e.g. `['"name"', '"address"']`)
  * @param {string[]} tokens Normalized search tokens from `tokenizeSearchQuery`
- * @returns {{ sql: string, params: string[] }}
+ * @param {{ timestampColumns?: string[] }} [options]
+ * @returns {{ sql: string, params: Array<string|number> }}
  */
-export function buildSqlTokenClause(columnExprs, tokens) {
+export function buildSqlTokenClause(columnExprs, tokens, { timestampColumns = [] } = {}) {
     if (!Array.isArray(columnExprs) || columnExprs.length === 0 || !Array.isArray(tokens) || tokens.length === 0) {
         return { sql: '', params: [] };
     }
@@ -57,6 +89,15 @@ export function buildSqlTokenClause(columnExprs, tokens) {
             params.push(pattern);
             return `LOWER(CAST(COALESCE(${expr}, '') AS TEXT)) LIKE ? ESCAPE '\\'`;
         });
+        if (timestampColumns.length > 0) {
+            const bounds = resolveIsoDateTokenBounds(token);
+            if (bounds) {
+                for (const tsExpr of timestampColumns) {
+                    params.push(bounds.startTs, bounds.endTs);
+                    colChecks.push(`(${tsExpr} >= ? AND ${tsExpr} <= ?)`);
+                }
+            }
+        }
         return `(${colChecks.join(' OR ')})`;
     });
 

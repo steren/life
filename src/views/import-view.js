@@ -6,6 +6,7 @@ import { escapeHtml } from '../utils/html.js';
 import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
 import { CSVParser } from '../utils/csv-parser.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
+import { formatLocalDateTime } from '../utils/day-range.js';
 import { minorUnitsToMajor } from '../utils/currency.js';
 import {
     CUSTOM_CSV_TABLES,
@@ -1264,8 +1265,7 @@ export class ImportView extends HTMLElement {
         const formatPreviewCell = (col, val, row) => {
             if (val === null || val === undefined) return '';
             if (col === 'timestamp' || col.endsWith('_timestamp')) {
-                const d = new Date(Number(val));
-                return Number.isNaN(d.getTime()) ? String(val) : d.toLocaleString();
+                return formatLocalDateTime(Number(val)) ?? String(val);
             }
             if ((col === 'amount_cents' || col === 'balance_cents') && typeof val === 'number') {
                 const cur = (row.currency || config.defaultCurrency || 'USD').toUpperCase();

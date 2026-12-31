@@ -2,6 +2,7 @@ import * as dataRepository from '../services/data-repository.js';
 import L from 'leaflet';
 import { DataView } from '../components/data-view/data-view.js';
 import { getThemeColor } from '../utils/style.js';
+import { formatLocalDateTime } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
 
@@ -162,7 +163,7 @@ export class MapView extends DataView {
                     if (row.timestamp || row.activity_type || row.note) {
                         marker.bindPopup(() => {
                             const lines = [];
-                            if (row.timestamp) lines.push(`Time: ${escapeHtml(new Date(row.timestamp).toLocaleString())}`);
+                            if (row.timestamp) lines.push(`Time: ${escapeHtml(formatLocalDateTime(row.timestamp) || '')}`);
                             if (row.activity_type) lines.push(`Activity: ${escapeHtml(row.activity_type)}`);
                             if (row.note) lines.push(`Note: ${escapeHtml(row.note)}`);
                             return lines.join('<br>');
@@ -189,8 +190,8 @@ export class MapView extends DataView {
 
                     marker.bindPopup(() => {
                         const title = visit.name || visit.address || visit.semantic_type || 'Place Visit';
-                        const startStr = visit.timestamp ? new Date(visit.timestamp).toLocaleString() : '';
-                        const endStr = visit.end_timestamp ? new Date(visit.end_timestamp).toLocaleString() : '';
+                        const startStr = visit.timestamp ? (formatLocalDateTime(visit.timestamp) || '') : '';
+                        const endStr = visit.end_timestamp ? (formatLocalDateTime(visit.end_timestamp) || '') : '';
                         const spanStr = endStr && endStr !== startStr ? `${startStr} – ${endStr}` : startStr;
                         const lines = [`<strong>${escapeHtml(title)}</strong>`];
                         if (visit.address && visit.name) lines.push(escapeHtml(visit.address));

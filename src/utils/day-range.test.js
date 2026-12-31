@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { dayStartTs, dayEndTs, toDayKey, getDaysWindow, shiftLocalDays, parseLocalDate } from './day-range.js';
+import {
+    dayStartTs,
+    dayEndTs,
+    formatLocalDate,
+    formatLocalDateTime,
+    toDayKey,
+    getDaysWindow,
+    shiftLocalDays,
+    parseLocalDate
+} from './day-range.js';
 
 test('dayStartTs and dayEndTs bound the local calendar day', () => {
     assert.strictEqual(dayStartTs('2026-02-17'), new Date(2026, 1, 17, 0, 0, 0, 0).getTime());
@@ -97,4 +106,19 @@ test('parseLocalDate keeps calendar year, month, day, and weekday in negative UT
     const firstOfMonth = parseLocalDate('2025-02-01');
     assert.strictEqual(firstOfMonth.getMonth(), 1); // February, not January
     assert.strictEqual(firstOfMonth.getDate(), 1);
+});
+
+test('formatLocalDate and formatLocalDateTime always render YYYY-MM-DD dates', () => {
+    const midnightTs = new Date(2025, 9, 15, 0, 0, 0, 0).getTime();
+    const minuteTs = new Date(2025, 9, 15, 14, 5, 0, 0).getTime();
+    const secondTs = new Date(2025, 9, 15, 14, 5, 9, 0).getTime();
+
+    assert.strictEqual(formatLocalDate(midnightTs), '2025-10-15');
+    assert.strictEqual(formatLocalDate(secondTs), '2025-10-15');
+    assert.strictEqual(formatLocalDate(null), null);
+
+    assert.strictEqual(formatLocalDateTime(midnightTs), '2025-10-15');
+    assert.strictEqual(formatLocalDateTime(midnightTs, { omitMidnight: false }), '2025-10-15 00:00');
+    assert.strictEqual(formatLocalDateTime(minuteTs), '2025-10-15 14:05');
+    assert.strictEqual(formatLocalDateTime(secondTs), '2025-10-15 14:05:09');
 });

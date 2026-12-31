@@ -1,6 +1,7 @@
 import { dbService } from '../db.js';
 import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
+import { formatLocalDateTime } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { listOpfsCheckpoints, loadOpfsCheckpoint, saveOpfsCheckpoint } from '../utils/opfs-backup.js';
 import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
@@ -256,7 +257,7 @@ export class RawDataView extends DataView {
         }
 
         select.innerHTML = checkpoints.map(cp => {
-            const when = new Date(cp.timestamp).toLocaleString();
+            const when = formatLocalDateTime(cp.timestamp, { omitMidnight: false }) || '';
             const sizeKb = Math.max(1, Math.round((cp.sizeBytes || 0) / 1024));
             return `<option value="${escapeHtml(cp.fileName)}">${escapeHtml(cp.label)} (${escapeHtml(when)} · ${sizeKb} KB)</option>`;
         }).join('');
@@ -687,8 +688,24 @@ export class RawDataView extends DataView {
                             noteText.addEventListener('click', startEdit);
                         };
                         renderStatic();
-                    } else if (col === dateColumn && typeof row[col] === 'number') {
-                        td.textContent = new Date(row[col]).toLocaleString();
+                    } else if (
+                        (col === dateColumn || col === 'timestamp' || col.endsWith('_timestamp') || col === 'imported_at') &&
+                        typeof row[col] === 'number'
+                    ) {
+                        const formattedTs = formatLocalDateTime(row[col]) ?? String(row[col]);
+                        td.className = 'tabular-date';
+                        if (searchTokens.length > 0) {
+                            td.innerHTML = highlightSearchHtml(formattedTs, searchTokens);
+                        } else {
+                            td.textContent = formattedTs;
+                        }
+                    } else if (col === 'date' && typeof row[col] === 'string') {
+                        td.className = 'tabular-date';
+                        if (searchTokens.length > 0) {
+                            td.innerHTML = highlightSearchHtml(row[col], searchTokens);
+                        } else {
+                            td.textContent = row[col];
+                        }
                     } else if (searchTokens.length > 0 && row[col] !== null && row[col] !== undefined && row[col] !== '') {
                         td.innerHTML = highlightSearchHtml(row[col], searchTokens);
                     } else {

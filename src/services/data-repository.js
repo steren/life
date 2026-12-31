@@ -159,7 +159,7 @@ export function rollbackImportBatch(batchId) {
 
 // --- Raw data explorer ---
 
-const DATE_COLUMNS = ['timestamp', 'date', 'time', 'time_watched', 'created_at', 'datetime'];
+const DATE_COLUMNS = ['timestamp', 'date', 'imported_at', 'time', 'time_watched', 'created_at', 'datetime'];
 
 export function getTablePage(tableName, { startDate, endDate, search = '', page = 1, pageSize = 100 } = {}) {
     const columnNames = getTableColumns(tableName).map(c => c.name);
@@ -183,7 +183,12 @@ export function getTablePage(tableName, { startDate, endDate, search = '', page 
 
     const tokens = tokenizeSearchQuery(search);
     if (tokens.length > 0) {
-        const tokenClause = buildSqlTokenClause(columnNames.map(c => `"${c}"`), tokens);
+        const tsCols = columnNames
+            .filter(c => c === 'timestamp' || c.endsWith('_timestamp') || c === 'imported_at')
+            .map(c => `"${c}"`);
+        const tokenClause = buildSqlTokenClause(columnNames.map(c => `"${c}"`), tokens, {
+            timestampColumns: tsCols
+        });
         if (tokenClause.sql) {
             conditions.push(tokenClause.sql);
             params.push(...tokenClause.params);
@@ -353,7 +358,7 @@ export function getTransactionsPage({
             'currency',
             "PRINTF('%.2f', ABS(COALESCE(amount_cents, 0)) / 100.0)",
             'CAST(ABS(COALESCE(amount_cents, 0)) AS TEXT)'
-        ], tokens);
+        ], tokens, { timestampColumns: ['timestamp'] });
         if (tokenClause.sql) {
             conditions.push(tokenClause.sql);
             params.push(...tokenClause.params);

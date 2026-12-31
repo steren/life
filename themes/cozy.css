@@ -105,10 +105,12 @@
     --card-radius: 10px;
     --card-gap: 0.75rem;
     --day-header-bg: transparent;
+    --map-bg: #f2efe9;
 }
 
 [data-theme="dark"] {
     --bg-color: #1a2124;
+    --map-bg: #000000;
     --text-color: #e9eef0;
     /* 14.0:1 on the page */
     --text-muted: #9fb0b6;
