@@ -10,6 +10,7 @@ import { rollbackImportBatch } from '../src/services/data-repository.js';
 import { CSVParser } from '../src/utils/csv-parser.js';
 import {
     analyzeCustomCsv,
+    buildTableMappingConfigForCsv,
     CUSTOM_CSV_TABLES,
     suggestColumnMapping,
     validateCustomCsvMapping
@@ -254,9 +255,16 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(sheetAnalysis.totalRows, 2);
         assert.strictEqual(sheetAnalysis.bestTable, 'dives');
 
-        // 2. Direct Auto-Detect import ALSO recognizes pasted Google Sheets TSV via built-in DiveLogImporter!
-        const directRes = await DataImporter.import('pasted-sheet.csv', googleSheetsPaste);
-        assert.strictEqual(directRes.importerName, 'DiveLogImporter');
+        // 2. Generic CSV mapper imports pasted Google Sheets dive log TSV into `dives`
+        const mappedBuild = buildTableMappingConfigForCsv(googleSheetsPaste, 'dives', {
+            filename: 'pasted-sheet.csv',
+            source: 'divelog'
+        });
+        assert.strictEqual(mappedBuild.ok, true);
+        const directRes = await DataImporter.import('pasted-sheet.csv', googleSheetsPaste, {
+            customMapping: mappedBuild.config
+        });
+        assert.strictEqual(directRes.importerName, 'CustomCsvMapper');
         assert.strictEqual(directRes.success, 2);
         assert.strictEqual(directRes.errors, 0);
 

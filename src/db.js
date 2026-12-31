@@ -1,6 +1,6 @@
 // SQLite magic header ID ('LIFE' in ASCII) and current schema version.
 export const APP_APPLICATION_ID = 0x4c494645;
-export const APP_SCHEMA_VERSION = 1;
+export const APP_SCHEMA_VERSION = 2;
 
 const EXPECTED_SCHEMA_TABLES = [
     'import_batches', 'location', 'place_visits', 'weight', 'sleep', 'steps',
@@ -31,6 +31,30 @@ export const SCHEMA_MIGRATIONS = {
                 service.query(`ALTER TABLE "${table}" ADD COLUMN import_batch_id INTEGER`);
             }
         }
+    },
+    2(service) {
+        service.refreshTables();
+        for (const table of ['electricity_hourly', 'gas_daily', 'water_daily']) {
+            if (!service.tables.includes(table)) continue;
+            const cols = service.driver.queryAll(`PRAGMA table_info("${table}")`).map(c => c.name);
+            if (!cols.includes('location')) {
+                service.driver.run(`ALTER TABLE "${table}" ADD COLUMN location TEXT`);
+            }
+        }
+        service.driver.run('DROP INDEX IF EXISTS idx_electricity_hourly_timestamp');
+        service.driver.run('DROP INDEX IF EXISTS idx_gas_daily_date_source');
+        service.driver.run('DROP INDEX IF EXISTS idx_water_daily_date_source');
+        if (service.tables.includes('electricity_hourly')) {
+            service.driver.run('CREATE INDEX IF NOT EXISTS idx_electricity_hourly_timestamp ON electricity_hourly (timestamp)');
+            service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_electricity_hourly_ts_loc ON electricity_hourly (timestamp, IFNULL(location, ''))");
+        }
+        if (service.tables.includes('gas_daily')) {
+            service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_gas_daily_date_loc_source ON gas_daily (date, IFNULL(location, ''), IFNULL(source, ''))");
+        }
+        if (service.tables.includes('water_daily')) {
+            service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_water_daily_date_loc_source ON water_daily (date, IFNULL(location, ''), IFNULL(source, ''))");
+        }
+        service.refreshTables();
     }
 };
 
@@ -658,12 +682,12 @@ class DatabaseService {
             `CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, account_number TEXT, type TEXT, currency TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS account_balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, location TEXT, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS height (id INTEGER PRIMARY KEY, timestamp INTEGER, height_m REAL CHECK(height_m IS NULL OR height_m > 0), import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), usage_liters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_liters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS nutrition_daily (
                 id INTEGER PRIMARY KEY,
                 date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
@@ -840,6 +864,7 @@ class DatabaseService {
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_location_unique ON location (timestamp, lat, lng, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_place_visits_timestamp ON place_visits (timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_place_visits_end_timestamp ON place_visits (end_timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_place_visits_place_id ON place_visits (place_id) WHERE place_id IS NOT NULL`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_place_visits_unique ON place_visits (timestamp, IFNULL(end_timestamp, -1), lat, lng, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_steps_date ON steps (date)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_steps_date_source ON steps (date, IFNULL(source, ''))`,
@@ -855,9 +880,10 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON transactions (timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_transactions_account_ts ON transactions (account_id, timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_txid_source ON transactions (account_id, transaction_id, IFNULL(source, '')) WHERE transaction_id IS NOT NULL`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_electricity_hourly_timestamp ON electricity_hourly (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_electricity_hourly_timestamp ON electricity_hourly (timestamp)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_electricity_hourly_ts_loc ON electricity_hourly (timestamp, IFNULL(location, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_gas_daily_date ON gas_daily (date)`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_gas_daily_date_source ON gas_daily (date, IFNULL(source, ''))`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_gas_daily_date_loc_source ON gas_daily (date, IFNULL(location, ''), IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_heart_timestamp ON heart (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_heart_ts_source ON heart (timestamp, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_body_temperature_timestamp ON body_temperature (timestamp)`,
@@ -865,7 +891,7 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_height_timestamp ON height (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_height_ts_source ON height (timestamp, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_water_daily_date ON water_daily (date)`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_water_daily_date_source ON water_daily (date, IFNULL(source, ''))`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_water_daily_date_loc_source ON water_daily (date, IFNULL(location, ''), IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_nutrition_daily_date ON nutrition_daily (date)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_nutrition_daily_date_source ON nutrition_daily (date, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_nutrition_servings_timestamp ON nutrition_servings (timestamp)`,

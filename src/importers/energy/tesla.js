@@ -17,6 +17,35 @@ function round4(n) {
     return Math.round(n * 10000) / 10000;
 }
 
+function extractOptionalLocation(row, context) {
+    for (const key of ['Location', 'location', 'Address', 'address', 'Site', 'site', 'Site Name', 'site_name']) {
+        if (key in row && row[key] !== undefined && row[key] !== null) {
+            const cleaned = String(row[key]).trim().replace(/\s+/g, ' ');
+            if (cleaned) return cleaned;
+        }
+    }
+    if (context && typeof context === 'object') {
+        if ('_cachedPreambleLocation' in context) return context._cachedPreambleLocation;
+        let found = null;
+        const preamble = context.rows && Array.isArray(context.rows.preambleRows) ? context.rows.preambleRows : null;
+        if (preamble) {
+            for (const pRow of preamble) {
+                if (!Array.isArray(pRow) || pRow.length < 2) continue;
+                if (/^(?:service\s+address|address|location|property|site(?:\s+name)?)$/i.test(String(pRow[0] ?? '').trim())) {
+                    const candidate = String(pRow[1] ?? '').trim().replace(/\s+/g, ' ');
+                    if (candidate) {
+                        found = candidate;
+                        break;
+                    }
+                }
+            }
+        }
+        context._cachedPreambleLocation = found;
+        return found;
+    }
+    return null;
+}
+
 export class TeslaImporter extends BaseImporter {
     static get source() {
         return 'tesla';
@@ -41,12 +70,13 @@ export class TeslaImporter extends BaseImporter {
         return hasDateTime ? 88 : 75;
     }
 
-    static mapRow(row) {
+    static mapRow(row, context = {}) {
         const timeStr = row['Date time'] ?? row['Date Time'];
         if (!timeStr) return null;
 
         const isoTime = parseFlexibleTimestamp(timeStr);
         if (Number.isNaN(isoTime)) return null;
+        const location = extractOptionalLocation(row, context);
 
         let batteryKwh = 0;
         if ('From Powerwall (kWh)' in row && row['From Powerwall (kWh)'] !== '') {
@@ -62,6 +92,7 @@ export class TeslaImporter extends BaseImporter {
             vehicle_kwh: parseFloat(row['Vehicle (kWh)']) || 0,
             battery_kwh: batteryKwh
         };
+        if (location) data.location = location;
 
         if ('From Grid (kWh)' in row && row['From Grid (kWh)'] !== '') {
             data.grid_import_kwh = parseFloat(row['From Grid (kWh)']) || 0;
@@ -105,7 +136,8 @@ export class TeslaImporter extends BaseImporter {
             const buckets = new Map();
             for (const item of sorted) {
                 const hourTs = Math.floor(item.timestamp / 3600000) * 3600000;
-                let acc = buckets.get(hourTs);
+                const bucketKey = `${hourTs}|${item.location || ''}`;
+                let acc = buckets.get(bucketKey);
                 if (!acc) {
                     acc = {
                         timestamp: hourTs,
@@ -114,9 +146,10 @@ export class TeslaImporter extends BaseImporter {
                         vehicle_kwh: 0,
                         battery_kwh: 0
                     };
+                    if (item.location) acc.location = item.location;
                     if (item.source) acc.source = item.source;
                     if (item.note) acc.note = item.note;
-                    buckets.set(hourTs, acc);
+                    buckets.set(bucketKey, acc);
                 }
                 acc.solar_kwh = round4(acc.solar_kwh + (item.solar_kwh || 0));
                 acc.home_consumption_kwh = round4(acc.home_consumption_kwh + (item.home_consumption_kwh || 0));

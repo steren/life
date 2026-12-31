@@ -46,7 +46,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 | :--- | :--- | :--- | :--- |
 | **Cronometer** | Web browser (instant) | `https://cronometer.com/#account` | `dailysummary.csv`, `servings.csv` |
 | **Withings** | Web archive (email `.zip`) | `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` | `.zip` (`weight.csv`, `sleep.csv`, `activities.csv`, `aggregates_steps.csv`, `aggregates_distance.csv`, `aggregates_calories_earned.csv`, `bp.csv`, `height.csv`, `body_temperature.csv`) |
-| **Dive Logs** | Spreadsheet CSV export | Google Sheets / spreadsheet | `dive-logs.csv` |
+| **Dive Logs (Custom CSV)** | Spreadsheet paste / `--table dives` | Google Sheets / custom CSV | Any dive log `.csv` / pasted sheet |
 | **Google Timeline** | Phone Settings (on-device) | Phone `Settings > Location > Location Services > Timeline` | `Timeline.json` |
 | **Google Calendar** | Web browser (instant) | `https://calendar.google.com/calendar/r/settings/export` | `.zip` of `.ics` files (or single `.ics`) |
 | **PG&E** | Web browser (instant) | `https://myaccount.pge.com/myaccount/apex/myAcct_VF_GreenButton` | Electric `.csv`, Natural gas `.csv` |
@@ -79,11 +79,11 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
   2. Click **Download my data** to trigger archive generation.
   3. Withings emails a link to a `.zip` archive once ready. Download the `.zip` and import it directly in `#/import` or via `node life.js import <db_path> <withings.zip>` without needing to unzip first (raw `raw_*.csv` / `signal.csv` waveform streams and account metadata files are skipped automatically).
 
-### Dive Logs
-* **Mode**: Spreadsheet export
+### Dive Logs (Generic CSV Mapper)
+* **Mode**: Custom spreadsheet paste or CSV export (uses the generic CSV mapper targeting `dives`)
 * **Steps**:
   1. Open the user's dive log spreadsheet (e.g., in Google Sheets).
-  2. Either select all rows (`Ctrl+A` / `⌘A`), copy (`Ctrl+C` / `⌘C`), and paste (`Ctrl+V` / `⌘V`) directly into `#/import`, or export as CSV (**File** > **Download** > **Comma Separated Values (.csv)**), preserving headers (`Number`, `Spot`, `City`, `Region`, `Country`, `Date`, `Type`, `Depth (m)`, `Time (min)`, `Observations`, `Center`, `# divers`, `Divers`, `Température surface`, `Température fond`, etc.).
+  2. Either select all rows (`Ctrl+A` / `⌘A`), copy (`Ctrl+C` / `⌘C`), and paste (`Ctrl+V` / `⌘V`) directly into `#/import` (which opens the **Custom CSV Column Mapper** pre-selected to `Scuba Dives — Dive Log`), or export as CSV (**File** > **Download** > **Comma Separated Values (.csv)**) and click **Map Custom CSV…** (or run `node life.js import <db_path> <dives.csv> --table dives --source divelog`).
 
 ---
 
@@ -125,7 +125,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 * **Steps**:
   1. Ask the user to open the **Tesla** mobile app and go to the **Energy** view.
   2. Open the energy graph, set the period view to **Month** (Monthly), and tap the download/share icon (or **⋯** > **Download My Data**) in the top-right corner.
-  3. Tap **Download** (repeating per month as needed) and transfer the exported CSV file(s) to the computer.
+  3. Tap **Download** (repeating per month as needed) and transfer the exported CSV file(s) to the computer. *(Because Tesla CSVs omit property address metadata, import PG&E or Google Timeline first so Life attaches the latest location automatically, or pass `--location "<address or site>"` when managing multiple properties.)*
 
 ### Flume Water
 * **Mode**: Direct web download
@@ -178,9 +178,9 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 ## Social
 
 ### Twitter / X
-* **Mode**: Asynchronous web archive (delayed `.zip` download after identity verification)
+* **Mode**: Asynchronous web archive (delayed `.zip` download — typically 24 hours or longer)
 * **Steps**:
-  1. Navigate to `https://x.com/settings/download_your_data`.
-  2. Pause for the user to complete password and verification-code confirmation.
-  3. Click **Request archive**.
-  4. Once X notifies the user that the archive is ready (typically 24+ hours), return to `https://x.com/settings/download_your_data` to download the `.zip` archive (the Web UI can import the `.zip` directly, or pass `data/tweets.js` / `data/note-tweet.js` to `life.js`).
+  1. Navigate to `https://x.com/settings/download_your_data` (**Settings** > **Your account** > **Download an archive of your data**).
+  2. Pause for the user to sign in or complete password / verification-code confirmation if prompted.
+  3. Under **X data**, click **Request archive** (the button changes to **Requesting archive** with *"We received your request. To protect your account, it can take 24 hours or longer for your data to be ready."*).
+  4. Once X sends an in-app notification / email that the archive is ready, return to `https://x.com/settings/download_your_data` to download the `.zip` archive and import it directly in `#/import` or via `node life.js import <db_path> <twitter-archive.zip>`.

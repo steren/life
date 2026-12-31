@@ -2,6 +2,7 @@ import * as dataRepository from '../services/data-repository.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
 import { escapeHtml } from '../utils/html.js';
+import { formatDurationBreakdown } from '../utils/math.js';
 import '../components/chart-card/chart-card.js';
 
 export class MusicView extends DataView {
@@ -57,7 +58,13 @@ export class MusicView extends DataView {
         const container = this.querySelector('#music-values');
         if (!container) return;
 
-        const totalHours = (totalMs / 3600000).toFixed(1);
+        const exactHoursTitle = `${(Math.max(0, Number(totalMs) || 0) / 3600000).toLocaleString(undefined, {
+            minimumFractionDigits: 1,
+            maximumFractionDigits: 1
+        })} hrs total`;
+        const listeningHtml = formatDurationBreakdown(totalMs)
+            .map(p => `${escapeHtml(p.value)} <span class="unit">${escapeHtml(p.unit)}</span>`)
+            .join(' ');
 
         const renderList = (items, type) => {
             if (items.length === 0) return '<p class="stat-empty">No data</p>';
@@ -80,7 +87,7 @@ export class MusicView extends DataView {
         container.innerHTML = `
             <div class="stat-card">
                 <h3>Listening Time</h3>
-                <p class="stat-value">${totalHours} <span class="unit">hrs</span></p>
+                <p class="stat-value" title="${escapeHtml(exactHoursTitle)}">${listeningHtml}</p>
             </div>
             <div class="stat-card">
                 <h3>Top Artists</h3>

@@ -9,15 +9,16 @@ test('PgeImporter with Real Data', async (t) => {
     const samplePath = path.resolve(import.meta.dirname, '../../../data-samples/energy/pge/pge_electric_usage.csv');
     const content = fs.readFileSync(samplePath, 'utf-8');
 
-    await t.test('detects PGE data directly via CSVParser preamble skipping', () => {
+    await t.test('detects PGE data directly via CSVParser preamble skipping and extracts service Address location', () => {
         const rows = CSVParser.parse(content);
         assert.ok(PgeImporter.detect(rows));
 
         const firstRow = rows.find(r => r['TYPE'] === 'Electric usage' && r['DATE'] === '2025-01-01' && r['START TIME'] === '07:00');
         assert.ok(firstRow, 'Should find electricity row');
 
-        const mapped = PgeImporter.mapRow(firstRow);
+        const mapped = PgeImporter.mapRow(firstRow, { rows });
         assert.strictEqual(mapped.table, 'electricity_hourly');
+        assert.strictEqual(mapped.data.location, '1234 STREET, MOUNTAIN VIEW CA 900003863');
         assert.strictEqual(mapped.data.grid_import_kwh, 0.36);
         assert.strictEqual(mapped.data.cost_usd, 0.13);
     });

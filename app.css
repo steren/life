@@ -767,13 +767,18 @@ map-view {
     font-size: 0.95rem;
 }
 
-/* Finance View */
-.finance-controls {
+/* Finance & Energy Controls */
+.finance-controls,
+.energy-controls {
     display: flex;
     align-items: center;
     gap: 0.75rem;
     flex-wrap: wrap;
     margin-bottom: 1rem;
+}
+
+.energy-controls[hidden] {
+    display: none;
 }
 .finance-dashboard {
     display: grid;
@@ -2674,6 +2679,10 @@ chart-card canvas {
 }
 
 .mapper-samples-cell {
+    vertical-align: middle;
+}
+
+.mapper-samples-list {
     display: flex;
     flex-wrap: wrap;
     gap: 0.28rem;
@@ -2709,6 +2718,49 @@ chart-card canvas {
     font-size: 0.78rem;
 }
 
+.table-sort-btn {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-transform: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+}
+
+.table-sort-btn:hover {
+    color: var(--primary-color);
+}
+
+.table-sort-btn.is-sorted {
+    color: var(--primary-color);
+}
+
+.table-sort-btn:focus-visible {
+    outline: 2px solid var(--focus-color);
+    outline-offset: 2px;
+    border-radius: calc(var(--radius) * 0.5);
+}
+
+.table-sort-icon {
+    font-size: 0.8em;
+    opacity: 0.4;
+    transition: opacity 0.12s ease;
+}
+
+.table-sort-btn:hover .table-sort-icon,
+.table-sort-btn.is-sorted .table-sort-icon {
+    opacity: 1;
+}
+
 .custom-mapper-footer {
     display: flex;
     align-items: center;
@@ -2742,6 +2794,57 @@ chart-card canvas {
 
 .import-callout.is-warning .import-issue-reason {
     color: var(--status-warning);
+}
+
+.import-row-errors-block {
+    flex: 1 1 100%;
+    width: 100%;
+    margin-top: 0.25rem;
+    padding-top: 0.35rem;
+    border-top: var(--border-width) solid var(--hairline-color);
+}
+
+.import-file-main .import-row-errors-block {
+    border-top: none;
+    padding-top: 0.15rem;
+}
+
+.import-row-errors {
+    margin: 0;
+    padding-left: 1.1rem;
+    font-family: var(--font-mono);
+    font-size: 0.77rem;
+    color: var(--status-error);
+    display: flex;
+    flex-direction: column;
+    gap: 0.18rem;
+    word-break: break-word;
+}
+
+.import-row-errors-more {
+    margin-top: 0.25rem;
+    font-size: 0.78rem;
+}
+
+.import-row-errors-more > summary {
+    cursor: pointer;
+    color: var(--text-muted);
+    font-weight: var(--weight-strong);
+    user-select: none;
+}
+
+.import-row-errors-more > summary:hover {
+    color: var(--text-color);
+}
+
+.import-row-errors-more .import-row-errors {
+    margin-top: 0.25rem;
+}
+
+.import-row-errors-cap {
+    margin-top: 0.2rem;
+    font-size: 0.75rem;
+    color: var(--text-muted);
 }
 
 /* Filterable Per-File Results List */

@@ -44,14 +44,38 @@ export class FlumeImporter extends BaseImporter {
 
     /**
      * @param {Object} row
+     * @param {Object} [context]
      * @returns {Object|null}
      */
-    static mapRow(row) {
+    static mapRow(row, context = {}) {
         const rawDate = getFieldCI(row, 'datetime', 'date_time');
         if (!rawDate) return null;
 
         const date = extractDateKey(rawDate);
         if (!date) return null;
+
+        const rawLoc = getFieldCI(row, 'location', 'address', 'service_address', 'site', 'site_name', 'device_location');
+        let location = rawLoc !== undefined && rawLoc !== null ? String(rawLoc).trim().replace(/\s+/g, ' ') : '';
+        if (!location && context && typeof context === 'object') {
+            if ('_cachedPreambleLocation' in context) {
+                location = context._cachedPreambleLocation || '';
+            } else {
+                const preamble = context.rows && Array.isArray(context.rows.preambleRows) ? context.rows.preambleRows : null;
+                if (preamble) {
+                    for (const pRow of preamble) {
+                        if (Array.isArray(pRow) && pRow.length >= 2 &&
+                            /^(?:service\s+address|address|location|property|site(?:\s+name)?)$/i.test(String(pRow[0] ?? '').trim())) {
+                            const cand = String(pRow[1] ?? '').trim().replace(/\s+/g, ' ');
+                            if (cand) {
+                                location = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+                context._cachedPreambleLocation = location || null;
+            }
+        }
 
         const rawLiters = getFieldCI(row, 'liters', 'water_usage_l');
         const rawGallons = getFieldCI(row, 'gallons', 'water_usage_gal');
@@ -68,12 +92,15 @@ export class FlumeImporter extends BaseImporter {
 
         if (Number.isNaN(usageLiters)) return null;
 
+        const data = {
+            date,
+            usage_liters: usageLiters
+        };
+        if (location) data.location = location;
+
         return {
             table: 'water_daily',
-            data: {
-                date,
-                usage_liters: usageLiters
-            }
+            data
         };
     }
 
@@ -87,7 +114,7 @@ export class FlumeImporter extends BaseImporter {
         const grouped = new Map();
         const counts = new Map();
         for (const item of items) {
-            const key = `${item.date}|${item.source || ''}`;
+            const key = `${item.date}|${item.location || ''}|${item.source || ''}`;
             const prev = grouped.get(key);
             if (!prev) {
                 grouped.set(key, { ...item });

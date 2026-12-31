@@ -95,6 +95,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
             }
         }
 
+        workQueue.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
         const totalFiles = workQueue.length;
         self.postMessage({ id, type: 'queue-ready', totalFiles });
 

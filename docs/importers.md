@@ -14,7 +14,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **CSV Preambles, Overflow Rescue & Web Worker Parsing**: `CSVParser` automatically skips narrow key-value metadata preamble lines preceding wide tabular headers (common in utility and bank downloads), auto-detects comma/semicolon/tab delimiters for custom spreadsheets, and captures non-empty trailing overflow cells (`_overflow_N`) rather than truncating misaligned rows. In the browser, parsing, SHA-256 hashing, row mapping, and SQLite commits run off the main thread in `src/workers/import-worker.js`, after saving a rolling pre-import OPFS snapshot.
 *   **Interactive Custom CSV Column Mapper, Direct Google Sheets / CSV Paste & CLI `--table` Push**: Any personal spreadsheet, third-party CSV/TSV export, or agent-generated CSV (such as custom dive logs, solar/utility/water logs, bank/card statements, or health trackers) can be:
     *   Mapped interactively in `#/import` via **Map Custom CSV…**, pasted straight from **Google Sheets / Excel** or raw CSV via `Ctrl+V` / `⌘V` (or **Paste Sheet / CSV…**), or rescued from any unrecognized CSV warning.
-    *   Pushed non-interactively from the CLI by AI agents or scripts into any of the 21 SQLite tables via `node life.js import <db_path> <file.csv|-> --table <table_name> [--source <slug>] [--map <col=field,...>] [--account <name>] [--currency <code>] [--date-order <auto|ymd|mdy|dmy>] [--delimiter <auto|,|;|tab>]` (with full schema and helper discovery via `node life.js schema [table_name]`).
+    *   Pushed non-interactively from the CLI by AI agents or scripts into any of the 21 SQLite tables via `node life.js import <db_path> <file.csv|-> --table <table_name> [--source <slug>] [--map <col=field,...>] [--account <name>] [--currency <code>] [--location <name>] [--date-order <auto|ymd|mdy|dmy>] [--delimiter <auto|,|;|tab>]` (with full schema and helper discovery via `node life.js schema [table_name]`).
     *   Both UI and CLI share the same analyzer and mapper (`src/utils/custom-csv-mapper.js`), accepting exact SQLite column names from [docs/schema.md](schema.md) (including Unix epoch ms/s timestamps and integer `_cents` columns) as well as human headers, automatic type & date-order inference (`YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`), built-in unit conversions (`lb -> kg`, `ft -> m`, `°F -> °C`, `Wh -> kWh`, `gal -> L`, `CCF -> therms`), sub-hourly/intraday bucketing, batch tracking (`import_batches`), and `extra_json` preservation.
 
 ## Energy
@@ -23,14 +23,15 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **File Type**: CSV (including Green Button CSV exports with leading `Name`/`Address`/`Account Number` metadata preambles, or `.csv.gz`)
 *   **Detection**: Checks case-insensitively for `TYPE` and `DATE` plus usage/time columns (`START TIME`, `IMPORT (kWh)`, `EXPORT (kWh)`, `USAGE (kWh)`, `USAGE (therms)`, or `USAGE`).
 *   **Data Processed**:
-    *   **Electric usage**: Imports into `electricity_hourly` (automatically bucketing sub-hourly 15-minute intervals into 1-hour sums). Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd` and `NOTES` -> `note`.
-    *   **Natural gas usage**: Imports into `gas_daily` keyed by calendar `date` (`YYYY-MM-DD`, with or without `START TIME`). Maps `USAGE (therms)` / `Usage` / `USAGE` to `usage_therms`, `COST` / `Cost` to `cost_usd`, and `NOTES` -> `note`.
+    *   Extracts `location` automatically from the Green Button CSV `Address` / `Service Address` preamble (or row `Location` / `Address` column, falling back to `--location` or the latest known location in the database).
+    *   **Electric usage**: Imports into `electricity_hourly` keyed by `(timestamp, location)` (automatically bucketing sub-hourly 15-minute intervals into 1-hour sums). Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd` and `NOTES` -> `note`.
+    *   **Natural gas usage**: Imports into `gas_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`, with or without `START TIME`). Maps `USAGE (therms)` / `Usage` / `USAGE` to `usage_therms`, `COST` / `Cost` to `cost_usd`, and `NOTES` -> `note`.
 
 ### Tesla
 *   **File Type**: CSV (Tesla App Export, including extensionless `data` files)
 *   **Detection**: Checks for `Solar Energy` columns or `Date time` paired with at least two Tesla energy columns (`Home (kWh)`, `From Powerwall (kWh)`, `Powerwall (kWh)`, `Vehicle (kWh)`, `From Grid (kWh)`, `To Grid (kWh)`, `Grid (kWh)`).
 *   **Data Processed**:
-    *   Imports into `electricity_hourly`: aggregates sub-hourly (5-min / 15-min) exports into 1-hour buckets, merges hourly exports with PG&E cost/grid rows (`source = 'pge,tesla'`), and prevents 24-hour daily summary exports from overwriting hourly utility-metered `grid_import_kwh` / `grid_export_kwh` values.
+    *   Imports into `electricity_hourly` keyed by `(timestamp, location)`: because Tesla app CSV exports do not embed a service address, `location` is resolved via `--location` or the latest-location heuristic (preferring the most recent utility meter `location` across energy tables so Tesla merges cleanly with PG&E at `(timestamp, location)` as `source = 'pge,tesla'`, or falling back to the latest `place_visits` / `location` record; if Tesla is imported before PG&E, unlocated rows are automatically reconciled to the first concrete utility location). Aggregates sub-hourly (5-min / 15-min) exports into 1-hour buckets and prevents 24-hour daily summary exports from overwriting hourly utility-metered `grid_import_kwh` / `grid_export_kwh` values.
     *   `Solar Energy (kWh)` -> `solar_kwh`
     *   `Home (kWh)` -> `home_consumption_kwh`
     *   `Vehicle (kWh)` -> `vehicle_kwh`
@@ -87,11 +88,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
     *   Converts `Vitamin D (IU)` to `vitamin_d_ug` (`1 IU = 0.025 µg`, or reads `Vitamin D (µg)` directly), preserves `Note` / `Comments` in `note`, and stores any additional unmapped nutrient columns in `extra_nutrients_json`.
     *   Both absent columns and blank (`''`) nutrient cells remain `NULL` rather than fabricating `0`s (while explicit `0` cells stay `0`).
 
-### Dive Log
-*   **File Type**: CSV (scuba diving log exports)
-*   **Detection**: Checks for `Spot` / `Dive Site`, `Depth (m)` / `Max Depth (m)`, and `Time (min)` / `Duration (min)`.
-*   **Data Processed**:
-    *   Imports into `dives`. Parses `Date` (`DD/MM/YYYY` or `YYYY-MM-DD`) plus optional `Time` / `Heure` and `Timezone` into `timestamp` and `tz_offset_minutes`, maps `Spot`, `City`, `Region`, `Country`, explicit `Latitude`/`Longitude` (falling back to built-in dive site coordinate lookup), `max_depth_meters`, `duration_minutes`, `bottom_temp_c` (`Température fond` / `Bottom Temp (°C)`), `surface_temp_c` (`Température surface` / `Surface Temp (°C)`), `Observations` / `Notes` -> `note`, and preserves any extra columns in `extra_json`.
+> **Scuba Dive Logs (`dives`)**: Custom dive log spreadsheets have no standardized provider format and are imported via the **Custom CSV Column Mapper** (`Map Custom CSV…` or pasting directly from Google Sheets in `#/import`, or `node life.js import <db_path> <dives.csv> --table dives` on the CLI), which auto-detects `dives` columns, `DD/MM/YYYY` / `YYYY-MM-DD` dates, decimal commas, unit conversions (`ft -> m`, `°F -> °C`), dive site coordinates, and `extra_json` overflow fields.
 
 ## Music & Audio
 
@@ -124,11 +121,11 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **File Type**: JSON (`semanticSegments`, legacy `timelineObjects`, and/or on-device `rawSignals`)
 *   **Data Processed**:
     *   **Path, activity & raw GPS points**: Imported into `location` (`timestamp`, `lat`, `lng`, `altitude_meters`, `accuracy_meters`, `activity_type`), handling combined `timelinePath` + `activity` segments and millimeter-accuracy `rawSignals` entries.
-    *   **Place visits**: Imported into `place_visits` (`timestamp`, `end_timestamp`, `lat`, `lng`, `place_id`, `name`, `address`, `semantic_type`) so multi-day stays remain visible across every overlapped calendar day.
+    *   **Place visits**: Imported into `place_visits` (`timestamp`, `end_timestamp`, `lat`, `lng`, `place_id`, `name`, `address`, `semantic_type`) so multi-day stays remain visible across every overlapped calendar day. Cross-export `place_id` matching automatically propagates `name` and `address` from legacy Google Takeout exports onto newer on-device `Timeline.json` visits sharing the same `place_id`.
 
 ## Water
 
 ### Flume
 *   **File Type**: CSV
 *   **Detection**: Checks case-insensitively for `datetime` / `date_time` alongside `liters`, `gallons`, `water_usage_l`, or `water_usage_gal`.
-*   **Data Processed**: Imports into `water_daily` keyed by calendar `date` (`YYYY-MM-DD`) and `usage_liters` (converting US gallons via `1 gal = 3.785411784 L` and summing intraday hourly/minute buckets per calendar date).
+*   **Data Processed**: Imports into `water_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`) and `usage_liters` (converting US gallons via `1 gal = 3.785411784 L`, summing intraday hourly/minute buckets per calendar date, and resolving `location` via `--location` or the latest-location heuristic when no location column is present).

@@ -49,6 +49,7 @@ function saveCsvMappingTemplate(headers, config) {
             dateOrder: config.dateOrder,
             defaultCurrency: config.defaultCurrency,
             accountName: config.accountName,
+            defaultLocation: config.defaultLocation,
             source: config.source,
             columnMap: config.columnMap,
             savedAt: Date.now()
@@ -70,9 +71,10 @@ const PROVIDER_LABELS = {
     pge: 'PG&E',
     tesla: 'Tesla',
     sfcu: 'SFCU',
+    amex: 'American Express',
+    sg: 'Société Générale',
     cronometer: 'Cronometer',
     withings: 'Withings',
-    divelog: 'Dive Log',
     spotify: 'Spotify',
     'google-timeline': 'Google Timeline',
     google_timeline: 'Google Timeline',
@@ -83,9 +85,10 @@ const PROVIDER_LABELS = {
     PgeImporter: 'PG&E',
     TeslaImporter: 'Tesla',
     SfcuImporter: 'SFCU',
+    AmexImporter: 'American Express',
+    SgImporter: 'Société Générale',
     CronometerImporter: 'Cronometer',
     WithingsImporter: 'Withings',
-    DiveLogImporter: 'Dive Log',
     SpotifyImporter: 'Spotify',
     GoogleTimelineImporter: 'Google Timeline',
     GoogleCalendarImporter: 'Google Calendar',
@@ -111,6 +114,38 @@ function splitFilePath(fullPath) {
     };
 }
 
+function renderRowErrorListHtml(errorDetails = [], totalErrors = 0, { inlineLimit = 3 } = {}) {
+    if (!Array.isArray(errorDetails) || errorDetails.length === 0) return '';
+
+    const visible = errorDetails.slice(0, inlineLimit);
+    const overflow = errorDetails.slice(inlineLimit);
+    const uncapturedCount = Math.max(0, Number(totalErrors || 0) - errorDetails.length);
+
+    const visibleListHtml = `
+        <ul class="import-row-errors">
+            ${visible.map(msg => `<li>${escapeHtml(msg)}</li>`).join('')}
+        </ul>
+    `;
+
+    let moreHtml = '';
+    if (overflow.length > 0 || uncapturedCount > 0) {
+        const extraTotal = overflow.length + uncapturedCount;
+        moreHtml = overflow.length > 0
+            ? `
+                <details class="import-row-errors-more">
+                    <summary>Show ${extraTotal.toLocaleString()} more row error${extraTotal === 1 ? '' : 's'}</summary>
+                    <ul class="import-row-errors">
+                        ${overflow.map(msg => `<li>${escapeHtml(msg)}</li>`).join('')}
+                        ${uncapturedCount > 0 ? `<li class="text-muted">…and ${uncapturedCount.toLocaleString()} additional row error${uncapturedCount === 1 ? '' : 's'}.</li>` : ''}
+                    </ul>
+                </details>
+            `
+            : `<div class="import-row-errors-cap">…and ${uncapturedCount.toLocaleString()} additional row error${uncapturedCount === 1 ? '' : 's'}.</div>`;
+    }
+
+    return `<div class="import-row-errors-block">${visibleListHtml}${moreHtml}</div>`;
+}
+
 function classifyImportResult(result) {
     if (!result) {
         return {
@@ -118,9 +153,12 @@ function classifyImportResult(result) {
             badge: 'Error',
             provider: '',
             rows: 0,
-            detail: 'Unknown import failure.'
+            detail: 'Unknown import failure.',
+            errorDetails: []
         };
     }
+
+    const errorDetails = Array.isArray(result.errorDetails) ? result.errorDetails : [];
 
     let provider = formatProviderLabel(result.importerSource || result.importerName);
     if (!provider && typeof result.message === 'string') {
@@ -149,7 +187,8 @@ function classifyImportResult(result) {
             badge: result.success > 0 ? 'Partial Error' : 'Error',
             provider,
             rows: result.success || 0,
-            detail
+            detail,
+            errorDetails
         };
     }
 
@@ -376,8 +415,7 @@ export class ImportView extends HTMLElement {
             ],
             health: [
                 { value: 'cronometer', label: 'Cronometer' },
-                { value: 'withings', label: 'Withings' },
-                { value: 'divelog', label: 'Dive Log' }
+                { value: 'withings', label: 'Withings' }
             ],
             music: [
                 { value: 'spotify', label: 'Spotify' }
@@ -874,6 +912,7 @@ export class ImportView extends HTMLElement {
                 dateOrder: useSaved ? (savedTemplate.dateOrder || 'auto') : 'auto',
                 defaultCurrency: useSaved ? (savedTemplate.defaultCurrency || analysis.detectedCurrency) : analysis.detectedCurrency,
                 accountName: useSaved ? (savedTemplate.accountName || '') : '',
+                defaultLocation: useSaved ? (savedTemplate.defaultLocation || '') : '',
                 source: useSaved ? (savedTemplate.source || analysis.suggestedSource) : analysis.suggestedSource,
                 columnMap: initialMap
             };
@@ -927,8 +966,12 @@ export class ImportView extends HTMLElement {
             : (st.detectedDateOrder === 'mdy' ? 'Auto (detected MM/DD/YYYY)' : 'Auto (ISO / US)');
 
         const isFinance = st.table === 'transactions' || st.table === 'account_balances';
+        const isEnergy = st.table === 'electricity_hourly' || st.table === 'gas_daily' || st.table === 'water_daily';
         const existingAccounts = (dbService.driver && dataRepository.getTables().includes('accounts'))
             ? dataRepository.getAccounts()
+            : [];
+        const existingEnergyLocations = (isEnergy && dbService.driver && typeof dataRepository.getEnergyLocations === 'function')
+            ? dataRepository.getEnergyLocations()
             : [];
         const hasOverflow = Boolean(meta && meta.overflowCol);
         const allUnmappedAreExtra = hasOverflow && st.columns.some(c => st.columnMap[c.header] === '_extra');
@@ -956,7 +999,7 @@ export class ImportView extends HTMLElement {
                 <tr>
                     <td class="mapper-col-name">${escapeHtml(col.header)}</td>
                     <td><span class="mapper-type-badge is-${escapeHtml(col.inferredType)}">${escapeHtml(col.typeLabel)}</span></td>
-                    <td class="mapper-samples-cell">${samplePills}</td>
+                    <td class="mapper-samples-cell"><div class="mapper-samples-list">${samplePills}</div></td>
                     <td class="mapper-target-cell">
                         <select class="select-input mapper-field-select" data-col-index="${idx}" aria-label="Map column ${escapeHtml(col.header)}">
                             <option value=""${selectedKey === '' ? ' selected' : ''}>(Do not import)</option>
@@ -1027,6 +1070,17 @@ export class ImportView extends HTMLElement {
                                 value="${escapeHtml(st.accountName)}" placeholder="e.g. Amex, SG Checking">
                             <datalist id="mapper-accounts-datalist">
                                 ${existingAccounts.map(a => `<option value="${escapeHtml(a.name || '')}"></option>`).join('')}
+                            </datalist>
+                        </div>
+                    ` : ''}
+
+                    ${isEnergy ? `
+                        <div class="mapper-config-field">
+                            <label for="mapper-location-input">Location / Address</label>
+                            <input type="text" id="mapper-location-input" class="text-input" list="mapper-locations-datalist"
+                                value="${escapeHtml(st.defaultLocation || '')}" placeholder="Latest location (auto)">
+                            <datalist id="mapper-locations-datalist">
+                                ${existingEnergyLocations.map(loc => `<option value="${escapeHtml(loc)}"></option>`).join('')}
                             </datalist>
                         </div>
                     ` : ''}
@@ -1155,6 +1209,14 @@ export class ImportView extends HTMLElement {
             });
         }
 
+        const locInput = mapperArea.querySelector('#mapper-location-input');
+        if (locInput) {
+            locInput.addEventListener('input', (e) => {
+                st.defaultLocation = e.target.value;
+                this._updateCustomCsvPreview();
+            });
+        }
+
         const extraCb = mapperArea.querySelector('#mapper-preserve-extra-cb');
         if (extraCb) {
             extraCb.addEventListener('change', (e) => {
@@ -1211,6 +1273,7 @@ export class ImportView extends HTMLElement {
             dateOrder: st.dateOrder || 'auto',
             defaultCurrency: (st.defaultCurrency || 'USD').trim().toUpperCase() || 'USD',
             accountName: (st.accountName || '').trim(),
+            defaultLocation: (st.defaultLocation || '').trim(),
             source: (st.source || 'custom_csv').trim() || 'custom_csv',
             columnMap: { ...st.columnMap }
         };
@@ -1279,6 +1342,9 @@ export class ImportView extends HTMLElement {
             <div class="mapper-preview-header">
                 Preview (${previewItems.length} of ${st.totalRows.toLocaleString()} rows${previewMapped.errorCount > 0 ? ` · ${previewMapped.errorCount} sample row${previewMapped.errorCount === 1 ? '' : 's'} skipped` : ''})
             </div>
+            ${previewMapped.errorDetails && previewMapped.errorDetails.length > 0
+                ? renderRowErrorListHtml(previewMapped.errorDetails, previewMapped.errorCount, { inlineLimit: 2 })
+                : ''}
             <div class="table-wrapper">
                 <table class="generic-table mapper-preview-table">
                     <thead>
@@ -1463,6 +1529,7 @@ export class ImportView extends HTMLElement {
                                         ${rec.dir ? `<span class="import-issue-path">${escapeHtml(rec.dir)}</span>` : ''}
                                     </div>
                                     <span class="import-issue-reason">${escapeHtml(rec.detail)}</span>
+                                    ${renderRowErrorListHtml(rec.errorDetails, rec.totalErrors, { inlineLimit: 3 })}
                                 </li>
                             `).join('')}
                         </ul>
@@ -1564,7 +1631,7 @@ export class ImportView extends HTMLElement {
             });
         };
 
-        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, provider, rows, detail }) => {
+        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, provider, rows, detail, errorDetails = [], totalErrors = 0 }) => {
             const li = document.createElement('li');
             li.className = `import-file-row is-${kind}`;
             li.dataset.kind = kind;
@@ -1579,6 +1646,7 @@ export class ImportView extends HTMLElement {
                     <span class="import-file-name" title="${escapeHtml(dir ? `${dir}/${base}` : base)}">${escapeHtml(base)}</span>
                     ${dir ? `<span class="import-file-dir" title="${escapeHtml(dir)}">${escapeHtml(dir)}</span>` : ''}
                     ${detail ? `<span class="import-file-detail">${escapeHtml(detail)}</span>` : ''}
+                    ${renderRowErrorListHtml(errorDetails, totalErrors, { inlineLimit: 2 })}
                 </div>
                 <div class="import-file-meta">
                     ${canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(fullName)}">Map Columns…</button>` : ''}
@@ -1602,7 +1670,13 @@ export class ImportView extends HTMLElement {
             if (classified.kind === 'error') {
                 errorFiles++;
                 importedRows += classified.rows;
-                errorRecords.push({ base, dir, detail: classified.detail });
+                errorRecords.push({
+                    base,
+                    dir,
+                    detail: classified.detail,
+                    errorDetails: classified.errorDetails || [],
+                    totalErrors: result?.errors || 0
+                });
                 issuesDirty = true;
             } else if (classified.kind === 'warning') {
                 warningFiles++;
@@ -1624,7 +1698,9 @@ export class ImportView extends HTMLElement {
                 canMapCsv,
                 provider: classified.provider,
                 rows: classified.rows,
-                detail: classified.detail
+                detail: classified.detail,
+                errorDetails: classified.errorDetails || [],
+                totalErrors: result?.errors || 0
             });
         };
 

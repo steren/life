@@ -715,33 +715,33 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
     it('runs transactional versioned schema migrations with atomic rollback and verifies full Service Worker precache coverage', async () => {
         await dbService.connectBytes(null);
-        assert.strictEqual(dbService.getUserVersion(), 1);
+        assert.strictEqual(dbService.getUserVersion(), 2);
 
         const applied = dbService.runSchemaMigrations({
-            targetVersion: 2,
+            targetVersion: 3,
             migrations: {
-                2(svc) {
+                3(svc) {
                     svc.driver.run('ALTER TABLE weight ADD COLUMN bmi REAL');
                 }
             }
         });
         assert.strictEqual(applied, 1);
-        assert.strictEqual(dbService.getUserVersion(), 2);
+        assert.strictEqual(dbService.getUserVersion(), 3);
         assert.ok(dbService.query('PRAGMA table_info("weight")').some(c => c.name === 'bmi'));
 
-        // Failing migration v3 must roll back atomically and leave user_version at 2
+        // Failing migration v4 must roll back atomically and leave user_version at 3
         assert.throws(() => {
             dbService.runSchemaMigrations({
-                targetVersion: 3,
+                targetVersion: 4,
                 migrations: {
-                    3(svc) {
+                    4(svc) {
                         svc.driver.run("INSERT INTO weight (timestamp, weight_kg, source) VALUES (1735689600000, 70.0, 'mig-test')");
                         svc.driver.run('INVALID SQL SYNTAX THAT FAILS');
                     }
                 }
             });
         });
-        assert.strictEqual(dbService.getUserVersion(), 2);
+        assert.strictEqual(dbService.getUserVersion(), 3);
         assert.strictEqual(dbService.query("SELECT COUNT(*) AS c FROM weight WHERE source = 'mig-test'")[0].c, 0);
 
         // Verify sw.js parses as a valid classic script AND precaches every browser runtime asset

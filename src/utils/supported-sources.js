@@ -3,8 +3,7 @@ export const SUPPORTED_SOURCE_GROUPS = [
         category: 'Health & Fitness',
         sources: [
             { name: 'Withings', detail: 'Weight, sleep, steps, workouts, BP, temp (.zip / .csv)' },
-            { name: 'Cronometer', detail: 'Daily nutrition & food entries (dailysummary.csv, servings.csv)' },
-            { name: 'Dive Logs', detail: 'Scuba dive logbooks (.csv)' }
+            { name: 'Cronometer', detail: 'Daily nutrition & food entries (dailysummary.csv, servings.csv)' }
         ]
     },
     {
@@ -40,7 +39,7 @@ export const SUPPORTED_SOURCE_GROUPS = [
     {
         category: 'Custom Spreadsheets',
         sources: [
-            { name: 'Any CSV / TSV', detail: 'Interactive column mapper with auto-detected types & unit conversion' }
+            { name: 'Any CSV / TSV', detail: 'Dive logs, utility sheets & custom tables with auto-detected types & unit conversion' }
         ]
     }
 ];

@@ -8,9 +8,15 @@ import { DataImporter } from '../src/services/data-importer.js';
 import {
     getCalendarEventsInRange,
     getDaysWithData,
+    getElectricitySeries,
+    getEnergyDailySeries,
+    getEnergyLocations,
     getEnergyOldestDate,
-    getPlaceVisitsInRange
+    getPlaceVisitsInRange,
+    getTablePage
 } from '../src/services/data-repository.js';
+import { buildTableMappingConfigForCsv } from '../src/utils/custom-csv-mapper.js';
+import { formatDurationBreakdown } from '../src/utils/math.js';
 
 const testDbPath = path.resolve(import.meta.dirname, '../test_importer_temp.sqlite');
 
@@ -193,13 +199,14 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
 
     await t.test('supports explicit --provider overrides for every registered importer', async () => {
         const providers = [
-            'pge', 'tesla', 'sfcu', 'withings', 'cronometer',
+            'pge', 'tesla', 'sfcu', 'amex', 'sg', 'withings', 'cronometer',
             'google_timeline', 'google-timeline', 'flume', 'spotify',
-            'divelog', 'google_calendar', 'twitter'
+            'google_calendar', 'twitter'
         ];
         for (const p of providers) {
             assert.ok(DataImporter.resolveProvider(p), `resolveProvider should resolve "${p}"`);
         }
+        assert.strictEqual(DataImporter.resolveProvider('divelog'), null, 'DiveLogImporter should no longer be a built-in provider');
 
         const flumeRes = await DataImporter.import('water.csv', 'datetime,liters\n2025-05-01 00:00:00,420.5', { provider: 'flume' });
         assert.strictEqual(flumeRes.success, 1);
@@ -273,5 +280,167 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         const acct7777 = dbService.query("SELECT * FROM accounts WHERE account_number = '******7777'");
         assert.strictEqual(acct7777.length, 1);
         assert.strictEqual(acct7777[0].balance_cents, 50000, 'Posted closing balance ($500.00) should win over Pending ($490) and morning ($550)');
+    });
+
+    await t.test('ties energy & water data to location with PG&E preamble extraction, Tesla/Flume latest-location heuristic, multi-property separation, row error details, table sorting, and duration breakdown', async () => {
+        await dbService.connectBytes(null);
+
+        // 1. If Tesla is imported first into an empty DB, then PG&E arrives with a preamble Address,
+        //    unlocated Tesla rows backfill to PG&E's address and merge at (timestamp, location).
+        const teslaFirstCsv = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh)',
+            '2025-09-01 12:00:00,2.5,0.0,0.0,6.2',
+            '2025-09-01 13:00:00,3.1,0.0,0.0,6.8'
+        ].join('\n');
+        await DataImporter.import('tesla_sept.csv', teslaFirstCsv);
+
+        const pgeWithPreamble = [
+            'Name,JANE DOE',
+            'Address,"742 HILO AVE, PALO ALTO CA 94301"',
+            'Account Number,1234567890',
+            'Service,Service 1',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-09-01,12:00,12:59,0.20,3.70,$0.08,'
+        ].join('\n');
+        await DataImporter.import('pge_sept.csv', pgeWithPreamble);
+
+        const noonTs = new Date('2025-09-01T12:00:00').getTime();
+        const onePmTs = new Date('2025-09-01T13:00:00').getTime();
+        const hiloRows = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(hiloRows.length, 2);
+        assert.strictEqual(hiloRows[0].timestamp, noonTs);
+        assert.strictEqual(hiloRows[0].location, '742 HILO AVE, PALO ALTO CA 94301');
+        assert.strictEqual(hiloRows[0].solar_kwh, 6.2);
+        assert.strictEqual(hiloRows[0].grid_export_kwh, 3.7);
+        assert.strictEqual(hiloRows[0].source, 'pge,tesla');
+        assert.strictEqual(hiloRows[1].timestamp, onePmTs);
+        assert.strictEqual(hiloRows[1].location, '742 HILO AVE, PALO ALTO CA 94301');
+
+        // 2. Subsequent Flume water CSV (no location column) inherits the latest energy location automatically
+        await DataImporter.import('flume_sept.csv', 'datetime,liters\n2025-09-01 00:00:00,512.4');
+        const waterRows = dbService.query('SELECT * FROM water_daily');
+        assert.strictEqual(waterRows.length, 1);
+        assert.strictEqual(waterRows[0].location, '742 HILO AVE, PALO ALTO CA 94301');
+
+        // 3. Second property at the exact same timestamp coexists cleanly without overwriting Property 1
+        const cabinPge = [
+            'Name,JANE DOE',
+            'Address,"88 TAHOE CABIN RD, TRUCKEE CA 96161"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-09-01,12:00,12:59,1.80,0.00,$0.65,Cabin heater'
+        ].join('\n');
+        await DataImporter.import('pge_cabin.csv', cabinPge);
+
+        const locs = getEnergyLocations();
+        assert.strictEqual(locs.length, 2);
+        assert.ok(locs.includes('742 HILO AVE, PALO ALTO CA 94301'));
+        assert.ok(locs.includes('88 TAHOE CABIN RD, TRUCKEE CA 96161'));
+
+        const hiloOnly = getElectricitySeries('2025-09-01', '2025-09-01', { location: '742 HILO AVE, PALO ALTO CA 94301' });
+        const cabinOnly = getElectricitySeries('2025-09-01', '2025-09-01', { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
+        const allCombined = getElectricitySeries('2025-09-01', '2025-09-01');
+        assert.strictEqual(hiloOnly.length, 2);
+        assert.strictEqual(cabinOnly.length, 1);
+        assert.strictEqual(allCombined.length, 2, 'All Locations sums concurrent timestamps across properties');
+        assert.strictEqual(Math.round(allCombined[0].cost_usd * 100) / 100, 0.73);
+
+        const waterFiltered = getEnergyDailySeries('water_daily', '2025-09-01', '2025-09-01', { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
+        assert.strictEqual(waterFiltered.length, 0);
+
+        // 4. Fallback to latest place_visits address when no energy table has a location yet
+        await dbService.connectBytes(null);
+        await DataImporter.import('takeout.json', JSON.stringify({
+            timelineObjects: [{
+                placeVisit: {
+                    location: {
+                        latitudeE7: 374419000,
+                        longitudeE7: -1221430000,
+                        placeId: 'ChIJ_HOME_123',
+                        name: 'Home Base',
+                        address: '500 UNIVERSITY AVE, PALO ALTO CA',
+                        semanticType: 'TYPE_HOME'
+                    },
+                    duration: { startTimestamp: '2025-08-01T00:00:00Z', endTimestamp: '2025-08-01T08:00:00Z' }
+                }
+            }]
+        }));
+        await DataImporter.import('tesla_only.csv', teslaFirstCsv);
+        const fallbackElec = dbService.query('SELECT location FROM electricity_hourly');
+        assert.strictEqual(fallbackElec[0].location, '500 UNIVERSITY AVE, PALO ALTO CA');
+
+        // 5. Cross-export place_id enrichment: newer on-device Timeline.json visit without name/address
+        //    inherits name & address from prior Google Takeout visit sharing placeId
+        await DataImporter.import('ondevice_timeline.json', JSON.stringify({
+            semanticSegments: [{
+                startTime: '2025-12-20T18:00:00-08:00',
+                endTime: '2025-12-21T08:00:00-08:00',
+                visit: {
+                    topCandidate: {
+                        placeId: 'ChIJ_HOME_123',
+                        semanticType: 'INFERRED_HOME',
+                        placeLocation: { latLng: '37.4419°, -122.1430°' }
+                    }
+                }
+            }]
+        }));
+        const decVisit = dbService.query("SELECT * FROM place_visits WHERE semantic_type = 'INFERRED_HOME'");
+        assert.strictEqual(decVisit.length, 1);
+        assert.strictEqual(decVisit[0].name, 'Home Base');
+        assert.strictEqual(decVisit[0].address, '500 UNIVERSITY AVE, PALO ALTO CA');
+
+        // 6. Readable row error details on partial CSV failures + column-header sorting in getTablePage
+        const partialCsv = [
+            'Date,Libellé,Montant',
+            '2025-09-10,BOULANGERIE,-12,50',
+            '2025-09-11, SALAIRE ,2500,00',
+            ',TOTAL SELON SOGE,2487,50'
+        ].join('\n');
+        const mapCfg = buildTableMappingConfigForCsv(partialCsv, 'transactions', {
+            delimiter: ',',
+            defaultCurrency: 'EUR',
+            accountName: 'SG Checking',
+            columnOverrides: [
+                { csvColumn: 'Date', targetField: 'timestamp' },
+                { csvColumn: 'Libellé', targetField: 'description' },
+                { csvColumn: 'Montant', targetField: '_amount_major' }
+            ]
+        });
+        // Note: comma delimiter with unquoted "-12,50" splits columns; use semicolon like French SG sheet
+        const sgSheetCsv = [
+            'Date;Libellé;Montant',
+            '2025-09-10;BOULANGERIE;-12,50',
+            '2025-09-11;SALAIRE;2500,00',
+            ';TOTAL SELON SOGE;2487,50'
+        ].join('\n');
+        const sgCfg = buildTableMappingConfigForCsv(sgSheetCsv, 'transactions', {
+            defaultCurrency: 'EUR',
+            accountName: 'SG Checking'
+        });
+        assert.strictEqual(sgCfg.ok, true);
+        const partialRes = await DataImporter.import('sg-sheet.csv', sgSheetCsv, { customMapping: sgCfg.config });
+        assert.strictEqual(partialRes.success, 2);
+        assert.strictEqual(partialRes.errors, 1);
+        assert.ok(Array.isArray(partialRes.errorDetails) && partialRes.errorDetails.length === 1);
+        assert.match(partialRes.errorDetails[0], /Row 4: Invalid date\/time \(empty\) in "Date".*TOTAL SELON SOGE/);
+
+        const sortedAsc = getTablePage('transactions', { sortBy: 'amount_cents', sortDir: 'ASC' });
+        assert.strictEqual(sortedAsc.rows[0].amount_cents, -1250);
+        const sortedDesc = getTablePage('transactions', { sortBy: 'amount_cents', sortDir: 'DESC' });
+        assert.strictEqual(sortedDesc.rows[0].amount_cents, 250000);
+
+        // 7. Listening duration breakdown (days + hours when >= 24h, hours + min when < 24h)
+        assert.deepStrictEqual(formatDurationBreakdown(1497.4 * 3600000), [
+            { value: '62', unit: 'days' },
+            { value: '9', unit: 'hrs' }
+        ]);
+        assert.deepStrictEqual(formatDurationBreakdown(5.5 * 3600000), [
+            { value: '5', unit: 'hrs' },
+            { value: '30', unit: 'min' }
+        ]);
+        assert.deepStrictEqual(formatDurationBreakdown(42 * 60000), [
+            { value: '42', unit: 'min' }
+        ]);
     });
 });

@@ -10,7 +10,6 @@ import { CronometerImporter } from '../importers/health/cronometer.js';
 import { GoogleTimelineImporter } from '../importers/location/google-timeline.js';
 import { FlumeImporter } from '../importers/water/flume.js';
 import { SpotifyImporter } from '../importers/music/spotify.js';
-import { DiveLogImporter } from '../importers/health/dive-logs.js';
 import { TwitterImporter } from '../importers/social/twitter.js';
 import { GoogleCalendarImporter } from '../importers/calendar/google-calendar.js';
 import { mapCustomCsvRows } from '../utils/custom-csv-mapper.js';
@@ -18,6 +17,8 @@ import { ICSParser } from '../utils/ics-parser.js';
 import { parseLocalDate } from '../utils/day-range.js';
 
 const DAILY_UNIQUE_TABLES = ['steps', 'nutrition_daily', 'gas_daily', 'water_daily'];
+const ENERGY_LOCATION_TABLES = new Set(['electricity_hourly', 'gas_daily', 'water_daily']);
+const MAX_ERROR_DETAILS = 25;
 const INSTANT_UNIQUE_TABLES = [
     'location', 'place_visits', 'electricity_hourly',
     'weight', 'height', 'body_temperature', 'sleep', 'heart',
@@ -56,7 +57,7 @@ export class DataImporter {
     static importers = [
         PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, SgImporter, WithingsImporter,
         CronometerImporter, GoogleTimelineImporter, FlumeImporter,
-        SpotifyImporter, DiveLogImporter, GoogleCalendarImporter, TwitterImporter
+        SpotifyImporter, GoogleCalendarImporter, TwitterImporter
     ];
 
     static resolveProvider(provider) {
@@ -65,8 +66,6 @@ export class DataImporter {
         const aliases = {
             google_timeline: 'google-timeline',
             'google-calendar': 'google_calendar',
-            dive_logs: 'divelog',
-            'dive-logs': 'divelog',
             american_express: 'amex',
             'american-express': 'amex',
             societe_generale: 'sg',
@@ -122,6 +121,7 @@ export class DataImporter {
                         success: 0,
                         skipped: 0,
                         errors: mapped.errorCount,
+                        errorDetails: mapped.errorDetails || [],
                         reason: 'no_items',
                         importerName: 'CustomCsvMapper',
                         importerSource: mapped.source,
@@ -130,12 +130,19 @@ export class DataImporter {
                 };
             }
 
+            if (options.demo) {
+                for (const item of mapped.items) {
+                    applyDemoNotes(mapped.table, item);
+                }
+            }
+
             return {
                 importerName: 'CustomCsvMapper',
                 importerSource: mapped.source,
                 sha256,
                 itemsByTable: { [mapped.table]: mapped.items },
-                errorCount: mapped.errorCount
+                errorCount: mapped.errorCount,
+                errorDetails: mapped.errorDetails || []
             };
         }
 
@@ -233,13 +240,15 @@ export class DataImporter {
         const defaultTable = ImporterClass.getTable();
         const source = ImporterClass.source || options.provider || null;
         let errorCount = 0;
+        const errorDetails = [];
 
         const itemsToProcess = isJson
             ? (ImporterClass.extractItems ? ImporterClass.extractItems(jsonData, detectContext) : (Array.isArray(jsonData) ? jsonData : [jsonData]))
             : rows;
 
         const processedItems = [];
-        for (const row of itemsToProcess) {
+        for (let rowIdx = 0; rowIdx < itemsToProcess.length; rowIdx++) {
+            const row = itemsToProcess[rowIdx];
             try {
                 const mapped = ImporterClass.mapRow(row, detectContext);
                 if (!mapped) continue;
@@ -266,6 +275,10 @@ export class DataImporter {
             } catch (err) {
                 console.warn('Row mapping error', err);
                 errorCount++;
+                if (errorDetails.length < MAX_ERROR_DETAILS) {
+                    const label = isJson ? `Item ${rowIdx + 1}` : `Row ${rowIdx + 2}`;
+                    errorDetails.push(`${label}: ${err && err.message ? err.message : String(err)}`);
+                }
             }
         }
 
@@ -275,6 +288,7 @@ export class DataImporter {
                     success: 0,
                     skipped: 0,
                     errors: errorCount,
+                    errorDetails,
                     reason: 'no_items',
                     importerName: ImporterClass.name,
                     importerSource: ImporterClass.source || source || null,
@@ -306,7 +320,8 @@ export class DataImporter {
             importerSource: ImporterClass.source || source || null,
             sha256,
             itemsByTable,
-            errorCount
+            errorCount,
+            errorDetails
         };
     }
 
@@ -349,6 +364,9 @@ export class DataImporter {
 
         const { importerName, importerSource, sha256, itemsByTable } = parsed;
         let errorCount = parsed.errorCount || 0;
+        const errorDetails = Array.isArray(parsed.errorDetails)
+            ? parsed.errorDetails.slice(0, MAX_ERROR_DETAILS)
+            : [];
         let successCount = 0;
         const skippedCount = 0;
 
@@ -474,6 +492,8 @@ export class DataImporter {
                     }
                 }
             }
+
+            this._reconcileEnergyLocations(itemsByTable, options, scope);
 
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
@@ -652,6 +672,14 @@ export class DataImporter {
                     } catch (err) {
                         console.warn('Row import error', err);
                         errorCount++;
+                        if (errorDetails.length < MAX_ERROR_DETAILS) {
+                            const dateHint = data.date || (typeof data.timestamp === 'number' && !Number.isNaN(data.timestamp)
+                                ? new Date(data.timestamp).toISOString().slice(0, 10)
+                                : '');
+                            const nameHint = data.description || data.spot || data.title || data.food_name || data.track_name || data.name || '';
+                            const ctxParts = [table, dateHint, nameHint ? String(nameHint).slice(0, 36) : ''].filter(Boolean);
+                            errorDetails.push(`${ctxParts.join(' · ')}: ${err && err.message ? err.message : String(err)}`);
+                        }
                     }
 
                     if (table !== 'account_balances' || !hasCompanionTransactions) {
@@ -677,6 +705,29 @@ export class DataImporter {
                         [latestSnap[0].balance_cents, latestSnap[0].currency || 'USD', accountId]
                     );
                 }
+            }
+
+            if (itemsByTable['place_visits'] && itemsByTable['place_visits'].length > 0 && dbService.getTables().includes('place_visits')) {
+                scope.run(
+                    `UPDATE place_visits
+                     SET name = COALESCE(NULLIF(name, ''), (
+                             SELECT pv2.name FROM place_visits pv2
+                             WHERE pv2.place_id = place_visits.place_id AND pv2.name IS NOT NULL AND pv2.name != ''
+                             LIMIT 1
+                         )),
+                         address = COALESCE(NULLIF(address, ''), (
+                             SELECT pv2.address FROM place_visits pv2
+                             WHERE pv2.place_id = place_visits.place_id AND pv2.address IS NOT NULL AND pv2.address != ''
+                             LIMIT 1
+                         ))
+                     WHERE place_id IS NOT NULL
+                       AND (name IS NULL OR name = '' OR address IS NULL OR address = '')
+                       AND EXISTS (
+                           SELECT 1 FROM place_visits pv3
+                           WHERE pv3.place_id = place_visits.place_id
+                             AND ((pv3.name IS NOT NULL AND pv3.name != '') OR (pv3.address IS NOT NULL AND pv3.address != ''))
+                       )`
+                );
             }
 
             if (batchId !== null) {
@@ -706,6 +757,7 @@ export class DataImporter {
             success: successCount,
             skipped: skippedCount,
             errors: errorCount,
+            errorDetails,
             message: `Type: ${importerName}. Processed: ${successCount}. Errors: ${errorCount}`
         };
     }
@@ -802,13 +854,182 @@ export class DataImporter {
         return created[0].id;
     }
 
+    /**
+     * Resolves the latest known location for energy/water imports lacking embedded location metadata
+     * (such as Tesla Solar/Powerwall and Flume Water CSV exports).
+     *
+     * Priority:
+     * 1. Most recent non-empty `location` recorded across `electricity_hourly`, `gas_daily`, and `water_daily`
+     *    (so Tesla/Flume align with the property's utility meter address and merge cleanly).
+     * 2. Most recent `place_visits` address or name (preferring Home visits when present, else latest visit)
+     *    or formatted coordinates (`lat, lng`).
+     * 3. Most recent `location` GPS coordinates (`lat, lng`).
+     */
+    static resolveLatestEnergyLocation(scope = null) {
+        const execQuery = (sql, params = []) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
+        const tables = new Set(dbService.getTables());
+
+        let bestEnergyLoc = null;
+        let bestEnergyTs = -Infinity;
+
+        if (tables.has('electricity_hourly')) {
+            const rows = execQuery(
+                "SELECT location, timestamp FROM electricity_hourly WHERE location IS NOT NULL AND TRIM(location) != '' ORDER BY timestamp DESC, id DESC LIMIT 1"
+            );
+            if (rows.length > 0) {
+                const ts = Number(rows[0].timestamp || 0);
+                if (ts >= bestEnergyTs) {
+                    bestEnergyTs = ts;
+                    bestEnergyLoc = String(rows[0].location).trim();
+                }
+            }
+        }
+
+        for (const dailyTbl of ['gas_daily', 'water_daily']) {
+            if (!tables.has(dailyTbl)) continue;
+            const rows = execQuery(
+                `SELECT location, date FROM "${dailyTbl}" WHERE location IS NOT NULL AND TRIM(location) != '' ORDER BY date DESC, id DESC LIMIT 1`
+            );
+            if (rows.length > 0 && rows[0].date) {
+                const d = parseLocalDate(rows[0].date);
+                const ts = Number.isNaN(d.getTime()) ? 0 : (d.getTime() + 86399999);
+                if (ts > bestEnergyTs) {
+                    bestEnergyTs = ts;
+                    bestEnergyLoc = String(rows[0].location).trim();
+                }
+            }
+        }
+
+        if (bestEnergyLoc) {
+            return bestEnergyLoc;
+        }
+
+        if (tables.has('place_visits')) {
+            const homeNamed = execQuery(
+                `SELECT name, address FROM place_visits
+                 WHERE UPPER(IFNULL(semantic_type, '')) LIKE '%HOME%'
+                   AND ((address IS NOT NULL AND TRIM(address) != '') OR (name IS NOT NULL AND TRIM(name) != ''))
+                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
+            );
+            if (homeNamed.length > 0) {
+                return String(homeNamed[0].address || homeNamed[0].name).trim();
+            }
+
+            const latestNamed = execQuery(
+                `SELECT name, address FROM place_visits
+                 WHERE (address IS NOT NULL AND TRIM(address) != '') OR (name IS NOT NULL AND TRIM(name) != '')
+                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
+            );
+            if (latestNamed.length > 0) {
+                return String(latestNamed[0].address || latestNamed[0].name).trim();
+            }
+
+            const latestVisitCoords = execQuery(
+                `SELECT lat, lng FROM place_visits
+                 WHERE lat IS NOT NULL AND lng IS NOT NULL
+                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
+            );
+            if (latestVisitCoords.length > 0) {
+                return `${Number(latestVisitCoords[0].lat).toFixed(4)}, ${Number(latestVisitCoords[0].lng).toFixed(4)}`;
+            }
+        }
+
+        if (tables.has('location')) {
+            const latestGps = execQuery(
+                'SELECT lat, lng FROM location WHERE lat IS NOT NULL AND lng IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1'
+            );
+            if (latestGps.length > 0) {
+                return `${Number(latestGps[0].lat).toFixed(4)}, ${Number(latestGps[0].lng).toFixed(4)}`;
+            }
+        }
+
+        return null;
+    }
+
+    static _reconcileEnergyLocations(itemsByTable, options = {}, scope = null) {
+        const energyEntries = Object.entries(itemsByTable).filter(
+            ([tbl, list]) => ENERGY_LOCATION_TABLES.has(tbl) && Array.isArray(list) && list.length > 0
+        );
+        if (energyEntries.length === 0) return;
+
+        const explicitLoc = options.location
+            ? String(options.location).trim().replace(/\s+/g, ' ')
+            : '';
+
+        let batchConcreteLoc = explicitLoc || null;
+        let hasUnlocatedItems = false;
+
+        for (const [, list] of energyEntries) {
+            for (const item of list) {
+                if (explicitLoc && (!options.customMapping || !item.location)) {
+                    item.location = explicitLoc;
+                } else if (item.location) {
+                    item.location = String(item.location).trim().replace(/\s+/g, ' ');
+                }
+                if (item.location) {
+                    if (!batchConcreteLoc) batchConcreteLoc = item.location;
+                } else {
+                    hasUnlocatedItems = true;
+                }
+            }
+        }
+
+        if (hasUnlocatedItems) {
+            const fallbackLoc = batchConcreteLoc || this.resolveLatestEnergyLocation(scope);
+            if (fallbackLoc) {
+                for (const [, list] of energyEntries) {
+                    for (const item of list) {
+                        if (!item.location) {
+                            item.location = fallbackLoc;
+                        }
+                    }
+                }
+            }
+        }
+
+        // If a concrete utility location arrives after an earlier unlocated import (e.g. Tesla imported
+        // into an empty DB before PG&E), backfill the unlocated energy rows so both sources unify.
+        if (batchConcreteLoc) {
+            const execQuery = (sql, params = []) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
+            const execRun = (sql, params = []) => scope ? scope.run(sql, params) : dbService.query(sql, params);
+            const tables = new Set(dbService.getTables());
+            const existingLocs = new Set();
+
+            for (const tbl of ENERGY_LOCATION_TABLES) {
+                if (!tables.has(tbl)) continue;
+                const rows = execQuery(
+                    `SELECT DISTINCT location FROM "${tbl}" WHERE location IS NOT NULL AND TRIM(location) != ''`
+                );
+                for (const r of rows) existingLocs.add(String(r.location).trim());
+            }
+
+            if (existingLocs.size === 0 || (existingLocs.size === 1 && existingLocs.has(batchConcreteLoc))) {
+                for (const tbl of ENERGY_LOCATION_TABLES) {
+                    if (!tables.has(tbl)) continue;
+                    const unlocated = execQuery(
+                        `SELECT COUNT(*) AS cnt FROM "${tbl}" WHERE location IS NULL OR TRIM(location) = ''`
+                    );
+                    if (unlocated.length > 0 && Number(unlocated[0].cnt) > 0) {
+                        execRun(
+                            `UPDATE OR IGNORE "${tbl}" SET location = ? WHERE location IS NULL OR TRIM(location) = ''`,
+                            [batchConcreteLoc]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     static buildUniqueKey(table, data) {
         const src = data.source ?? '';
+        if (table === 'gas_daily' || table === 'water_daily') {
+            return `${data.date}|${data.location ?? ''}|${src}`;
+        }
         if (DAILY_UNIQUE_TABLES.includes(table)) {
             return `${data.date}|${src}`;
         }
         if (table === 'electricity_hourly') {
-            return `${data.timestamp}`;
+            return `${data.timestamp}|${data.location ?? ''}`;
         }
         if (table === 'activities') {
             return `${data.timestamp}|${data.type ?? ''}|${src}`;
@@ -835,6 +1056,12 @@ export class DataImporter {
     }
 
     static async findExistingDailyBatch(table, minDate, maxDate) {
+        if (table === 'gas_daily' || table === 'water_daily') {
+            return dbService.query(
+                `SELECT id, date, location, source, note FROM "${table}" WHERE date >= ? AND date <= ?`,
+                [minDate, maxDate]
+            );
+        }
         if (DAILY_UNIQUE_TABLES.includes(table)) {
             return dbService.query(
                 `SELECT id, date, source, note FROM "${table}" WHERE date >= ? AND date <= ?`,
@@ -847,7 +1074,7 @@ export class DataImporter {
     static async findExistingBatch(table, minTime, maxTime) {
         if (table === 'electricity_hourly') {
             return dbService.query(
-                'SELECT id, timestamp, source, note FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ?',
+                'SELECT id, timestamp, location, source, note FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -1093,6 +1320,13 @@ export class DataImporter {
 
     static async findExisting(table, data) {
         const src = data.source ?? '';
+        if (table === 'gas_daily' || table === 'water_daily') {
+            const res = dbService.query(
+                `SELECT id FROM "${table}" WHERE date = ? AND IFNULL(location, '') = ? AND IFNULL(source, '') = ?`,
+                [data.date, data.location ?? '', src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
         if (DAILY_UNIQUE_TABLES.includes(table)) {
             const res = dbService.query(
                 `SELECT id FROM "${table}" WHERE date = ? AND IFNULL(source, '') = ?`,
@@ -1101,7 +1335,10 @@ export class DataImporter {
             return res.length > 0 ? res[0].id : null;
         }
         if (table === 'electricity_hourly') {
-            const res = dbService.query('SELECT id FROM electricity_hourly WHERE timestamp = ?', [data.timestamp]);
+            const res = dbService.query(
+                "SELECT id FROM electricity_hourly WHERE timestamp = ? AND IFNULL(location, '') = ?",
+                [data.timestamp, data.location ?? '']
+            );
             return res.length > 0 ? res[0].id : null;
         }
         if (table === 'activities') {
@@ -1209,8 +1446,8 @@ export class DataImporter {
             let gridExport = data.grid_export_kwh ?? 0;
             if (data._isDailyAggregate && checkNearbyOtherElectricity && (gridImport !== 0 || gridExport !== 0)) {
                 const nearbyOther = execQuery(
-                    "SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
-                    [data.timestamp - 12 * 3600000, data.timestamp + 12 * 3600000, data.source || '']
+                    "SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(location, '') = ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
+                    [data.timestamp - 12 * 3600000, data.timestamp + 12 * 3600000, data.location ?? '', data.source || '']
                 );
                 if (nearbyOther.length > 0 && Number(nearbyOther[0].cnt) > 1) {
                     gridImport = 0;
@@ -1218,9 +1455,10 @@ export class DataImporter {
                 }
             }
             execRun(
-                'INSERT INTO electricity_hourly (timestamp, grid_import_kwh, grid_export_kwh, solar_kwh, home_consumption_kwh, vehicle_kwh, battery_kwh, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO electricity_hourly (timestamp, location, grid_import_kwh, grid_export_kwh, solar_kwh, home_consumption_kwh, vehicle_kwh, battery_kwh, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
+                    data.location || null,
                     gridImport,
                     gridExport,
                     data.solar_kwh ?? 0,
@@ -1235,8 +1473,8 @@ export class DataImporter {
             );
         } else if (table === 'gas_daily') {
             execRun(
-                'INSERT INTO gas_daily (date, usage_therms, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?)',
-                [data.date, data.usage_therms ?? 0, data.cost_usd ?? 0, batchId, data.source, data.note || null]
+                'INSERT INTO gas_daily (date, location, usage_therms, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [data.date, data.location || null, data.usage_therms ?? 0, data.cost_usd ?? 0, batchId, data.source, data.note || null]
             );
         } else if (table === 'accounts') {
             execRun(
@@ -1370,8 +1608,8 @@ export class DataImporter {
             );
         } else if (table === 'water_daily') {
             execRun(
-                'INSERT INTO water_daily (date, usage_liters, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?)',
-                [data.date, data.usage_liters, batchId, data.source, data.note || null]
+                'INSERT INTO water_daily (date, location, usage_liters, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?)',
+                [data.date, data.location || null, data.usage_liters, batchId, data.source, data.note || null]
             );
         } else if (table === 'nutrition_daily') {
             const keys = Object.keys(data).filter(k => k !== 'date' && k !== 'source' && !k.startsWith('_'));

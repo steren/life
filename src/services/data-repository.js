@@ -161,13 +161,28 @@ export function rollbackImportBatch(batchId) {
 
 const DATE_COLUMNS = ['timestamp', 'date', 'imported_at', 'time', 'time_watched', 'created_at', 'datetime'];
 
-export function getTablePage(tableName, { startDate, endDate, search = '', page = 1, pageSize = 100 } = {}) {
-    const columnNames = getTableColumns(tableName).map(c => c.name);
+export function getTablePage(tableName, {
+    startDate,
+    endDate,
+    search = '',
+    page = 1,
+    pageSize = 100,
+    sortBy = null,
+    sortDir = null
+} = {}) {
+    const colMeta = getTableColumns(tableName);
+    const columnNames = colMeta.map(c => c.name);
     const dateColumn = DATE_COLUMNS.find(col => columnNames.includes(col)) || null;
 
     if (columnNames.length === 0) {
-        return { rows: [], dateColumn: null, totalRows: 0, page: 1, pageCount: 1, offset: 0 };
+        return { rows: [], dateColumn: null, sortColumn: null, sortDir: 'DESC', totalRows: 0, page: 1, pageCount: 1, offset: 0 };
     }
+
+    const hasRequestedSort = Boolean(sortBy && columnNames.includes(sortBy));
+    const sortColumn = hasRequestedSort
+        ? sortBy
+        : (dateColumn || (columnNames.includes('id') ? 'id' : columnNames[0]));
+    const effectiveSortDir = String(sortDir || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
     const conditions = [];
     const params = [];
@@ -204,12 +219,31 @@ export function getTablePage(tableName, { startDate, endDate, search = '', page 
     const offset = (currentPage - 1) * pageSize;
 
     let query = `SELECT * FROM "${tableName}"${where}`;
-    if (dateColumn) query += ` ORDER BY "${dateColumn}" DESC`;
+    if (sortColumn) {
+        if (sortColumn === dateColumn || sortColumn === 'id') {
+            query += ` ORDER BY "${sortColumn}" ${effectiveSortDir}`;
+        } else {
+            const meta = colMeta.find(c => c.name === sortColumn);
+            const isText = String(meta?.type || '').toUpperCase() === 'TEXT';
+            const colExpr = isText ? `"${sortColumn}" COLLATE NOCASE` : `"${sortColumn}"`;
+            const tieBreaker = columnNames.includes('id') ? ', "id" DESC' : '';
+            query += ` ORDER BY ("${sortColumn}" IS NULL) ASC, ${colExpr} ${effectiveSortDir}${tieBreaker}`;
+        }
+    }
     query += ` LIMIT ? OFFSET ?`;
 
     const rows = dbService.query(query, [...params, pageSize, offset]);
 
-    return { rows, dateColumn, totalRows, page: currentPage, pageCount, offset };
+    return {
+        rows,
+        dateColumn,
+        sortColumn,
+        sortDir: effectiveSortDir,
+        totalRows,
+        page: currentPage,
+        pageCount,
+        offset
+    };
 }
 
 // --- Finance ---
@@ -427,31 +461,178 @@ export function getEnergyOldestDate() {
 }
 
 /**
+ * Lists distinct non-empty property/meter locations across `electricity_hourly`,
+ * `gas_daily`, and `water_daily`, ordered by most recent recorded data first.
+ */
+export function getEnergyLocations() {
+    const tables = new Set(getTables());
+    const byLoc = new Map();
+
+    const recordLoc = (loc, ts) => {
+        const clean = String(loc || '').trim();
+        if (!clean) return;
+        const prev = byLoc.get(clean);
+        if (prev === undefined || ts > prev) {
+            byLoc.set(clean, ts);
+        }
+    };
+
+    if (tables.has('electricity_hourly') && tableHasColumn('electricity_hourly', 'location')) {
+        const rows = dbService.query(
+            `SELECT location, MAX(timestamp) AS max_ts
+             FROM electricity_hourly
+             WHERE location IS NOT NULL AND TRIM(location) != ''
+             GROUP BY location`
+        );
+        for (const r of rows) recordLoc(r.location, Number(r.max_ts || 0));
+    }
+
+    for (const tbl of ['gas_daily', 'water_daily']) {
+        if (!tables.has(tbl) || !tableHasColumn(tbl, 'location')) continue;
+        const rows = dbService.query(
+            `SELECT location, MAX(date) AS max_date
+             FROM "${tbl}"
+             WHERE location IS NOT NULL AND TRIM(location) != ''
+             GROUP BY location`
+        );
+        for (const r of rows) {
+            const d = r.max_date ? parseLocalDate(r.max_date) : null;
+            const ts = d && !Number.isNaN(d.getTime()) ? d.getTime() : 0;
+            recordLoc(r.location, ts);
+        }
+    }
+
+    return Array.from(byLoc.entries())
+        .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+        .map(([loc]) => loc);
+}
+
+/**
  * Projects only the columns needed by Energy charts and computes `net_grid_kwh`
  * directly in SQLite so multi-year `electricity_hourly` slices never allocate
  * duplicate 80k-object arrays in JS.
  */
-export function getElectricitySeries(startDate, endDate) {
+export function getElectricitySeries(startDate, endDate, { location = '' } = {}) {
     const tables = getTables();
     if (!tables.includes('electricity_hourly')) return [];
 
-    let query = `SELECT timestamp,
-                        solar_kwh,
-                        home_consumption_kwh,
-                        (COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
-                        cost_usd,
-                        note
-                 FROM electricity_hourly`;
+    const hasLocCol = tableHasColumn('electricity_hourly', 'location');
+    const locFilter = hasLocCol && location ? String(location).trim() : '';
+    const conds = [];
     const params = [];
+
     if (startDate && endDate) {
-        query += ' WHERE timestamp >= ? AND timestamp <= ?';
+        conds.push('timestamp >= ? AND timestamp <= ?');
         params.push(
             new Date(startDate + 'T00:00:00').getTime(),
             new Date(endDate + 'T23:59:59.999').getTime()
         );
     }
-    query += ' ORDER BY timestamp ASC';
-    return dbService.query(query, params);
+    if (locFilter) {
+        conds.push('location = ?');
+        params.push(locFilter);
+    }
+
+    const whereSql = conds.length > 0 ? ` WHERE ${conds.join(' AND ')}` : '';
+
+    if (!locFilter && hasLocCol) {
+        const locCountRows = dbService.query(
+            "SELECT COUNT(DISTINCT IFNULL(location, '')) AS cnt FROM electricity_hourly"
+        );
+        if (Number(locCountRows[0]?.cnt || 0) > 1) {
+            return dbService.query(
+                `SELECT timestamp,
+                        CASE WHEN COUNT(solar_kwh) > 0 THEN SUM(solar_kwh) ELSE NULL END AS solar_kwh,
+                        CASE WHEN COUNT(home_consumption_kwh) > 0 THEN SUM(home_consumption_kwh) ELSE NULL END AS home_consumption_kwh,
+                        SUM(COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
+                        CASE WHEN COUNT(cost_usd) > 0 THEN SUM(cost_usd) ELSE NULL END AS cost_usd,
+                        MAX(note) AS note
+                 FROM electricity_hourly${whereSql}
+                 GROUP BY timestamp
+                 ORDER BY timestamp ASC`,
+                params
+            );
+        }
+    }
+
+    return dbService.query(
+        `SELECT timestamp,
+                location,
+                solar_kwh,
+                home_consumption_kwh,
+                (COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
+                cost_usd,
+                note
+         FROM electricity_hourly${whereSql}
+         ORDER BY timestamp ASC`,
+        params
+    );
+}
+
+/**
+ * Queries daily energy/water tables (`gas_daily`, `water_daily`) with optional
+ * location filtering and sums across properties when viewing All Locations.
+ */
+export function getEnergyDailySeries(tableName, startDate, endDate, { location = '' } = {}) {
+    const tables = getTables();
+    if (!tables.includes(tableName)) return [];
+
+    const hasLocCol = tableHasColumn(tableName, 'location');
+    const locFilter = hasLocCol && location ? String(location).trim() : '';
+    const conds = [];
+    const params = [];
+
+    if (startDate && endDate) {
+        conds.push('date >= ? AND date <= ?');
+        params.push(startDate, endDate);
+    }
+    if (locFilter) {
+        conds.push('location = ?');
+        params.push(locFilter);
+    }
+
+    const whereSql = conds.length > 0 ? ` WHERE ${conds.join(' AND ')}` : '';
+    let rows;
+
+    if (!locFilter && hasLocCol) {
+        const locCountRows = dbService.query(
+            `SELECT COUNT(DISTINCT IFNULL(location, '')) AS cnt FROM "${tableName}"`
+        );
+        if (Number(locCountRows[0]?.cnt || 0) > 1) {
+            if (tableName === 'gas_daily') {
+                rows = dbService.query(
+                    `SELECT date,
+                            CASE WHEN COUNT(usage_therms) > 0 THEN SUM(usage_therms) ELSE NULL END AS usage_therms,
+                            CASE WHEN COUNT(cost_usd) > 0 THEN SUM(cost_usd) ELSE NULL END AS cost_usd,
+                            MAX(note) AS note
+                     FROM gas_daily${whereSql}
+                     GROUP BY date
+                     ORDER BY date ASC`,
+                    params
+                );
+            } else {
+                rows = dbService.query(
+                    `SELECT date,
+                            CASE WHEN COUNT(usage_liters) > 0 THEN SUM(usage_liters) ELSE NULL END AS usage_liters,
+                            MAX(note) AS note
+                     FROM "${tableName}"${whereSql}
+                     GROUP BY date
+                     ORDER BY date ASC`,
+                    params
+                );
+            }
+            return rows.map(row => ({
+                ...row,
+                timestamp: parseLocalDate(row.date).getTime()
+            }));
+        }
+    }
+
+    rows = dbService.query(`SELECT * FROM "${tableName}"${whereSql} ORDER BY date ASC`, params);
+    return rows.map(row => ({
+        ...row,
+        timestamp: parseLocalDate(row.date).getTime()
+    }));
 }
 
 export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC') {
@@ -1162,10 +1343,15 @@ function resolveActivityIcon(type) {
     return ACTIVITY_ICON_NAMES.has(slug) ? slug : 'workout';
 }
 
-function formatSemanticPlaceType(semanticType) {
+export function formatSemanticPlaceType(semanticType) {
     if (!semanticType) return '';
-    return String(semanticType)
-        .replace(/^TYPE_/i, '')
+    const cleaned = String(semanticType)
+        .replace(/^(?:TYPE|INFERRED)_/i, '')
+        .trim();
+    if (!cleaned || /^(?:UNKNOWN|ALIASED_LOCATION|SEARCHED_ADDRESS)$/i.test(cleaned)) {
+        return '';
+    }
+    return cleaned
         .toLowerCase()
         .replace(/_/g, ' ')
         .replace(/\b\w/g, c => c.toUpperCase());

@@ -62,11 +62,17 @@ export function isSupportedArchiveEntry(entryName) {
 }
 
 function archiveEntryPriority(name) {
-    const base = String(name || '').replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
+    const norm = String(name || '').replace(/\\/g, '/').toLowerCase();
+    const base = norm.split('/').pop() || '';
     // Ensure primary daily steps create the `steps` row (and own `import_batch_id`)
     // before auxiliary distance / active-calories aggregates enrich it.
     if (base === 'aggregates_steps.csv') return 0;
     if (base === 'aggregates_distance.csv' || base === 'aggregates_calories_earned.csv') return 2;
+    // Import location-bearing providers (Google Timeline, PG&E with service Address preamble)
+    // before locationless energy/water exports (Tesla, Flume) so the latest-location heuristic
+    // resolves immediately in a single pass.
+    if (/\b(?:location|timeline|pge)\b|pg&e/.test(norm)) return 0;
+    if (/\b(?:tesla|flume)\b/.test(norm)) return 2;
     return 1;
 }
 

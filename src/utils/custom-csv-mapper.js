@@ -80,6 +80,7 @@ export const CUSTOM_CSV_TABLES = [
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date time', 'datetime', 'timestamp', 'date', 'start date', 'period', 'hour'] },
             { key: '_time_of_day', label: 'Start Time (combines with Date)', type: 'time', aliases: ['start time', 'time', 'hour of day', 'heure'] },
+            { key: 'location', label: 'Location / Service Address', type: 'text', aliases: ['location', 'address', 'service address', 'property', 'site', 'site name'] },
             { key: 'grid_import_kwh', label: 'Grid Import (kWh)', type: 'decimal', aliases: ['import (kwh)', 'from grid (kwh)', 'grid import', 'import kwh', 'imported', 'delivered', 'grid usage', 'kwh used', 'usage (kwh)'] },
             { key: '_grid_import_wh', label: 'Grid Import (Wh → kWh)', type: 'decimal', aliases: ['import (wh)', 'from grid (wh)', 'grid import wh'] },
             { key: 'grid_export_kwh', label: 'Grid Export (kWh)', type: 'decimal', aliases: ['export (kwh)', 'to grid (kwh)', 'grid export', 'export kwh', 'exported', 'received', 'feed in'] },
@@ -105,6 +106,7 @@ export const CUSTOM_CSV_TABLES = [
         keywords: ['therm', 'therms', 'natural gas', 'gas usage', 'ccf', 'gaz'],
         fields: [
             { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'day', 'billing date', 'usage date'] },
+            { key: 'location', label: 'Location / Service Address', type: 'text', aliases: ['location', 'address', 'service address', 'property', 'site', 'site name'] },
             { key: 'usage_therms', label: 'Gas Usage (therms)', type: 'decimal', aliases: ['usage (therms)', 'therms', 'gas (therms)', 'usage', 'gas usage'] },
             { key: '_usage_ccf', label: 'Gas Usage (CCF → therms)', type: 'decimal', aliases: ['ccf', 'usage (ccf)', 'hundred cubic feet'] },
             { key: '_usage_kwh_gas', label: 'Gas Usage (kWh → therms)', type: 'decimal', aliases: ['gas (kwh)', 'kwh gas'] },
@@ -123,6 +125,7 @@ export const CUSTOM_CSV_TABLES = [
         keywords: ['water', 'liters', 'litres', 'gallons', 'flume', 'eau', 'm3'],
         fields: [
             { key: 'date', label: 'Date', type: 'date', required: true, aliases: ['date', 'datetime', 'date_time', 'day'] },
+            { key: 'location', label: 'Location / Service Address', type: 'text', aliases: ['location', 'address', 'service address', 'property', 'site', 'site name'] },
             { key: 'usage_liters', label: 'Water Usage (Liters)', type: 'decimal', aliases: ['liters', 'litres', 'water_usage_l', 'usage (l)', 'volume (l)', 'water (l)'] },
             { key: '_usage_gallons', label: 'Water Usage (US Gallons → Liters)', type: 'decimal', aliases: ['gallons', 'gal', 'water_usage_gal', 'usage (gal)', 'usage (gallons)', 'water (gal)'] },
             { key: '_usage_m3', label: 'Water Usage (m³ → Liters)', type: 'decimal', aliases: ['m3', 'cubic meters', 'usage (m3)'] },
@@ -1329,6 +1332,7 @@ export function buildTableMappingConfigForCsv(text, rawTableName, {
     dateOrder = 'auto',
     defaultCurrency = '',
     accountName = '',
+    defaultLocation = '',
     columnOverrides = []
 } = {}) {
     const resolvedTable = resolveTargetTableName(rawTableName);
@@ -1399,6 +1403,7 @@ export function buildTableMappingConfigForCsv(text, rawTableName, {
         dateOrder: dateOrder || 'auto',
         defaultCurrency: effectiveCurrency,
         accountName: String(accountName || '').trim(),
+        defaultLocation: String(defaultLocation || '').trim(),
         source: effectiveSource,
         overrideSource: Boolean(overrideSource),
         columnMap
@@ -1455,9 +1460,10 @@ export function mapCustomCsvRows(rows, mappingConfig) {
     const table = meta.table;
     const source = String(mappingConfig.source || 'custom_csv').trim() || 'custom_csv';
     const overrideSource = Boolean(mappingConfig.overrideSource);
-    const dateOrder = mappingConfig.dateOrder || 'auto';
+    const rawDateOrder = mappingConfig.dateOrder || 'auto';
     const defaultCurrency = String(mappingConfig.defaultCurrency || 'USD').trim().toUpperCase() || 'USD';
     const defaultAccountName = String(mappingConfig.accountName || '').trim();
+    const defaultLocation = String(mappingConfig.defaultLocation || '').trim().replace(/\s+/g, ' ');
     const columnMap = mappingConfig.columnMap || {};
 
     const fieldByKey = new Map(meta.fields.map(f => [f.key, f]));
@@ -1470,11 +1476,59 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         if (targetKey === 'timestamp' || targetKey === 'date') dateSourceCol = csvCol;
     }
 
+    let dateOrder = rawDateOrder;
+    if (dateOrder === 'auto' && dateSourceCol && Array.isArray(rows)) {
+        let sawDmy = false;
+        let sawMdy = false;
+        const limit = Math.min(rows.length, 100);
+        for (let i = 0; i < limit; i++) {
+            const raw = rows[i] ? rows[i][dateSourceCol] : null;
+            if (raw === undefined || raw === null) continue;
+            const m = SLASH_DATE_RE.exec(String(raw).trim());
+            if (!m) continue;
+            const p1 = Number(m[1]);
+            const p2 = Number(m[2]);
+            if (p1 > 12 && p2 <= 12) sawDmy = true;
+            else if (p2 > 12 && p1 <= 12) sawMdy = true;
+        }
+        if (sawDmy && !sawMdy) dateOrder = 'dmy';
+        else if (sawMdy && !sawDmy) dateOrder = 'mdy';
+    }
+
     const mappedItems = [];
     let skippedEmpty = 0;
     let errorCount = 0;
+    const errorDetails = [];
+    const MAX_ROW_ERROR_DETAILS = 25;
 
-    for (const row of rows) {
+    const quoteShort = (val) => {
+        if (val === undefined || val === null || String(val).trim() === '') return '(empty)';
+        const s = String(val).trim().replace(/\s+/g, ' ');
+        return `"${s.length > 40 ? `${s.slice(0, 39)}…` : s}"`;
+    };
+
+    const buildRowSnippet = (row, skipCol = null) => {
+        const pairs = [];
+        for (const [k, v] of Object.entries(row)) {
+            if (k === skipCol || k.startsWith('_overflow_')) continue;
+            if (v === undefined || v === null) continue;
+            const s = String(v).trim().replace(/\s+/g, ' ');
+            if (!s) continue;
+            pairs.push(`${k}: ${quoteShort(s)}`);
+            if (pairs.length >= 2) break;
+        }
+        return pairs.length > 0 ? ` (${pairs.join(', ')})` : '';
+    };
+
+    const recordRowError = (rowIdx, message) => {
+        errorCount++;
+        if (errorDetails.length < MAX_ROW_ERROR_DETAILS) {
+            errorDetails.push(`Row ${rowIdx + 2}: ${message}`);
+        }
+    };
+
+    for (let rowIdx = 0; rowIdx < rows.length; rowIdx++) {
+        const row = rows[rowIdx];
         // Skip completely blank lines
         const hasAnyCell = activeEntries.some(([csvCol]) => {
             const v = row[csvCol];
@@ -1494,7 +1548,10 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         if (meta.timeMode === 'date') {
             const dateKey = parseMappedDateKey(rawDateVal, { dateOrder });
             if (!dateKey) {
-                errorCount++;
+                recordRowError(
+                    rowIdx,
+                    `Invalid date ${quoteShort(rawDateVal)}${dateSourceCol ? ` in "${dateSourceCol}"` : ''}${buildRowSnippet(row, dateSourceCol)}`
+                );
                 continue;
             }
             out.date = dateKey;
@@ -1502,7 +1559,10 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             const rawTimeVal = timeSourceCol ? row[timeSourceCol] : null;
             const ts = parseMappedTimestamp(rawDateVal, { dateOrder, timeRaw: rawTimeVal });
             if (Number.isNaN(ts)) {
-                errorCount++;
+                recordRowError(
+                    rowIdx,
+                    `Invalid date/time ${quoteShort(rawDateVal)}${dateSourceCol ? ` in "${dateSourceCol}"` : ''}${buildRowSnippet(row, dateSourceCol)}`
+                );
                 continue;
             }
             out.timestamp = ts;
@@ -1737,9 +1797,13 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             out.source = source;
         }
 
+        if ((table === 'electricity_hourly' || table === 'gas_daily' || table === 'water_daily') && !out.location && defaultLocation) {
+            out.location = defaultLocation;
+        }
+
         if (table === 'accounts') {
             if (!out.name) {
-                errorCount++;
+                recordRowError(rowIdx, `Missing required account name${buildRowSnippet(row)}`);
                 continue;
             }
             const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
@@ -1785,13 +1849,20 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                     }
                 }
                 if (amountCents === null) {
-                    errorCount++;
+                    const rawAmt = signedAmountRaw ?? invertedAmountRaw ?? debitCents ?? creditCents;
+                    recordRowError(
+                        rowIdx,
+                        `Missing or invalid transaction amount ${quoteShort(rawAmt)}${buildRowSnippet(row)}`
+                    );
                     continue;
                 }
                 out.amount_cents = amountCents;
                 if (!out.description) out.description = 'Transaction';
             } else if (out.balance_cents === undefined || out.balance_cents === null) {
-                errorCount++;
+                recordRowError(
+                    rowIdx,
+                    `Missing or invalid account balance ${quoteShort(balanceMajorRaw)}${buildRowSnippet(row)}`
+                );
                 continue;
             }
         }
@@ -1821,42 +1892,42 @@ export function mapCustomCsvRows(rows, mappingConfig) {
 
         if ((table === 'location' || table === 'place_visits') &&
             (out.lat === undefined || out.lng === undefined || out.lat < -90 || out.lat > 90 || out.lng < -180 || out.lng > 180)) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or out-of-range coordinates (lat=${out.lat ?? 'empty'}, lng=${out.lng ?? 'empty'})${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'weight' && !(out.weight_kg > 0)) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or non-positive weight${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'height' && !(out.height_m > 0)) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or non-positive height${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'body_temperature' && out.temperature_c === undefined) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or invalid body temperature${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'water_daily' && out.usage_liters === undefined) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or invalid water usage${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'gas_daily' && out.usage_therms === undefined) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or invalid gas usage${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'steps' && (out.count === undefined || out.count < 0)) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing or negative step count${buildRowSnippet(row)}`);
             continue;
         }
 
         if (table === 'nutrition_servings' && !out.food_name) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing required food name${buildRowSnippet(row)}`);
             continue;
         }
 
@@ -1865,7 +1936,7 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         }
 
         if (table === 'posts' && !out.text) {
-            errorCount++;
+            recordRowError(rowIdx, `Missing required post text${buildRowSnippet(row)}`);
             continue;
         }
 
@@ -1900,11 +1971,12 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             const d = new Date(item.timestamp);
             d.setMinutes(0, 0, 0);
             const hourTs = d.getTime();
-            const existing = byHour.get(hourTs);
+            const bucketKey = `${hourTs}|${item.location || ''}`;
+            const existing = byHour.get(bucketKey);
             if (!existing) {
                 const clone = { ...item, timestamp: hourTs };
                 if (!hasNonMidnight) clone._isDailyAggregate = true;
-                byHour.set(hourTs, clone);
+                byHour.set(bucketKey, clone);
             } else {
                 for (const f of sumFields) {
                     if (item[f] !== undefined) {
@@ -1919,9 +1991,10 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         const valField = table === 'water_daily' ? 'usage_liters' : 'usage_therms';
         const byDate = new Map();
         for (const item of mappedItems) {
-            const existing = byDate.get(item.date);
+            const bucketKey = `${item.date}|${item.location || ''}`;
+            const existing = byDate.get(bucketKey);
             if (!existing) {
-                byDate.set(item.date, { ...item });
+                byDate.set(bucketKey, { ...item });
             } else {
                 if (item[valField] !== undefined) {
                     existing[valField] = Math.round(((existing[valField] || 0) + item[valField]) * 1000) / 1000;
@@ -1940,6 +2013,7 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         source,
         items: finalItems,
         skippedEmpty,
-        errorCount
+        errorCount,
+        errorDetails
     };
 }

@@ -18,6 +18,37 @@ function round4(n) {
     return Math.round(n * 10000) / 10000;
 }
 
+function normalizeLocationText(raw) {
+    if (raw === undefined || raw === null) return null;
+    const cleaned = String(raw).trim().replace(/\s+/g, ' ');
+    return cleaned || null;
+}
+
+function extractPreambleLocation(context) {
+    if (!context || typeof context !== 'object') return null;
+    if ('_cachedPreambleLocation' in context) return context._cachedPreambleLocation;
+
+    let found = null;
+    const preamble = context.rows && Array.isArray(context.rows.preambleRows)
+        ? context.rows.preambleRows
+        : null;
+    if (preamble) {
+        for (const pRow of preamble) {
+            if (!Array.isArray(pRow) || pRow.length < 2) continue;
+            const label = String(pRow[0] ?? '').trim();
+            if (/^(?:service\s+address|address|location|property|site(?:\s+name)?)$/i.test(label)) {
+                const candidate = normalizeLocationText(pRow.slice(1).filter(c => String(c ?? '').trim() !== '').join(', '));
+                if (candidate) {
+                    found = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    context._cachedPreambleLocation = found;
+    return found;
+}
+
 export class PgeImporter extends BaseImporter {
     static get source() {
         return 'pge';
@@ -43,11 +74,15 @@ export class PgeImporter extends BaseImporter {
         return this.detect(rows, context) ? 90 : 0;
     }
 
-    static mapRow(row) {
+    static mapRow(row, context = {}) {
         const rawType = getField(row, 'TYPE', 'Type');
         const type = typeof rawType === 'string' ? rawType.trim() : '';
         const rawNote = getField(row, 'NOTES', 'Notes');
         const note = typeof rawNote === 'string' && rawNote.trim() !== '' ? rawNote.trim() : undefined;
+        const rowLoc = normalizeLocationText(
+            getField(row, 'LOCATION', 'Location', 'SERVICE ADDRESS', 'Service Address', 'ADDRESS', 'Address', 'SITE', 'Site')
+        );
+        const location = rowLoc || extractPreambleLocation(context);
 
         if (/^electric usage$/i.test(type)) {
             const dateStr = getField(row, 'DATE', 'Date');
@@ -80,6 +115,7 @@ export class PgeImporter extends BaseImporter {
                 grid_export_kwh: exportKwh,
                 cost_usd: parseFloat(costStr) || 0
             };
+            if (location) data.location = location;
             if (note) data.note = note;
 
             return {
@@ -101,6 +137,7 @@ export class PgeImporter extends BaseImporter {
                 usage_therms: usage,
                 cost_usd: parseFloat(costStr) || 0
             };
+            if (location) data.location = location;
             if (note) data.note = note;
 
             return {
@@ -130,7 +167,8 @@ export class PgeImporter extends BaseImporter {
             const buckets = new Map();
             for (const item of sorted) {
                 const hourTs = Math.floor(item.timestamp / 3600000) * 3600000;
-                let acc = buckets.get(hourTs);
+                const bucketKey = `${hourTs}|${item.location || ''}`;
+                let acc = buckets.get(bucketKey);
                 if (!acc) {
                     acc = {
                         timestamp: hourTs,
@@ -138,8 +176,9 @@ export class PgeImporter extends BaseImporter {
                         grid_export_kwh: 0,
                         cost_usd: 0
                     };
+                    if (item.location) acc.location = item.location;
                     if (item.source) acc.source = item.source;
-                    buckets.set(hourTs, acc);
+                    buckets.set(bucketKey, acc);
                 }
                 acc.grid_import_kwh = round4(acc.grid_import_kwh + (item.grid_import_kwh || 0));
                 acc.grid_export_kwh = round4(acc.grid_export_kwh + (item.grid_export_kwh || 0));

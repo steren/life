@@ -33,15 +33,15 @@ after(() => {
 });
 
 test('CLI Tool tests', async (t) => {
-    await t.test('import command should create and populate DB', () => {
+    await t.test('import command should create and populate DB via generic --table dives CSV importer', () => {
         const diveLogsSample = path.join(samplesDir, 'health/dive-logs.csv');
-        execFileSync('node', [cliPath, 'import', testDbPath, diveLogsSample], { stdio: 'pipe' });
+        execFileSync('node', [cliPath, 'import', testDbPath, diveLogsSample, '--table', 'dives', '--source', 'divelog'], { stdio: 'pipe' });
 
         assert.ok(fs.existsSync(testDbPath), 'test_temp.sqlite should have been created');
 
         const db = new DatabaseSync(testDbPath);
         const dives = db.prepare('SELECT count(*) as count FROM dives').get();
-        assert.ok(dives && dives.count > 0, 'Dives should be imported');
+        assert.ok(dives && dives.count === 4, 'All 4 sample dives should be imported via --table dives');
         db.close();
     });
 
@@ -52,9 +52,9 @@ test('CLI Tool tests', async (t) => {
         assert.match(output, /dives\s*\|\s*\d+/, 'Output should contain dives table with row counts');
     });
 
-    await t.test('import with --demo flag should seed accounts and notes', () => {
+    await t.test('import with --demo flag should seed accounts and notes on --table imports', () => {
         const diveLogsSample = path.join(samplesDir, 'health/dive-logs.csv');
-        execSync(`node "${cliPath}" import "${testDbPath}" "${diveLogsSample}" --demo`, { stdio: 'pipe' });
+        execFileSync('node', [cliPath, 'import', testDbPath, diveLogsSample, '--table', 'dives', '--source', 'divelog', '--demo'], { stdio: 'pipe' });
 
         const db = new DatabaseSync(testDbPath);
         const accounts = db.prepare('SELECT count(*) as count FROM accounts').get();

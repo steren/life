@@ -32,6 +32,8 @@ export class RawDataView extends DataView {
         super();
         this.currentTable = null;
         this.searchQuery = '';
+        this.sortColumn = null;
+        this.sortDir = 'DESC';
         this.page = 1;
         this.pageCount = 1;
         this._searchDebounceTimer = null;
@@ -197,6 +199,8 @@ export class RawDataView extends DataView {
         select.addEventListener('change', (e) => {
             this.currentTable = e.target.value;
             this.searchQuery = '';
+            this.sortColumn = null;
+            this.sortDir = 'DESC';
             if (searchInput) {
                 searchInput.value = '';
                 searchInput.disabled = !this.currentTable;
@@ -569,19 +573,32 @@ export class RawDataView extends DataView {
             const colMetaMap = new Map(colMetaList.map(c => [c.name, c]));
             const hasIdPk = colMetaMap.has('id') && !dbService.isReadOnlyNewerSchema;
 
-            const { rows: data, dateColumn, totalRows, page, pageCount, offset } = dataRepository.getTablePage(
+            const {
+                rows: data,
+                dateColumn,
+                sortColumn,
+                sortDir,
+                totalRows,
+                page,
+                pageCount,
+                offset
+            } = dataRepository.getTablePage(
                 this.currentTable,
                 {
                     startDate: this.startDate,
                     endDate: this.endDate,
                     search: this.searchQuery,
                     page: this.page,
-                    pageSize: ROWS_PER_PAGE
+                    pageSize: ROWS_PER_PAGE,
+                    sortBy: this.sortColumn,
+                    sortDir: this.sortDir
                 }
             );
 
             this.page = page;
             this.pageCount = pageCount;
+            this.sortColumn = sortColumn;
+            this.sortDir = sortDir;
 
             const table = this.querySelector('#data-table');
             const thead = table.querySelector('thead');
@@ -607,18 +624,41 @@ export class RawDataView extends DataView {
             const lastRow = offset + data.length;
             const rowNoun = searchTokens.length > 0 ? ' matching' : '';
             countSpan.textContent = `Showing rows ${firstRow}-${lastRow} of ${totalRows}${rowNoun}` +
-                (dateColumn ? ` (sorted by ${dateColumn})` : '');
+                (sortColumn ? ` (sorted by ${sortColumn} ${sortDir.toLowerCase()})` : '');
             this.renderPagination(pageCount);
 
             const columns = Object.keys(data[0]);
             const headerRow = document.createElement('tr');
             columns.forEach(col => {
                 const th = document.createElement('th');
-                th.textContent = col;
+                th.scope = 'col';
+                const isSorted = sortColumn === col;
+                th.setAttribute('aria-sort', isSorted ? (sortDir === 'ASC' ? 'ascending' : 'descending') : 'none');
+
+                const sortBtn = document.createElement('button');
+                sortBtn.type = 'button';
+                sortBtn.className = `table-sort-btn${isSorted ? ' is-sorted' : ''}`;
+                const arrow = isSorted ? (sortDir === 'ASC' ? '↑' : '↓') : '↕';
+                sortBtn.innerHTML = `<span>${escapeHtml(col)}</span><span class="table-sort-icon" aria-hidden="true">${arrow}</span>`;
+                sortBtn.addEventListener('click', () => {
+                    if (this.sortColumn === col) {
+                        this.sortDir = this.sortDir === 'DESC' ? 'ASC' : 'DESC';
+                    } else {
+                        const meta = colMetaMap.get(col);
+                        const isTextCol = col !== 'date' && String(meta?.type || '').toUpperCase() === 'TEXT';
+                        this.sortColumn = col;
+                        this.sortDir = isTextCol ? 'ASC' : 'DESC';
+                    }
+                    this.page = 1;
+                    this.loadTableData();
+                });
+
+                th.appendChild(sortBtn);
                 headerRow.appendChild(th);
             });
             if (hasIdPk) {
                 const actionTh = document.createElement('th');
+                actionTh.scope = 'col';
                 actionTh.textContent = 'actions';
                 headerRow.appendChild(actionTh);
             }

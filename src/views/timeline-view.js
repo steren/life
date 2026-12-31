@@ -914,60 +914,77 @@ export class TimelineView extends DataView {
 
         const events = [];
 
-        // 1. Fetch Location GPS points (coalescing dense un-noted pings within 30-min windows per day
-        //    so 1-minute GPS logs never flood the DOM with thousands of cards)
+        // 1. Fetch Location GPS points (decimating stationary pings by anchor time & movement threshold
+        //    so continuous 2-minute rawSignals logs never collapse full-day trips into a single point)
         try {
             const rawLocations = read('location');
-            const GPS_COALESCE_MS = 30 * 60 * 1000;
-            let activeCluster = null;
+            const STATIONARY_ANCHOR_MS = 15 * 60 * 1000;
+            const MIN_MOVE_INTERVAL_MS = 60 * 1000;
+            const MOVE_DEG_THRESHOLD = 0.00045; // ~50m
+            const FAST_MOVE_DEG_THRESHOLD = 0.003; // ~330m (highway / train / flight)
 
-            const flushCluster = () => {
-                if (!activeCluster) return;
-                const { lead, count } = activeCluster;
+            let lastKept = null;
+            let pendingTail = null;
+            let clusterCount = 0;
+
+            const pushLocationEvent = (row, count = 1) => {
                 events.push({
-                    timestamp: lead.timestamp,
+                    timestamp: row.timestamp,
                     type: 'location',
-                    lat: lead.lat,
-                    lng: lead.lng,
-                    activity_type: lead.activity_type,
+                    lat: row.lat,
+                    lng: row.lng,
+                    activity_type: row.activity_type,
                     title: count > 1 ? `Location Update (${count} pts)` : 'Location Update',
-                    details: `${lead.lat.toFixed(4)}, ${lead.lng.toFixed(4)}`,
-                    note: lead.note
+                    details: `${row.lat.toFixed(4)}, ${row.lng.toFixed(4)}`,
+                    note: row.note
                 });
-                activeCluster = null;
+            };
+
+            const flushPendingTail = () => {
+                if (pendingTail) {
+                    pushLocationEvent(pendingTail, clusterCount);
+                    pendingTail = null;
+                    clusterCount = 0;
+                }
             };
 
             // `rawLocations` is ordered DESC by timestamp
             for (const row of rawLocations) {
+                if (row.lat == null || row.lng == null) continue;
+                const dayKey = toDayKey(row.timestamp);
+
                 if (row.note) {
-                    flushCluster();
-                    events.push({
-                        timestamp: row.timestamp,
-                        type: 'location',
-                        lat: row.lat,
-                        lng: row.lng,
-                        activity_type: row.activity_type,
-                        title: 'Location Update',
-                        details: `${row.lat.toFixed(4)}, ${row.lng.toFixed(4)}`,
-                        note: row.note
-                    });
+                    flushPendingTail();
+                    pushLocationEvent(row, 1);
+                    lastKept = { dayKey, timestamp: row.timestamp, lat: row.lat, lng: row.lng, activity_type: row.activity_type };
                     continue;
                 }
 
-                const dayKey = toDayKey(row.timestamp);
-                if (
-                    activeCluster &&
-                    activeCluster.dayKey === dayKey &&
-                    (activeCluster.lastTs - row.timestamp) <= GPS_COALESCE_MS
-                ) {
-                    activeCluster.count++;
-                    activeCluster.lastTs = row.timestamp;
+                if (!lastKept || lastKept.dayKey !== dayKey) {
+                    flushPendingTail();
+                    pushLocationEvent(row, 1);
+                    lastKept = { dayKey, timestamp: row.timestamp, lat: row.lat, lng: row.lng, activity_type: row.activity_type };
+                    continue;
+                }
+
+                const dt = lastKept.timestamp - row.timestamp;
+                const dLat = Math.abs(row.lat - lastKept.lat);
+                const dLng = Math.abs(row.lng - lastKept.lng);
+                const movedFast = dLat >= FAST_MOVE_DEG_THRESHOLD || dLng >= FAST_MOVE_DEG_THRESHOLD;
+                const moved = (dLat >= MOVE_DEG_THRESHOLD || dLng >= MOVE_DEG_THRESHOLD) && dt >= MIN_MOVE_INTERVAL_MS;
+                const activityChanged = Boolean(row.activity_type || lastKept.activity_type) && row.activity_type !== lastKept.activity_type;
+
+                if (movedFast || moved || activityChanged || dt >= STATIONARY_ANCHOR_MS) {
+                    pushLocationEvent(row, clusterCount + 1);
+                    pendingTail = null;
+                    clusterCount = 0;
+                    lastKept = { dayKey, timestamp: row.timestamp, lat: row.lat, lng: row.lng, activity_type: row.activity_type };
                 } else {
-                    flushCluster();
-                    activeCluster = { lead: row, dayKey, lastTs: row.timestamp, count: 1 };
+                    pendingTail = row;
+                    clusterCount++;
                 }
             }
-            flushCluster();
+            flushPendingTail();
         } catch (e) { console.warn('Location fetch failed', e); }
 
         // 1b. Fetch Place Visits (expanding multi-day stays across every overlapped day)

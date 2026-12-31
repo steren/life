@@ -4,7 +4,7 @@ This document outlines the expected database schema for the Life Dashboard appli
 
 ## Conventions
 
-- **SQLite Header Versioning & Migrations**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 1`. Sequential schema upgrades run inside atomic per-version transactions via `SCHEMA_MIGRATIONS` in `src/db.js`. If a database carries a higher `user_version` than the running app supports, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
+- **SQLite Header Versioning & Migrations**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 2`. Sequential schema upgrades run inside atomic per-version transactions via `SCHEMA_MIGRATIONS` in `src/db.js`. If a database carries a higher `user_version` than the running app supports, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
 - **Foreign Keys & Domain Constraints**: Connections enforce `PRAGMA foreign_keys = ON`. `account_balances.account_id` and `transactions.account_id` reference `accounts(id) ON DELETE CASCADE`, and `import_batch_id` across all 21 data tables references `import_batches(id) ON DELETE SET NULL` (backed by partial indexes `WHERE import_batch_id IS NOT NULL` for fast batch rollbacks). Domain `CHECK` constraints enforce valid latitude (`[-90, 90]`), longitude (`[-180, 180]`), ISO `YYYY-MM-DD` calendar dates, valid `music.content_type` values, and non-negative physical measurements.
 - **Instants vs. Calendar Days**: Point-in-time events and intervals store `timestamp` (and optional `end_timestamp` / `start_timestamp`) as Unix milliseconds (`INTEGER`), plus optional `tz_offset_minutes` (`INTEGER`) or `tzid` (`TEXT`) where original wall-clock timezone matters across future moves/travel. Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) store `date` as an ISO calendar date string `'YYYY-MM-DD'` (`TEXT`) so daily records remain invariant across timezones.
 - **Units & Multi-Currency Minor Units**: Numeric measurement and monetary columns include their unit in the column name (e.g., `distance_meters`, `calories_kcal`, `amount_cents`, `cost_usd`, `vitamin_d_ug`). Monetary `balance_cents` and `amount_cents` columns store exact integer minor units scaled by each row's ISO 4217 `currency` exponent (e.g., `10^2` for `USD`/`EUR`, `10^0` for `JPY`, `10^3` for `KWD`).
@@ -353,6 +353,7 @@ Stores hourly electricity data: Grid Import/Export, Solar Production, Home Consu
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Hourly timestamp (Unix ms) |
+| `location` | TEXT | Property or meter location (e.g. service address or site name) |
 | `grid_import_kwh` | REAL | Electricity imported from grid (kWh) |
 | `grid_export_kwh` | REAL | Electricity exported to grid (kWh) |
 | `solar_kwh` | REAL | Solar energy produced (kWh) |
@@ -371,6 +372,7 @@ Stores daily natural gas usage keyed by calendar date.
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `date` | TEXT | Calendar date (`YYYY-MM-DD`) |
+| `location` | TEXT | Property or meter location (e.g. service address or site name) |
 | `usage_therms` | REAL | Gas usage (therms) |
 | `cost_usd` | REAL | Daily cost (USD) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
@@ -384,6 +386,7 @@ Stores daily water usage keyed by calendar date.
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `date` | TEXT | Calendar date (`YYYY-MM-DD`) |
+| `location` | TEXT | Property or meter location (e.g. service address or site name) |
 | `usage_liters` | REAL | Water usage (liters) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |

@@ -44,6 +44,7 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
             dateOrder: options.dateOrder,
             defaultCurrency: options.currency,
             accountName: options.account,
+            defaultLocation: options.location,
             columnOverrides: options.columnOverrides
         });
         if (!mappingBuild.ok) {
@@ -63,16 +64,31 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
         if ((result.success || 0) === 0) {
             const errMsg = result.message || 'No valid rows matched the target table schema.';
             console.error(`Error importing ${displayLabel} into "${options.targetTable}": ${errMsg}`);
+            if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
+                for (const detail of result.errorDetails.slice(0, 5)) {
+                    console.error(`  - ${detail}`);
+                }
+            }
             return { errors: Math.max(1, result.errors || 0), imported: 0 };
         }
         console.log(
             `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${mappingBuild.config.source}", errors: ${result.errors || 0}).`
         );
+        if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
+            for (const detail of result.errorDetails.slice(0, 5)) {
+                console.warn(`  Row error: ${detail}`);
+            }
+        }
         return { errors: result.errors || 0, imported: result.success || 0 };
     }
 
     const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
     console.log(displayLabel !== filename ? `${displayLabel}: ${result.message || 'Processed'}` : (result.message || `Processed ${displayLabel}`));
+    if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
+        for (const detail of result.errorDetails.slice(0, 5)) {
+            console.warn(`  Row error: ${detail}`);
+        }
+    }
     return { errors: result.errors || 0, imported: result.success || 0 };
 }
 
@@ -426,6 +442,7 @@ function parseImportCliArgs(rawArgs) {
     let rawDateOrder = 'auto';
     let currency = '';
     let account = '';
+    let location = '';
     let demo = false;
     let skipUnchangedFiles = false;
     let backup = false;
@@ -433,7 +450,7 @@ function parseImportCliArgs(rawArgs) {
 
     const valueFlags = new Set([
         '--provider', '--table', '--source', '--map',
-        '--delimiter', '--date-order', '--currency', '--account'
+        '--delimiter', '--date-order', '--currency', '--account', '--location'
     ]);
 
     for (let i = 1; i < rawArgs.length; i++) {
@@ -485,6 +502,7 @@ function parseImportCliArgs(rawArgs) {
             else if (flag === '--date-order') rawDateOrder = val;
             else if (flag === '--currency') currency = val;
             else if (flag === '--account') account = val;
+            else if (flag === '--location') location = val;
             continue;
         }
 
@@ -505,6 +523,7 @@ function parseImportCliArgs(rawArgs) {
         rawDateOrder,
         currency,
         account,
+        location,
         demo,
         skipUnchangedFiles,
         backup,
@@ -531,6 +550,7 @@ async function importCmd(host, rawArgs) {
         rawDateOrder,
         currency,
         account,
+        location,
         demo,
         skipUnchangedFiles,
         backup,
@@ -632,6 +652,7 @@ async function importCmd(host, rawArgs) {
             dateOrder,
             currency,
             account,
+            location,
             columnOverrides,
             demo,
             skipUnchangedFiles
@@ -745,8 +766,9 @@ Import Options:
   --date-order <order>  Slash-date order for --table: auto (default), ymd, mdy, or dmy
   --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
   --account <name>      Target account name for finance transactions / account_balances --table imports
+  --location <name>     Property/meter location for energy & water imports (defaults to CSV or latest known location)
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
-  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, divelog, twitter)
+  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
   --backup              Copy <db_path> to <db_path>.bak before importing
   --demo                Seed demo accounts and generate 2025 demo notes

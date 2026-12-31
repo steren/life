@@ -4,6 +4,7 @@ import { parseLocalDate } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
 import { highlightSearchHtml, matchesSearchTokens, tokenizeSearchQuery } from '../utils/search.js';
+import { formatSemanticPlaceType } from '../services/data-repository.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -86,7 +87,7 @@ export class TimelineDay extends HTMLElement {
             const namedLabels = [];
             const seenLabels = new Set();
             for (const v of orderedVisits) {
-                const label = (v.name || v.address || '').trim();
+                const label = (v.name || v.address || formatSemanticPlaceType(v.semantic_type) || '').trim();
                 if (label && !seenLabels.has(label.toLowerCase())) {
                     seenLabels.add(label.toLowerCase());
                     namedLabels.push(label);
@@ -109,7 +110,7 @@ export class TimelineDay extends HTMLElement {
                     expandHtml: hasDetails ? `<div class="stat-details-collapsible" id="places-toggle-${date}"${autoOpenPlaces ? '' : ' hidden'}>
                         <ul class="nutrition-foods">
                             ${orderedVisits.map(v => {
-                                const title = v.name || v.address || v.semantic_type || 'Place Visit';
+                                const title = v.name || v.address || formatSemanticPlaceType(v.semantic_type) || 'Place Visit';
                                 const addr = v.name && v.address ? ` — ${hl(v.address)}` : '';
                                 const noteHtml = v.note ? ` — <span class="timeline-inline-note">${hl(v.note)}</span>` : '';
                                 return `<li><strong>${hl(title)}</strong>${addr}${noteHtml}</li>`;
@@ -617,7 +618,7 @@ export class TimelineDay extends HTMLElement {
                 fillOpacity: 1,
                 weight: 2
             }).addTo(map);
-            const title = v.name || v.address || v.semantic_type;
+            const title = v.name || v.address || formatSemanticPlaceType(v.semantic_type);
             if (title || v.note) {
                 const lines = [];
                 if (title) lines.push(`<strong>${escapeHtml(title)}</strong>`);

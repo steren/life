@@ -3,6 +3,7 @@ import { applyExitCode, cliHost, urlToPath } from '../src/utils/cli-host.js';
 
 const dbPath = urlToPath(new URL('../demo.sqlite', import.meta.url));
 const samplesDir = urlToPath(new URL('../data-samples', import.meta.url));
+const diveLogsCsvPath = urlToPath(new URL('../data-samples/health/dive-logs.csv', import.meta.url));
 
 if (await cliHost.exists(dbPath)) {
     try {
@@ -13,7 +14,10 @@ if (await cliHost.exists(dbPath)) {
 }
 
 console.log('Generating demo database using life.js...');
-const exitCode = await runCli(['import', dbPath, samplesDir, '--demo']);
+let exitCode = await runCli(['import', dbPath, samplesDir, '--demo']);
+if (exitCode === 0) {
+    exitCode = await runCli(['import', dbPath, diveLogsCsvPath, '--table', 'dives', '--source', 'divelog', '--demo']);
+}
 if (exitCode === 0) {
     console.log('Demo database successfully generated.');
 } else {
