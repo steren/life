@@ -1075,6 +1075,7 @@ export class TimelineView extends DataView {
                     rem_seconds: row.rem_seconds,
                     awake_seconds: row.awake_seconds,
                     tz_offset_minutes: row.tz_offset_minutes,
+                    extra_json: row.extra_json,
                     note: row.note
                 });
             });

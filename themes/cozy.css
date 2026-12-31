@@ -60,6 +60,12 @@
     --chart-red: #a85d57;
     --chart-magenta: #7d719b;
 
+    /* Sleep hypnogram stages (Awake, REM, Light, Deep) */
+    --sleep-awake: #9d9994;
+    --sleep-rem: #a6c0fd;
+    --sleep-light: #5d84f8;
+    --sleep-deep: #344c8e;
+
     /* Notes: sand toned */
     --note-color: #b08b5a;
     --note-bg: #f5efe7;
@@ -146,6 +152,11 @@
     --chart-orange: #ce9670;
     --chart-red: #c98682;
     --chart-magenta: #afa3c9;
+
+    --sleep-awake: #9da6ab;
+    --sleep-rem: #9dc0ff;
+    --sleep-light: #5b86f7;
+    --sleep-deep: #3856a3;
 
     --note-color: #c9a577;
     --note-bg: #33291d;

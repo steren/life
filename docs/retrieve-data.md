@@ -45,7 +45,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 | Provider | Retrieval Method | Entry Point | Expected Files |
 | :--- | :--- | :--- | :--- |
 | **Cronometer** | Web browser (instant) | `https://cronometer.com/#account` | `dailysummary.csv`, `servings.csv` |
-| **Withings** | Web archive (email `.zip`) | `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` | `.zip` (`weight.csv`, `sleep.csv`, `activities.csv`, `aggregates_steps.csv`, `aggregates_distance.csv`, `aggregates_calories_earned.csv`, `bp.csv`, `height.csv`, `body_temperature.csv`) |
+| **Withings** | Web archive (email `.zip`) | `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` | `.zip` (`weight.csv`, `sleep.csv`, `raw_bed_sleep-state.csv`, `raw_tracker_sleep-state.csv`, `activities.csv`, `aggregates_steps.csv`, `aggregates_distance.csv`, `aggregates_calories_earned.csv`, `bp.csv`, `height.csv`, `body_temperature.csv`) |
 | **Dive Logs (Custom CSV)** | Spreadsheet paste / `--table dives` | Google Sheets / custom CSV | Any dive log `.csv` / pasted sheet |
 | **Google Timeline** | Phone Settings (on-device) | Phone `Settings > Location > Location Services > Timeline` | `Timeline.json` |
 | **Google Calendar** | Web browser (instant) | `https://calendar.google.com/calendar/r/settings/export` | `.zip` of `.ics` files (or single `.ics`) |
@@ -77,7 +77,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 * **Steps**:
   1. Navigate to `https://account.withings.com/export/my_data?selecteduser=<USER_ID>` (replace `<USER_ID>` with the target Withings user ID, or start at `https://account.withings.com/export/user_select` to select the user profile and be redirected there).
   2. Click **Download my data** to trigger archive generation.
-  3. Withings emails a link to a `.zip` archive once ready. Download the `.zip` and import it directly in `#/import` or via `node life.js import <db_path> <withings.zip>` without needing to unzip first (raw `raw_*.csv` / `signal.csv` waveform streams and account metadata files are skipped automatically).
+  3. Withings emails a link to a `.zip` archive once ready. Download the `.zip` and import it directly in `#/import` or via `node life.js import <db_path> <withings.zip>` without needing to unzip first (`raw_bed_sleep-state.csv` and `raw_tracker_sleep-state.csv` are imported automatically for Timeline sleep hypnograms, while unimported `raw_*.csv` / `signal.csv` waveform streams and account metadata files are skipped).
 
 ### Dive Logs (Generic CSV Mapper)
 * **Mode**: Custom spreadsheet paste or CSV export (uses the generic CSV mapper targeting `dives`)

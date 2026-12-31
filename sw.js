@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v30';
+const CACHE_NAME = 'life-dashboard-shell-v31';
 
 const PRECACHE_URLS = [
     './',
@@ -78,6 +78,7 @@ const PRECACHE_URLS = [
     './src/utils/opfs-backup.js',
     './src/utils/rrule.js',
     './src/utils/search.js',
+    './src/utils/sleep-hypnogram.js',
     './src/utils/style.js',
     './src/utils/supported-sources.js',
     './src/utils/timeline-aggregation.js',

@@ -1746,6 +1746,138 @@ timeline-view {
     color: var(--text-muted);
 }
 
+.sleep-details-collapsible {
+    margin-top: 0.4rem;
+    margin-bottom: 0.45rem;
+}
+
+.sleep-hypnogram-card {
+    max-width: 560px;
+    padding: 0.55rem 0.7rem 0.6rem;
+    background: var(--card-bg);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+}
+
+.sleep-hypnogram-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.sleep-grid-hline {
+    stroke: var(--border-color);
+    stroke-opacity: 0.55;
+    stroke-width: 1;
+}
+
+.sleep-grid-vline {
+    stroke: var(--border-color);
+    stroke-opacity: 0.5;
+    stroke-width: 0.9;
+    stroke-dasharray: 2 2;
+}
+
+.sleep-bound-line {
+    stroke: var(--text-color);
+    stroke-opacity: 0.65;
+    stroke-width: 1.25;
+    stroke-dasharray: 2.5 2.5;
+}
+
+.sleep-bound-time,
+.sleep-total-label {
+    fill: var(--text-color);
+    font-family: var(--font-ui);
+    font-size: 13px;
+    font-weight: var(--weight-strong);
+    font-variant-numeric: tabular-nums;
+}
+
+.sleep-axis-hour {
+    fill: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.sleep-hypnogram-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.45rem 0.85rem;
+    margin-top: 0.45rem;
+    padding-top: 0.35rem;
+    font-size: 0.92em;
+}
+
+.sleep-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--text-color);
+    white-space: nowrap;
+}
+
+.sleep-legend-swatch {
+    display: inline-block;
+    width: 0.68rem;
+    height: 0.68rem;
+    border-radius: calc(var(--radius) * 0.45);
+    flex-shrink: 0;
+}
+
+.sleep-legend-swatch.is-awake,
+.sleep-summary-seg.is-awake {
+    background: var(--sleep-awake);
+}
+
+.sleep-legend-swatch.is-rem,
+.sleep-summary-seg.is-rem {
+    background: var(--sleep-rem);
+}
+
+.sleep-legend-swatch.is-light,
+.sleep-summary-seg.is-light {
+    background: var(--sleep-light);
+}
+
+.sleep-legend-swatch.is-deep,
+.sleep-summary-seg.is-deep {
+    background: var(--sleep-deep);
+}
+
+.sleep-legend-dur {
+    color: var(--text-muted);
+    font-size: 0.9em;
+    font-variant-numeric: tabular-nums;
+}
+
+.sleep-summary-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 0.4rem;
+    color: var(--text-color);
+}
+
+.sleep-summary-bar {
+    display: flex;
+    width: 100%;
+    height: 14px;
+    border-radius: calc(var(--radius) * 0.6);
+    overflow: hidden;
+    background: var(--surface-muted);
+}
+
+.sleep-summary-seg {
+    display: block;
+    height: 100%;
+}
+
 .nutrition-macros {
     margin-bottom: 0.25rem;
     font-weight: var(--weight-strong);

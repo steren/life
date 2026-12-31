@@ -495,6 +495,11 @@ export class DataImporter {
 
             this._reconcileEnergyLocations(itemsByTable, options, scope);
 
+            const sleepStageRunPayloads = itemsByTable._sleep_stage_runs || null;
+            if (sleepStageRunPayloads) {
+                delete itemsByTable._sleep_stage_runs;
+            }
+
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
                 if (list && (tbl !== 'account_balances' || !hasCompanionTransactions)) {
@@ -543,7 +548,12 @@ export class DataImporter {
                     if (minTime === Infinity) continue;
                     const existingRecords = await this.findExistingBatch(table, minTime, maxTime);
                     for (const r of existingRecords) {
-                        existingMap.set(this.buildUniqueKey(table, r), { id: r.id, note: r.note ?? null, source: r.source ?? null });
+                        existingMap.set(this.buildUniqueKey(table, r), {
+                            id: r.id,
+                            note: r.note ?? null,
+                            source: r.source ?? null,
+                            extra_json: r.extra_json ?? null
+                        });
                     }
                 }
 
@@ -728,6 +738,10 @@ export class DataImporter {
                              AND ((pv3.name IS NOT NULL AND pv3.name != '') OR (pv3.address IS NOT NULL AND pv3.address != ''))
                        )`
                 );
+            }
+
+            if (sleepStageRunPayloads && sleepStageRunPayloads.length > 0 && dbService.getTables().includes('sleep')) {
+                successCount += this._attachSleepStageRuns(sleepStageRunPayloads, scope);
             }
 
             if (batchId !== null) {
@@ -1020,6 +1034,118 @@ export class DataImporter {
         }
     }
 
+    static _attachSleepStageRuns(payloads, scope) {
+        const allRuns = [];
+        for (const p of payloads) {
+            if (p && Array.isArray(p.runs)) {
+                for (const r of p.runs) allRuns.push(r);
+            }
+        }
+        if (allRuns.length === 0) return 0;
+        allRuns.sort((a, b) => a[0] - b[0]);
+
+        const starts = allRuns.map(r => r[0]);
+        const minTs = allRuns[0][0] * 1000;
+        const maxRun = allRuns[allRuns.length - 1];
+        const maxTs = (maxRun[0] + maxRun[1]) * 1000;
+
+        const sleepRows = scope.queryAll(
+            `SELECT id, timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, extra_json
+             FROM sleep
+             WHERE timestamp >= ? AND COALESCE(start_timestamp, timestamp - 86400000) <= ?
+             ORDER BY timestamp ASC`,
+            [minTs, maxTs + 3600000]
+        );
+        if (sleepRows.length === 0) return 0;
+
+        const lowerBound = (arr, target) => {
+            let lo = 0;
+            let hi = arr.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (arr[mid] < target) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+
+        const computeStageError = (stages, sr) => {
+            const sums = [0, 0, 0, 0];
+            for (const seg of stages) {
+                if (seg[2] >= 0 && seg[2] <= 3) sums[seg[2]] += seg[1];
+            }
+            return (
+                Math.abs(sums[0] - Number(sr.awake_seconds || 0)) +
+                Math.abs(sums[1] - Number(sr.light_seconds || 0)) +
+                Math.abs(sums[2] - Number(sr.deep_seconds || 0)) +
+                Math.abs(sums[3] - Number(sr.rem_seconds || 0))
+            );
+        };
+
+        let matchedSleeps = 0;
+
+        for (const sr of sleepRows) {
+            const endSec = Math.round(Number(sr.timestamp) / 1000);
+            const startMs = sr.start_timestamp ?? (sr.timestamp - Math.round(Number(sr.duration_hours || 0) * 3600000));
+            const startSec = Math.round(Number(startMs) / 1000);
+            const spanSec = endSec - startSec;
+            if (!(spanSec > 0)) continue;
+
+            let idx = Math.max(0, lowerBound(starts, startSec) - 1);
+            const clipped = [];
+            let coveredSec = 0;
+
+            while (idx < allRuns.length && allRuns[idx][0] < endSec) {
+                const [st, dur, state] = allRuns[idx];
+                if (st + dur > startSec) {
+                    const sCl = Math.max(st, startSec);
+                    const eCl = Math.min(st + dur, endSec);
+                    const off = sCl - startSec;
+                    const dCl = eCl - sCl;
+                    coveredSec += dCl;
+                    const prev = clipped.length > 0 ? clipped[clipped.length - 1] : null;
+                    if (prev && prev[2] === state && Math.abs((prev[0] + prev[1]) - off) <= 5) {
+                        prev[1] = Math.max(prev[1], (off + dCl) - prev[0]);
+                    } else {
+                        clipped.push([off, dCl, state]);
+                    }
+                }
+                idx++;
+            }
+
+            if (clipped.length === 0 || coveredSec < spanSec * 0.25) {
+                continue;
+            }
+
+            let extraObj = {};
+            if (sr.extra_json) {
+                try {
+                    const parsed = JSON.parse(sr.extra_json);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        extraObj = parsed;
+                    }
+                } catch {
+                    extraObj = {};
+                }
+            }
+
+            if (Array.isArray(extraObj.stages) && extraObj.stages.length > 0) {
+                const existingErr = computeStageError(extraObj.stages, sr);
+                const candidateErr = computeStageError(clipped, sr);
+                if (candidateErr >= existingErr) {
+                    matchedSleeps++;
+                    continue;
+                }
+            }
+
+            extraObj.stages = clipped;
+            scope.run('UPDATE sleep SET extra_json = ? WHERE id = ?', [JSON.stringify(extraObj), sr.id]);
+            matchedSleeps++;
+        }
+
+        return matchedSleeps;
+    }
+
     static buildUniqueKey(table, data) {
         const src = data.source ?? '';
         if (table === 'gas_daily' || table === 'water_daily') {
@@ -1099,6 +1225,12 @@ export class DataImporter {
         if (table === 'account_balances') {
             return dbService.query(
                 'SELECT id, timestamp, account_id, source, note FROM account_balances WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'sleep') {
+            return dbService.query(
+                'SELECT id, timestamp, extra_json, source, note FROM sleep WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -1369,6 +1501,12 @@ export class DataImporter {
             );
             return res.length > 0 ? res[0].id : null;
         }
+        if (table === 'sleep') {
+            return dbService.query(
+                'SELECT id, timestamp, extra_json, source, note FROM sleep WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
         if (INSTANT_UNIQUE_TABLES.includes(table)) {
             const res = dbService.query(
                 `SELECT id FROM "${table}" WHERE timestamp = ? AND IFNULL(source, '') = ?`,
@@ -1397,6 +1535,37 @@ export class DataImporter {
 
         if (!options.demo && existing && existing.note !== null && existing.note !== '') {
             delete payload.note;
+        }
+
+        // Preserve attached sleep hypnogram `stages` in `extra_json` across subsequent `sleep.csv` re-imports
+        if (table === 'sleep' && existing) {
+            let priorExtraStr = existing.extra_json;
+            if (priorExtraStr === undefined) {
+                const rows = scope
+                    ? scope.queryAll('SELECT extra_json FROM sleep WHERE id = ?', [id])
+                    : dbService.query('SELECT extra_json FROM sleep WHERE id = ?', [id]);
+                priorExtraStr = rows.length > 0 ? rows[0].extra_json : null;
+            }
+            if (priorExtraStr && priorExtraStr.includes('"stages"')) {
+                try {
+                    const priorObj = JSON.parse(priorExtraStr);
+                    if (priorObj && Array.isArray(priorObj.stages) && priorObj.stages.length > 0) {
+                        let nextObj = {};
+                        if (payload.extra_json) {
+                            const parsedNext = JSON.parse(payload.extra_json);
+                            if (parsedNext && typeof parsedNext === 'object' && !Array.isArray(parsedNext)) {
+                                nextObj = parsedNext;
+                            }
+                        }
+                        if (!Array.isArray(nextObj.stages)) {
+                            nextObj.stages = priorObj.stages;
+                            payload.extra_json = JSON.stringify(nextObj);
+                        }
+                    }
+                } catch {
+                    // Leave payload.extra_json untouched if JSON parse fails
+                }
+            }
         }
 
         if (table === 'electricity_hourly' && existing && existing.source && payload.source) {

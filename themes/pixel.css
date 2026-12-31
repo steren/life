@@ -44,6 +44,11 @@
     --chart-yellow: #ffff00;
     --chart-orange: #ff9800;
 
+    --sleep-awake: #808080;
+    --sleep-rem: #88bbff;
+    --sleep-light: #3366ff;
+    --sleep-deep: #002288;
+
     /* Notes */
     --note-color: #D97706;
     --note-bg: #FEF3C7;
@@ -115,6 +120,11 @@
     --chart-magenta: #ff00ff;
     --chart-yellow: #ffff00;
     --chart-orange: #ff9800;
+
+    --sleep-awake: #999999;
+    --sleep-rem: #99ccff;
+    --sleep-light: #4488ff;
+    --sleep-deep: #1e44aa;
 
     --note-color: #F59E0B;
     --note-bg: #78350F;

@@ -127,6 +127,52 @@ function isDailyAggregateCsvShape(rows, context = {}) {
     return validChecked > 0;
 }
 
+function isSleepStateCsvShape(rows, context = {}) {
+    const first = rows[0];
+    if (!first || typeof first !== 'object') return false;
+    if (!('start' in first) || !('duration' in first) || !('value' in first)) return false;
+
+    const base = getBaseFilename(context).replace(/\.gz$/, '');
+    // Exclude other Withings `raw_*` waveform streams (e.g. raw_bed_snoring.csv, raw_bed_hr.csv)
+    if (base.startsWith('raw_') && !/sleep[-_]state/i.test(base)) {
+        return false;
+    }
+
+    const isKnownFilename = /sleep[-_]state/i.test(base);
+    const checkLimit = Math.min(rows.length, 15);
+    let validChecked = 0;
+    const nonZeroSleepStates = new Set();
+
+    for (let i = 0; i < checkLimit; i++) {
+        const r = rows[i];
+        if (!r || (!r.start && !r.duration && !r.value)) continue;
+        if (Number.isNaN(parseFlexibleTimestamp(r.start))) return false;
+
+        let durs;
+        let vals;
+        try {
+            durs = JSON.parse(r.duration);
+            vals = JSON.parse(r.value);
+        } catch {
+            return false;
+        }
+        if (!Array.isArray(durs) || !Array.isArray(vals) || durs.length === 0 || durs.length !== vals.length) {
+            return false;
+        }
+        for (let j = 0; j < vals.length; j++) {
+            const d = Number(durs[j]);
+            const v = Number(vals[j]);
+            if (!Number.isFinite(d) || d <= 0) return false;
+            if (v !== 0 && v !== 1 && v !== 2 && v !== 3) return false;
+            if (v > 0) nonZeroSleepStates.add(v);
+        }
+        validChecked++;
+    }
+
+    if (validChecked === 0) return false;
+    return isKnownFilename || nonZeroSleepStates.size >= 1;
+}
+
 function scoreSleepRecord(s) {
     let score = 0;
     if (s.average_heart_rate_bpm && s.average_heart_rate_bpm > 0) score += 1_000_000;
@@ -172,10 +218,11 @@ export class WithingsImporter extends BaseImporter {
         const isHeight = 'Height (m)' in first;
         const isWeight = 'Weight (kg)' in first || ('Weight (lb)' in first && ('Fat mass (lb)' in first || 'Comments' in first));
         const isSleep = 'light (s)' in first && 'deep (s)' in first;
+        const isSleepState = isSleepStateCsvShape(rows, context);
         const isTemp = 'value (°C)' in first || 'value (°F)' in first;
         const isDailyAggregate = isDailyAggregateCsvShape(rows, context);
 
-        return isActivity || isBP || isHeight || isWeight || isSleep || isTemp || isDailyAggregate;
+        return isActivity || isBP || isHeight || isWeight || isSleep || isSleepState || isTemp || isDailyAggregate;
     }
 
     static detectConfidence(rows, context = {}) {
@@ -187,6 +234,7 @@ export class WithingsImporter extends BaseImporter {
             ('Height (m)' in first) ||
             ('Weight (kg)' in first || 'Weight (lb)' in first) ||
             ('light (s)' in first && 'deep (s)' in first) ||
+            isSleepStateCsvShape(rows, context) ||
             ('value (°C)' in first || 'value (°F)' in first);
         if (isSpecific) return 92;
         const base = getBaseFilename(context);
@@ -454,7 +502,44 @@ export class WithingsImporter extends BaseImporter {
             return null;
         }
 
-        // 7. Body Temperature (°C or °F)
+        // 7. Sleep Stage Hypnogram Streams (raw_bed_sleep-state.csv, raw_tracker_sleep-state.csv)
+        if ('start' in row && 'duration' in row && 'value' in row && !('Activity type' in row) && !('light (s)' in row)) {
+            const base = getBaseFilename(context).replace(/\.gz$/, '');
+            if (base.startsWith('raw_') && !/sleep[-_]state/i.test(base)) return null;
+
+            const startTs = parseFlexibleTimestamp(row.start);
+            if (Number.isNaN(startTs)) return null;
+
+            let durations;
+            let values;
+            try {
+                durations = JSON.parse(row.duration);
+                values = JSON.parse(row.value);
+            } catch {
+                return null;
+            }
+            if (!Array.isArray(durations) || !Array.isArray(values) || durations.length === 0 || durations.length !== values.length) {
+                return null;
+            }
+            for (let i = 0; i < values.length; i++) {
+                const d = Number(durations[i]);
+                const v = Number(values[i]);
+                if (!Number.isFinite(d) || d <= 0 || (v !== 0 && v !== 1 && v !== 2 && v !== 3)) {
+                    return null;
+                }
+            }
+
+            return {
+                table: '_sleep_stage_chunks',
+                data: {
+                    start_sec: Math.round(startTs / 1000),
+                    durations,
+                    values
+                }
+            };
+        }
+
+        // 8. Body Temperature (°C or °F)
         if (('value (°C)' in row && row['value (°C)']) || ('value (°F)' in row && row['value (°F)'])) {
             const ts = parseFlexibleTimestamp(row.date ?? row.Date);
             if (Number.isNaN(ts)) return null;
@@ -484,6 +569,41 @@ export class WithingsImporter extends BaseImporter {
      * partial early sync fragments, keeping the richer/complete record while preserving notes.
      */
     static postProcess(itemsByTable) {
+        if (Array.isArray(itemsByTable._sleep_stage_chunks) && itemsByTable._sleep_stage_chunks.length > 0) {
+            const epochMap = new Map();
+            for (const chunk of itemsByTable._sleep_stage_chunks) {
+                let cursorSec = chunk.start_sec;
+                const durs = chunk.durations;
+                const vals = chunk.values;
+                for (let i = 0; i < vals.length; i++) {
+                    const d = Math.round(Number(durs[i]));
+                    const v = Number(vals[i]);
+                    if (d > 0 && (v === 0 || v === 1 || v === 2 || v === 3)) {
+                        epochMap.set(cursorSec, [d, v]);
+                        cursorSec += d;
+                    }
+                }
+            }
+            delete itemsByTable._sleep_stage_chunks;
+
+            const sortedStarts = Array.from(epochMap.keys()).sort((a, b) => a - b);
+            const runs = [];
+            for (let i = 0; i < sortedStarts.length; i++) {
+                const st = sortedStarts[i];
+                const [dur, val] = epochMap.get(st);
+                const prev = runs.length > 0 ? runs[runs.length - 1] : null;
+                if (prev && prev[2] === val && Math.abs((prev[0] + prev[1]) - st) <= 5) {
+                    prev[1] = Math.max(prev[1], (st + dur) - prev[0]);
+                } else {
+                    runs.push([st, dur, val]);
+                }
+            }
+
+            if (runs.length > 0) {
+                itemsByTable._sleep_stage_runs = [{ runs }];
+            }
+        }
+
         const sleeps = itemsByTable.sleep;
         if (!Array.isArray(sleeps) || sleeps.length <= 1) {
             return itemsByTable;

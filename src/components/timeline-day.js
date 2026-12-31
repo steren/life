@@ -4,6 +4,7 @@ import { parseLocalDate } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
 import { highlightSearchHtml, matchesSearchTokens, tokenizeSearchQuery } from '../utils/search.js';
+import { buildSleepNightBreakdownHtml } from '../utils/sleep-hypnogram.js';
 import { formatSemanticPlaceType } from '../services/data-repository.js';
 
 export class TimelineDay extends HTMLElement {
@@ -196,13 +197,6 @@ export class TimelineDay extends HTMLElement {
         });
 
         if (sleepDuration > 0) {
-            const formatPhase = (seconds) => {
-                if (!seconds) return '0h 0m';
-                const h = Math.floor(seconds / 3600);
-                const m = Math.floor((seconds % 3600) / 60);
-                return h > 0 ? `${h}h ${m}m` : `${m}m`;
-            };
-
             const formatTime = (ts, tzOffsetMinutes) => {
                 if (!ts) return '';
                 if (typeof tzOffsetMinutes === 'number' && !Number.isNaN(tzOffsetMinutes)) {
@@ -227,13 +221,8 @@ export class TimelineDay extends HTMLElement {
                 sub: sleepRange,
                 note: bestSleep.note || null,
                 linkId: `sleep-toggle-${date}`,
-                expandHtml: `<div class="stat-details-collapsible" id="sleep-toggle-${date}" hidden>
-                    <ul class="sleep-phases">
-                        <li>Deep: ${formatPhase(bestSleep.deep_seconds)}</li>
-                        <li>Light: ${formatPhase(bestSleep.light_seconds)}</li>
-                        <li>REM: ${formatPhase(bestSleep.rem_seconds)}</li>
-                        <li>Awake: ${formatPhase(bestSleep.awake_seconds)}</li>
-                    </ul>
+                expandHtml: `<div class="stat-details-collapsible sleep-details-collapsible" id="sleep-toggle-${date}" hidden>
+                    ${buildSleepNightBreakdownHtml(bestSleep)}
                 </div>`
             });
         }

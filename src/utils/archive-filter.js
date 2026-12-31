@@ -30,11 +30,13 @@ const IGNORED_PROVIDER_ARCHIVE_BASENAMES = new Set([
 ]);
 
 const WITHINGS_RAW_STREAM_RE = /^raw_(?:apnea|bed|core_body_temperature|elevation|heart_rate_variability|hr|import|location|pause|spo2|swim|tracker)_.*\.csv$/i;
+const WITHINGS_SLEEP_STATE_RE = /^raw_(?:bed|tracker)_sleep[-_]state\.csv$/i;
 
 /**
  * Filters archive or folder file entries to text-based data files (.csv, .json, .ics, .js,
  * `.csv.gz` / `.json.gz`, or extensionless exports like Tesla's `data`), skipping media/binary
- * assets, plain-text READMEs, and unimported high-frequency raw waveform streams.
+ * assets, plain-text READMEs, and unimported high-frequency raw waveform streams (while keeping
+ * `raw_bed_sleep-state.csv` and `raw_tracker_sleep-state.csv` for sleep hypnograms).
  */
 export function isSupportedArchiveEntry(entryName) {
     if (!entryName) return false;
@@ -51,7 +53,9 @@ export function isSupportedArchiveEntry(entryName) {
 
     const effectiveLowerBase = base.toLowerCase();
     if (IGNORED_PROVIDER_ARCHIVE_BASENAMES.has(effectiveLowerBase)) return false;
-    if (WITHINGS_RAW_STREAM_RE.test(effectiveLowerBase)) return false;
+    if (WITHINGS_RAW_STREAM_RE.test(effectiveLowerBase) && !WITHINGS_SLEEP_STATE_RE.test(effectiveLowerBase)) {
+        return false;
+    }
 
     const dotIdx = base.lastIndexOf('.');
     if (dotIdx === -1) {
@@ -65,9 +69,11 @@ function archiveEntryPriority(name) {
     const norm = String(name || '').replace(/\\/g, '/').toLowerCase();
     const base = norm.split('/').pop() || '';
     // Ensure primary daily steps create the `steps` row (and own `import_batch_id`)
-    // before auxiliary distance / active-calories aggregates enrich it.
-    if (base === 'aggregates_steps.csv') return 0;
+    // before auxiliary distance / active-calories aggregates enrich it, and ensure
+    // `sleep.csv` creates `sleep` rows before `raw_*_sleep-state.csv` attaches hypnograms.
+    if (base === 'aggregates_steps.csv' || base === 'sleep.csv') return 0;
     if (base === 'aggregates_distance.csv' || base === 'aggregates_calories_earned.csv') return 2;
+    if (WITHINGS_SLEEP_STATE_RE.test(base.replace(/\.gz$/, ''))) return 2;
     // Import location-bearing providers (Google Timeline, PG&E with service Address preamble)
     // before locationless energy/water exports (Tesla, Flume) so the latest-location heuristic
     // resolves immediately in a single pass.
