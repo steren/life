@@ -317,6 +317,22 @@ textarea:user-invalid {
     border-color: var(--chart-red);
 }
 
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+    opacity: 0.72;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+    opacity: 1;
+}
+
+[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
+[data-theme="dark"] input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+    filter: invert(1);
+}
+
 /* Select dropdowns: vertically centered trigger & themed picker menu via modern
    `appearance: base-select`, with a clean CSS chevron fallback for other engines. */
 select,
@@ -3074,49 +3090,163 @@ chart-card canvas {
     height: 400px;
 }
 
-/* Quick Date Range Presets & Header Controls */
-.date-controls-wrapper {
+/* Header Date Range Trigger & Anchored Dropdown Popover */
+date-range-picker {
     display: inline-flex;
     align-items: center;
-    gap: 0.45rem;
+}
+
+#global-date-picker .date-picker-trigger {
+    anchor-name: --date-picker-trigger;
+}
+
+.date-picker-trigger {
+    gap: 0.4rem;
+    padding: 0 0.65rem;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 
-.date-input-label {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-size: 0.8rem;
-}
-
-.date-range-sep {
-    display: none;
+.date-trigger-icon {
+    width: 1rem;
+    height: 1rem;
     color: var(--text-muted);
-    font-size: 0.85rem;
+    flex-shrink: 0;
 }
 
-.date-presets {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    margin-right: 0.25rem;
+.date-trigger-caret {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-left: 0.1rem;
+}
+
+.date-range-popover {
+    position: fixed;
+    inset: auto 1rem auto auto;
+    top: calc(var(--header-height) + 4px);
+    margin: 0;
+    width: min(376px, calc(100vw - 1.5rem));
+    padding: 0.6rem;
+    background: var(--card-bg);
+    color: var(--text-color);
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-pop);
+}
+
+@supports (anchor-name: --date-picker-trigger) {
+    .date-range-popover {
+        position-anchor: --date-picker-trigger;
+        top: calc(anchor(bottom) + 6px);
+        right: anchor(right);
+    }
+}
+
+.date-range-popover:popover-open {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+}
+
+.date-range-popover::backdrop {
+    background: transparent;
+}
+
+.date-preset-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
 }
 
 .date-preset-btn {
-    height: calc(var(--control-height) - 6px);
-    padding: 0 0.45rem;
-    border: var(--border-width) solid var(--border-color);
+    appearance: none;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+    padding: 0.48rem 0.65rem;
+    border: var(--border-width) solid transparent;
     border-radius: var(--radius);
-    background: var(--card-bg);
+    background: transparent;
     color: var(--text-color);
     font-family: var(--font-ui);
-    font-size: 0.72rem;
-    font-weight: var(--weight-strong);
+    font-size: 0.84rem;
+    text-align: left;
     cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 .date-preset-btn:hover {
     background: var(--hover-surface);
+}
+
+.date-preset-btn.is-active {
+    background: var(--nav-active-bg);
+    color: var(--nav-active-text);
+    border-color: var(--primary-color);
+}
+
+.date-preset-name {
+    font-weight: var(--weight-strong);
+    white-space: nowrap;
+}
+
+.date-preset-btn.is-active .date-preset-name {
+    font-weight: var(--weight-heading);
+}
+
+.date-preset-range {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.date-preset-btn.is-active .date-preset-range {
+    color: var(--text-muted);
+}
+
+.date-custom-section {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.55rem 0.65rem 0.35rem;
+    border-top: 1px solid var(--hairline-color);
+    border-radius: var(--radius);
+}
+
+.date-custom-heading {
+    font-size: 0.84rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-color);
+}
+
+.date-custom-section.is-active .date-custom-heading {
+    font-weight: var(--weight-heading);
+    color: var(--secondary-color);
+}
+
+.date-custom-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+}
+
+.date-custom-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.74rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+}
+
+.date-custom-field input[type="date"] {
+    width: 100%;
+    padding: 0 0.45rem;
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
 }
 
 .checkbox-label {
@@ -3704,7 +3834,7 @@ input[type="search"].search-dialog-input:focus-visible {
     }
 }
 
-@media (max-width: 1380px) {
+@media (max-width: 1220px) {
     .app-header {
         padding: 0 0.65rem;
         gap: 0.45rem;
@@ -3735,28 +3865,11 @@ input[type="search"].search-dialog-input:focus-visible {
         gap: 0.45rem;
     }
 
-    .date-label-text {
-        display: none;
-    }
-
-    .date-range-sep {
-        display: inline;
-    }
-
-    .date-controls-wrapper {
-        gap: 0.3rem;
-    }
-
-    .date-controls-wrapper .date-input {
+    .date-picker-trigger {
         height: 32px;
         min-height: 32px;
-        padding: 0 0.45rem;
-        font-size: 0.8rem;
-    }
-
-    .date-preset-btn {
-        height: 32px;
-        padding: 0 0.4rem;
+        padding: 0 0.55rem;
+        font-size: 0.78rem;
     }
 
     .header-right .icon-btn {

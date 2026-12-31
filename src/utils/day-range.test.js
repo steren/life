@@ -10,6 +10,10 @@ import {
     shiftLocalDays,
     parseLocalDate
 } from './day-range.js';
+import {
+    computeDatePresetRange,
+    detectActiveDatePreset
+} from '../components/date-range-picker/date-range-picker.js';
 
 test('dayStartTs and dayEndTs bound the local calendar day', () => {
     assert.strictEqual(dayStartTs('2026-02-17'), new Date(2026, 1, 17, 0, 0, 0, 0).getTime());
@@ -121,4 +125,26 @@ test('formatLocalDate and formatLocalDateTime always render YYYY-MM-DD dates', (
     assert.strictEqual(formatLocalDateTime(midnightTs, { omitMidnight: false }), '2025-10-15 00:00');
     assert.strictEqual(formatLocalDateTime(minuteTs), '2025-10-15 14:05');
     assert.strictEqual(formatLocalDateTime(secondTs), '2025-10-15 14:05:09');
+});
+
+test('computeDatePresetRange and detectActiveDatePreset handle 30d, 1y, 5y, all, and custom', () => {
+    const bounds = { dataMinDate: '2021-04-10', dataMaxDate: '2026-02-15' };
+
+    const r30 = computeDatePresetRange('30d', bounds);
+    assert.deepStrictEqual(r30, { startDate: '2026-01-16', endDate: '2026-02-15' });
+    assert.strictEqual(detectActiveDatePreset(r30.startDate, r30.endDate, bounds), '30d');
+
+    const r1y = computeDatePresetRange('1y', bounds);
+    assert.deepStrictEqual(r1y, { startDate: '2025-02-15', endDate: '2026-02-15' });
+    assert.strictEqual(detectActiveDatePreset(r1y.startDate, r1y.endDate, bounds), '1y');
+
+    const r5y = computeDatePresetRange('5y', bounds);
+    assert.deepStrictEqual(r5y, { startDate: '2021-02-15', endDate: '2026-02-15' });
+    assert.strictEqual(detectActiveDatePreset(r5y.startDate, r5y.endDate, bounds), '5y');
+
+    const rAll = computeDatePresetRange('all', bounds);
+    assert.deepStrictEqual(rAll, { startDate: '2021-04-10', endDate: '2026-02-15' });
+    assert.strictEqual(detectActiveDatePreset(rAll.startDate, rAll.endDate, bounds), 'all');
+
+    assert.strictEqual(detectActiveDatePreset('2025-06-01', '2025-09-30', bounds), 'custom');
 });
