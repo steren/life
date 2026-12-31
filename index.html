@@ -151,11 +151,17 @@
     <template id="timeline-view-template">
         <div class="loading-overlay hidden" role="status" aria-live="polite">Loading...</div>
         <div class="timeline-controls">
+            <div class="timeline-zoom-control" role="group" aria-label="Timeline zoom">
+                <button type="button" class="timeline-zoom-btn" data-zoom-dir="out"
+                    title="Zoom out (−)" aria-label="Zoom out timeline">−</button>
+                <button type="button" class="timeline-zoom-btn" data-zoom-dir="in"
+                    title="Zoom in (+)" aria-label="Zoom in timeline">+</button>
+            </div>
             <search class="inline-search timeline-search-bar">
                 <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
                 <input type="search" id="timeline-search-input" class="inline-search-input"
-                    placeholder="Filter timeline days (places, events, dives, food, music, notes…)"
-                    aria-label="Filter timeline days" autocomplete="off" spellcheck="false">
+                    placeholder="Filter timeline (places, events, dives, food, music, notes…)"
+                    aria-label="Filter timeline" autocomplete="off" spellcheck="false">
             </search>
             <!-- Global date picker used -->
             <span id="timeline-stats"></span>
@@ -163,6 +169,7 @@
         <div id="timeline-content" class="timeline-content"></div>
         <div id="timeline-scale"></div>
         <div id="timeline-date-indicator"></div>
+        <div id="timeline-hover-tip" class="timeline-hover-tip" aria-hidden="true"></div>
     </template>
 
     <template id="health-view-template">

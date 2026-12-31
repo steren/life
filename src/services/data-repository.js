@@ -1361,6 +1361,474 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
     return Array.from(days).sort().reverse();
 }
 
+let _timelineBoundsCache = null;
+let _timelineRollupsCache = null;
+
+function _getTimelineCacheToken() {
+    const driver = dbService.driver;
+    if (!driver) return null;
+    const tz = typeof Intl !== 'undefined' ? (Intl.DateTimeFormat().resolvedOptions().timeZone || '') : '';
+    return {
+        driver,
+        mutationVersion: driver.mutationVersion || 0,
+        tz
+    };
+}
+
+function _matchesTimelineCacheToken(cached, token) {
+    return Boolean(
+        cached &&
+        token &&
+        cached.driver === token.driver &&
+        cached.mutationVersion === token.mutationVersion &&
+        cached.tz === token.tz
+    );
+}
+
+/**
+ * Returns the earliest and latest local calendar dates ('YYYY-MM-DD') across the
+ * Timeline-feeding tables so All-Time Timeline view spans every recorded life event
+ * (including multi-day `place_visits` and recurring `calendar_events`).
+ */
+export function getTimelineDataBounds(sources = []) {
+    const tables = new Set(getTables());
+    if (!dbService.driver || tables.size === 0) return null;
+
+    const token = _getTimelineCacheToken();
+    const sourcesKey = sources.map(s => (typeof s === 'string' ? s : `${s.table}:${s.where || ''}`)).join('|');
+    if (_matchesTimelineCacheToken(_timelineBoundsCache, token) && _timelineBoundsCache.sourcesKey === sourcesKey) {
+        return _timelineBoundsCache.bounds;
+    }
+
+    let minTs = Infinity;
+    let maxTs = -Infinity;
+
+    for (const source of sources) {
+        const { table, where } = typeof source === 'string' ? { table: source } : source;
+        if (!tables.has(table)) continue;
+
+        try {
+            if (tableHasColumn(table, 'timestamp')) {
+                const maxExpr = tableHasColumn(table, 'end_timestamp')
+                    ? 'MAX(COALESCE(end_timestamp, timestamp))'
+                    : 'MAX(timestamp)';
+                const whereSql = where ? ` WHERE ${where}` : '';
+                const res = dbService.query(
+                    `SELECT MIN(timestamp) AS min_ts, ${maxExpr} AS max_ts FROM "${table}"${whereSql}`
+                );
+                if (res.length > 0 && res[0].min_ts !== null && res[0].max_ts !== null) {
+                    minTs = Math.min(minTs, Number(res[0].min_ts));
+                    maxTs = Math.max(maxTs, Number(res[0].max_ts));
+                }
+            } else if (tableHasColumn(table, 'date')) {
+                const whereSql = where ? ` WHERE ${where}` : '';
+                const res = dbService.query(
+                    `SELECT MIN(date) AS min_d, MAX(date) AS max_d FROM "${table}"${whereSql}`
+                );
+                if (res.length > 0 && res[0].min_d && res[0].max_d) {
+                    minTs = Math.min(minTs, localNoonTs(res[0].min_d));
+                    maxTs = Math.max(maxTs, localNoonTs(res[0].max_d));
+                }
+            }
+        } catch (e) {
+            console.warn(`Could not read timeline bounds for ${table}`, e);
+        }
+    }
+
+    if (!Number.isFinite(minTs) || !Number.isFinite(maxTs)) {
+        return getDataDateBounds();
+    }
+
+    // If recurring calendar rules exist without an upper bound beyond maxTs, extend up to today if recurring templates started earlier
+    if (tables.has('calendar_events') && tableHasColumn('calendar_events', 'rrule')) {
+        const hasRecur = dbService.query(
+            "SELECT COUNT(*) AS c FROM calendar_events WHERE rrule IS NOT NULL AND rrule != '' AND COALESCE(status, '') != 'CANCELLED'"
+        )[0]?.c > 0;
+        if (hasRecur) {
+            const nowTs = Date.now();
+            if (minTs <= nowTs && maxTs < nowTs) {
+                const occs = getCalendarEventsInRange(maxTs, nowTs, 'DESC');
+                if (occs.length > 0) {
+                    maxTs = Math.max(maxTs, occs[0].timestamp);
+                }
+            }
+        }
+    }
+
+    const bounds = {
+        minTimestamp: minTs,
+        maxTimestamp: maxTs,
+        minDate: formatLocalDate(minTs),
+        maxDate: formatLocalDate(maxTs)
+    };
+    if (token) {
+        _timelineBoundsCache = { ...token, sourcesKey, bounds };
+    }
+    return bounds;
+}
+
+/**
+ * Aggregates all Timeline-feeding tables into lightweight per-day rollup records inside `[startTs, endTs]`.
+ *
+ * Performance optimizations for multi-decade archives:
+ * - `location` uses an `O(D log N)` B-tree day skip-scan over `idx_location_timestamp` plus a sparse
+ *   query on `note IS NOT NULL`, avoiding scanning millions of intra-day GPS points.
+ * - `music` and `nutrition_servings` are grouped inside SQLite into 15-minute buckets (`900000` ms —
+ *   exact across every IANA timezone offset, including `:30` and `:45` zones).
+ * - Results are cached in memory keyed by `(dbService.driver, mutationVersion, timezone)` so switching
+ *   between Timeline zoom levels (`Days`, `Monthly`, `Yearly`, `All-Time`) is `O(1)` without re-querying SQLite.
+ *
+ * @param {number} startTs
+ * @param {number} endTs
+ * @returns {Map<string, object>} Map of `'YYYY-MM-DD'` -> daily summary object
+ */
+export function getTimelineDailyRollups(startTs, endTs) {
+    const dayMap = new Map();
+    const tables = new Set(getTables());
+    if (!dbService.driver || tables.size === 0 || !(endTs >= startTs)) {
+        return dayMap;
+    }
+
+    const startDay = toDayKey(startTs);
+    const endDay = toDayKey(endTs);
+    const token = _getTimelineCacheToken();
+    if (
+        _matchesTimelineCacheToken(_timelineRollupsCache, token) &&
+        startTs >= _timelineRollupsCache.startTs &&
+        endTs <= _timelineRollupsCache.endTs
+    ) {
+        if (startTs === _timelineRollupsCache.startTs && endTs === _timelineRollupsCache.endTs) {
+            return _timelineRollupsCache.dayMap;
+        }
+        for (const [dk, rec] of _timelineRollupsCache.dayMap.entries()) {
+            if (dk >= startDay && dk <= endDay) {
+                dayMap.set(dk, rec);
+            }
+        }
+        return dayMap;
+    }
+    const slotExpr = '(CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END)';
+
+    const ensureDay = (dayKey) => {
+        if (!dayKey || dayKey < startDay || dayKey > endDay) return null;
+        let rec = dayMap.get(dayKey);
+        if (!rec) {
+            rec = {
+                date: dayKey,
+                steps: 0,
+                stepDistanceMeters: 0,
+                sleepHours: null,
+                weightKg: null,
+                caloriesKcal: null,
+                servingsCount: 0,
+                servingsKcal: 0,
+                workouts: [],
+                dives: [],
+                places: [],
+                _placeSeen: new Set(),
+                calendarTitles: [],
+                calendarCount: 0,
+                musicTracks: 0,
+                musicDurationMs: 0,
+                postsCount: 0,
+                postSnippets: [],
+                locationPoints: 0,
+                notes: [],
+                _noteSeen: new Set()
+            };
+            dayMap.set(dayKey, rec);
+        }
+        return rec;
+    };
+
+    const addNote = (rec, rawNote) => {
+        if (!rec || !rawNote) return;
+        const clean = String(rawNote).trim().replace(/\s+/g, ' ');
+        if (!clean || rec._noteSeen.has(clean)) return;
+        rec._noteSeen.add(clean);
+        rec.notes.push(clean);
+    };
+
+    const addPlace = (rec, rawLabel) => {
+        if (!rec || !rawLabel) return;
+        const clean = String(rawLabel).trim().replace(/\s+/g, ' ');
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (rec._placeSeen.has(key)) return;
+        rec._placeSeen.add(key);
+        rec.places.push(clean);
+    };
+
+    // 1. Steps (daily table)
+    if (tables.has('steps')) {
+        const rows = dbService.query(
+            `SELECT date,
+                    SUM(COALESCE(count, 0)) AS total_steps,
+                    SUM(COALESCE(distance_meters, 0)) AS total_dist,
+                    GROUP_CONCAT(CASE WHEN note IS NOT NULL AND TRIM(note) != '' THEN note END, '\n') AS notes_blob
+             FROM steps
+             WHERE date >= ? AND date <= ? AND count > 0
+             GROUP BY date`,
+            [startDay, endDay]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(r.date);
+            if (!rec) continue;
+            rec.steps += Number(r.total_steps || 0);
+            rec.stepDistanceMeters += Number(r.total_dist || 0);
+            if (r.notes_blob) {
+                r.notes_blob.split('\n').forEach(n => addNote(rec, n));
+            }
+        }
+    }
+
+    // 2. Workouts (`activities`, excluding Walking & Daily Aggregate)
+    if (tables.has('activities')) {
+        const rows = dbService.query(
+            `SELECT timestamp, end_timestamp, type, distance_meters, calories_kcal, note
+             FROM activities
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND type IS NOT NULL AND type != 'Walking' AND type != 'Daily Aggregate'
+             ORDER BY timestamp ASC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            const durationMinutes = (r.end_timestamp && r.end_timestamp > r.timestamp)
+                ? Math.round((r.end_timestamp - r.timestamp) / 60000)
+                : null;
+            rec.workouts.push({
+                type: r.type,
+                icon: resolveActivityIcon(r.type),
+                distanceMeters: Number(r.distance_meters || 0),
+                durationMinutes,
+                caloriesKcal: Number(r.calories_kcal || 0)
+            });
+            addNote(rec, r.note);
+        }
+    }
+
+    // 3. Scuba Dives
+    if (tables.has('dives')) {
+        const rows = dbService.query(
+            `SELECT timestamp, dive_number, spot, city, country, max_depth_meters, duration_minutes, note
+             FROM dives
+             WHERE timestamp >= ? AND timestamp <= ?
+             ORDER BY timestamp ASC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            rec.dives.push({
+                diveNumber: r.dive_number ?? null,
+                spot: r.spot || '',
+                city: r.city || '',
+                country: r.country || '',
+                maxDepthMeters: r.max_depth_meters != null ? Number(r.max_depth_meters) : null,
+                durationMinutes: r.duration_minutes != null ? Number(r.duration_minutes) : null
+            });
+            addNote(rec, r.note);
+        }
+    }
+
+    // 4. Place Visits (including multi-day stays)
+    if (tables.has('place_visits')) {
+        const visits = getPlaceVisitsInRange(startTs, endTs, 'ASC');
+        for (const v of visits) {
+            const label = v.name || v.address || formatSemanticPlaceType(v.semantic_type) || '';
+            for (const d of expandPlaceVisitDays(v, startTs, endTs)) {
+                const rec = ensureDay(d);
+                if (!rec) continue;
+                addPlace(rec, label);
+                addNote(rec, v.note);
+            }
+        }
+    }
+
+    // 5. Location GPS points: O(D log N) B-tree day skip-scan + sparse noted-ping lookup
+    if (tables.has('location')) {
+        const scope = dbService.createStatementScope({ readOnly: true });
+        try {
+            const skipSql = 'SELECT timestamp FROM location WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC LIMIT 1';
+            let cursor = startTs;
+            while (cursor <= endTs) {
+                const found = scope.queryAll(skipSql, [cursor, endTs]);
+                if (found.length === 0 || found[0].timestamp == null) break;
+                const foundTs = Number(found[0].timestamp);
+                const rec = ensureDay(toDayKey(foundTs));
+                if (rec && rec.locationPoints === 0) {
+                    rec.locationPoints = 1;
+                }
+                const nextDayStart = shiftLocalDays(foundTs, 1);
+                cursor = nextDayStart > foundTs ? nextDayStart : foundTs + 1;
+            }
+            const noteRows = scope.queryAll(
+                "SELECT timestamp, note FROM location WHERE timestamp >= ? AND timestamp <= ? AND note IS NOT NULL AND note != ''",
+                [startTs, endTs]
+            );
+            for (const nr of noteRows) {
+                const rec = ensureDay(toDayKey(Number(nr.timestamp)));
+                if (rec) {
+                    rec.locationPoints = Math.max(1, rec.locationPoints);
+                    addNote(rec, nr.note);
+                }
+            }
+        } finally {
+            scope.close();
+        }
+    }
+
+    // 6. Sleep (max session duration per wake-up day)
+    if (tables.has('sleep')) {
+        const rows = dbService.query(
+            `SELECT timestamp, duration_hours, note
+             FROM sleep
+             WHERE timestamp >= ? AND timestamp <= ? AND duration_hours > 0`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            const dur = Number(r.duration_hours || 0);
+            if (dur > 0 && (rec.sleepHours === null || dur > rec.sleepHours)) {
+                rec.sleepHours = dur;
+            }
+            addNote(rec, r.note);
+        }
+    }
+
+    // 7. Weight (latest measurement of the day)
+    if (tables.has('weight')) {
+        const rows = dbService.query(
+            `SELECT timestamp, weight_kg, note
+             FROM weight
+             WHERE timestamp >= ? AND timestamp <= ? AND weight_kg > 0
+             ORDER BY timestamp DESC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            if (rec.weightKg === null) {
+                rec.weightKg = Number(r.weight_kg);
+            }
+            addNote(rec, r.note);
+        }
+    }
+
+    // 8. Nutrition (`nutrition_daily` + 15-min bucketed `nutrition_servings`)
+    if (tables.has('nutrition_daily')) {
+        const rows = dbService.query(
+            `SELECT date,
+                    MAX(energy_kcal) AS kcal,
+                    MAX(CASE WHEN note IS NOT NULL AND TRIM(note) != '' THEN note ELSE NULL END) AS sample_note
+             FROM nutrition_daily
+             WHERE date >= ? AND date <= ? AND energy_kcal > 0
+             GROUP BY date`,
+            [startDay, endDay]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(r.date);
+            if (!rec) continue;
+            if (r.kcal > 0) rec.caloriesKcal = Math.round(Number(r.kcal));
+            addNote(rec, r.sample_note);
+        }
+    }
+
+    if (tables.has('nutrition_servings')) {
+        const rows = dbService.query(
+            `SELECT ${slotExpr} AS slot_ts,
+                    COUNT(*) AS item_count,
+                    SUM(COALESCE(energy_kcal, 0)) AS sum_kcal,
+                    MAX(CASE WHEN note IS NOT NULL AND TRIM(note) != '' THEN note ELSE NULL END) AS sample_note
+             FROM nutrition_servings
+             WHERE timestamp >= ? AND timestamp <= ?
+             GROUP BY slot_ts`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(Number(r.slot_ts)));
+            if (!rec) continue;
+            rec.servingsCount += Number(r.item_count || 0);
+            rec.servingsKcal += Number(r.sum_kcal || 0);
+            addNote(rec, r.sample_note);
+        }
+    }
+
+    // 9. Music & Podcasts (15-min bucketed in SQLite)
+    if (tables.has('music')) {
+        const rows = dbService.query(
+            `SELECT ${slotExpr} AS slot_ts,
+                    COUNT(*) AS play_count,
+                    SUM(COALESCE(duration_ms, 0)) AS sum_ms,
+                    MAX(CASE WHEN note IS NOT NULL AND TRIM(note) != '' THEN note ELSE NULL END) AS sample_note
+             FROM music
+             WHERE timestamp >= ? AND timestamp <= ?
+             GROUP BY slot_ts`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(Number(r.slot_ts)));
+            if (!rec) continue;
+            rec.musicTracks += Number(r.play_count || 0);
+            rec.musicDurationMs += Number(r.sum_ms || 0);
+            addNote(rec, r.sample_note);
+        }
+    }
+
+    // 10. Calendar Events (including dynamically expanded RRULE recurrences)
+    if (tables.has('calendar_events')) {
+        const occurrences = getCalendarEventsInRange(startTs, endTs, 'ASC');
+        for (const ev of occurrences) {
+            const rec = ensureDay(toDayKey(ev.timestamp));
+            if (!rec) continue;
+            rec.calendarCount++;
+            const title = String(ev.title || '(Busy)').trim();
+            if (title && !rec.calendarTitles.includes(title) && rec.calendarTitles.length < 4) {
+                rec.calendarTitles.push(title);
+            }
+            addNote(rec, ev.note);
+        }
+    }
+
+    // 11. Social Posts
+    if (tables.has('posts')) {
+        const rows = dbService.query(
+            `SELECT timestamp, text, note
+             FROM posts
+             WHERE timestamp >= ? AND timestamp <= ?
+             ORDER BY timestamp ASC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            rec.postsCount++;
+            if (r.text && rec.postSnippets.length < 2) {
+                const clean = String(r.text).trim().replace(/\s+/g, ' ');
+                if (clean) rec.postSnippets.push(clean.length > 44 ? `${clean.slice(0, 43)}…` : clean);
+            }
+            addNote(rec, r.note);
+        }
+    }
+
+    // Finalize temporary sets and fallback serving calories
+    for (const rec of dayMap.values()) {
+        if (rec.caloriesKcal === null && rec.servingsKcal > 0) {
+            rec.caloriesKcal = Math.round(rec.servingsKcal);
+        }
+        delete rec._placeSeen;
+        delete rec._noteSeen;
+    }
+
+    if (token) {
+        _timelineRollupsCache = { ...token, startTs, endTs, dayMap };
+    }
+    return dayMap;
+}
+
 const NOTE_EXTRA_SOURCES = [
     { table: 'location', label: 'Location Note', icon: 'place', targetView: 'timeline', hasCoords: true },
     { table: 'steps', label: 'Steps Note', icon: 'steps', targetView: 'timeline', isDateTable: true },

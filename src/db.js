@@ -102,6 +102,7 @@ function normalizeSqlParams(params) {
 class SqlJsDriver {
     constructor(db) {
         this.db = db;
+        this.mutationVersion = 0;
     }
 
     queryAll(sql, params = []) {
@@ -133,6 +134,7 @@ class SqlJsDriver {
     }
 
     run(sql, params = []) {
+        this.mutationVersion++;
         if (params.length > 0) {
             const bound = normalizeSqlParams(params);
             const stmt = this.db.prepare(sql);
@@ -151,6 +153,7 @@ class SqlJsDriver {
      * Call `scope.close()` in a `finally` block to free all compiled WASM statements.
      */
     createStatementScope() {
+        const driver = this;
         const db = this.db;
         const stmts = new Map();
         let rowIdStmt = null;
@@ -166,6 +169,7 @@ class SqlJsDriver {
 
         return {
             run(sql, params = []) {
+                driver.mutationVersion++;
                 const stmt = getStmt(sql);
                 const bound = normalizeSqlParams(params);
                 try {
@@ -832,6 +836,7 @@ class DatabaseService {
 
         const indexes = [
             `CREATE INDEX IF NOT EXISTS idx_location_timestamp ON location (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_location_noted_ts ON location (timestamp) WHERE note IS NOT NULL AND note != ''`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_location_unique ON location (timestamp, lat, lng, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_place_visits_timestamp ON place_visits (timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_place_visits_end_timestamp ON place_visits (end_timestamp)`,

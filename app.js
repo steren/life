@@ -750,23 +750,43 @@ function applyTheme(theme) {
     }
 }
 
+function parseHashRoute(hashStr = window.location.hash) {
+    const raw = String(hashStr || '#/map').replace(/^#/, '');
+    const qIdx = raw.indexOf('?');
+    const pathPart = qIdx === -1 ? raw : raw.slice(0, qIdx);
+    const queryPart = qIdx === -1 ? '' : raw.slice(qIdx + 1);
+    const parts = pathPart.split('/').filter(Boolean);
+    return {
+        parts,
+        viewName: parts[0] || null,
+        subViewName: parts[1] || null,
+        restParts: parts.slice(2),
+        queryPart
+    };
+}
+
+function syncCurrentSubViewFromHash() {
+    if (!state.currentViewInstance || typeof state.currentViewInstance.loadSubView !== 'function') {
+        return;
+    }
+    const { viewName, subViewName, restParts, queryPart } = parseHashRoute(window.location.hash);
+    if (viewName && viewName === state.currentView) {
+        state.currentViewInstance.loadSubView(subViewName, restParts, queryPart);
+    }
+}
+
 async function handleRouting() {
-    const hash = window.location.hash || '#/map';
-    // Format: #/viewName/subViewName
-    const parts = hash.slice(1).split('/').filter(p => p);
+    const { parts, viewName, subViewName, restParts, queryPart } = parseHashRoute(window.location.hash);
 
     // Default to map if empty
-    if (parts.length === 0) {
+    if (parts.length === 0 || !viewName) {
         window.location.hash = '#/map';
         return;
     }
 
-    const viewName = parts[0];
-    const subViewName = parts[1] || null;
-
-    if (state.currentView !== viewName) {
-        await renderView(viewName);
+    if (state.currentView !== viewName || (!state.currentViewInstance && state.isDbLoaded)) {
         state.currentView = viewName;
+        await renderView(viewName);
     }
 
     // Update Nav Activity
@@ -781,10 +801,9 @@ async function handleRouting() {
         }
     });
 
-    // Handle Subview
+    // Handle Subview (including multi-segment targets like #/timeline/year/2025 or #/timeline/day/2025-08-18)
     if (state.currentViewInstance && typeof state.currentViewInstance.loadSubView === 'function') {
-        // If subview is null, the view might have a default
-        state.currentViewInstance.loadSubView(subViewName);
+        state.currentViewInstance.loadSubView(subViewName, restParts, queryPart);
     }
 }
 
@@ -826,10 +845,10 @@ function ensureDateInActiveRange(dateStr) {
 }
 
 async function navigateToRoute(routePath) {
-    const parts = String(routePath || 'map').replace(/^#?\/?/, '').split('/').filter(Boolean);
+    const cleanInput = String(routePath || 'map').replace(/^#?\/?/, '');
+    const { parts, subViewName, restParts, queryPart } = parseHashRoute(`#/${cleanInput}`);
     const viewName = parts[0] || 'map';
-    const subViewName = parts[1] || null;
-    const targetHash = `#/${parts.join('/')}`;
+    const targetHash = `#/${parts.join('/')}${queryPart ? `?${queryPart}` : ''}`;
 
     if (state.currentView !== viewName || !state.currentViewInstance) {
         state.currentView = viewName;
@@ -852,7 +871,7 @@ async function navigateToRoute(routePath) {
     });
 
     if (state.currentViewInstance && typeof state.currentViewInstance.loadSubView === 'function') {
-        state.currentViewInstance.loadSubView(subViewName);
+        state.currentViewInstance.loadSubView(subViewName, restParts, queryPart);
     }
 }
 
@@ -895,9 +914,10 @@ async function navigateToSearchResult({ item, action, query } = {}) {
         return;
     }
 
-    await navigateToRoute('timeline');
+    const timelineRoute = item.date ? `timeline/day/${item.date}` : 'timeline';
+    await navigateToRoute(timelineRoute);
     if (item.date && state.currentViewInstance && typeof state.currentViewInstance.focusDate === 'function') {
-        await state.currentViewInstance.focusDate(item.date, { highlightQuery: query || '' });
+        await state.currentViewInstance.focusDate(item.date, { highlightQuery: query || '', updateHash: false });
     }
 }
 
@@ -1165,8 +1185,9 @@ async function loadDatabase(file, { isDemo = false } = {}) {
             }
         }
 
-        // Refresh current view
+        // Refresh current view and apply any sub-route from URL hash
         await renderView(state.currentView);
+        syncCurrentSubViewFromHash();
 
     } catch (err) {
         console.error('Failed to load database:', err);
@@ -1211,6 +1232,7 @@ async function recoverWorkingDraft() {
             }
         }
         await renderView(state.currentView);
+        syncCurrentSubViewFromHash();
     } catch (err) {
         console.error('Failed to recover working draft:', err);
         await clearOpfsWorkingDraft();
