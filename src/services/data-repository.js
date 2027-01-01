@@ -475,30 +475,7 @@ export function getTransactions({ account = '', category, search = '', startDate
     return rows;
 }
 
-export function getTransactionsPage({
-    account = '',
-    category = '',
-    search = '',
-    startDate,
-    endDate,
-    page = 1,
-    pageSize = 50
-} = {}) {
-    const tables = getTables();
-    if (!tables.includes('transactions')) {
-        return {
-            rows: [],
-            totalRows: 0,
-            allTimeRows: 0,
-            allTimeMinDate: null,
-            allTimeMaxDate: null,
-            page: 1,
-            pageCount: 1,
-            offset: 0,
-            netByCurrency: []
-        };
-    }
-
+function _buildTransactionsFilter({ account = '', category = '', search = '', startDate, endDate } = {}) {
     const nonDateParams = [];
     const nonDateConditions = [];
 
@@ -544,6 +521,64 @@ export function getTransactionsPage({
     }
 
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    return { where, params, nonDateConditions, nonDateParams, hasDateFilter };
+}
+
+/**
+ * Fetches a `[offset, offset + limit)` slice of transactions matching the active window and filters
+ * without re-running summary/all-time aggregate queries, used by virtualized scrolling in FinanceView.
+ */
+export function getTransactionsSlice({
+    account = '',
+    category = '',
+    search = '',
+    startDate,
+    endDate,
+    offset = 0,
+    limit = 200
+} = {}) {
+    const tables = getTables();
+    if (!tables.includes('transactions')) return [];
+
+    const { where, params } = _buildTransactionsFilter({ account, category, search, startDate, endDate });
+    return dbService.query(
+        `SELECT * FROM transactions${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+        [...params, Math.max(1, limit), Math.max(0, offset)]
+    );
+}
+
+export function getTransactionsPage({
+    account = '',
+    category = '',
+    search = '',
+    startDate,
+    endDate,
+    page = 1,
+    pageSize = 50
+} = {}) {
+    const tables = getTables();
+    if (!tables.includes('transactions')) {
+        return {
+            rows: [],
+            totalRows: 0,
+            allTimeRows: 0,
+            allTimeMinDate: null,
+            allTimeMaxDate: null,
+            page: 1,
+            pageCount: 1,
+            offset: 0,
+            netByCurrency: []
+        };
+    }
+
+    const {
+        where,
+        params,
+        nonDateConditions,
+        nonDateParams,
+        hasDateFilter
+    } = _buildTransactionsFilter({ account, category, search, startDate, endDate });
+
     const summaryRows = dbService.query(
         `SELECT COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
                 COUNT(*) AS count,

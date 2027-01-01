@@ -6,7 +6,15 @@ import { minorUnitsToMajor } from '../utils/currency.js';
 import { escapeHtml } from '../utils/html.js';
 import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
 
-const TX_PAGE_SIZE = 50;
+// Virtualization thresholds expressed in multiples of the live scroll-container height
+// (screenfuls) rather than fixed row counts, adapting from mobile screens to 4K monitors.
+const DIRECT_RENDER_VIEWPORTS = 5;
+const OVERSCAN_VIEWPORTS = 1.5;
+const REWINDOW_MARGIN_VIEWPORTS = 0.5;
+const TX_MAX_CACHED_BLOCKS = 30;
+const FALLBACK_ROW_HEIGHT_PX = 35;
+const FALLBACK_VIEWPORT_PX = 800;
+
 const CURRENCY_PALETTE = [
     ChartColors.Green,
     ChartColors.Cyan,
@@ -14,6 +22,22 @@ const CURRENCY_PALETTE = [
     ChartColors.Orange,
     ChartColors.Magenta
 ];
+
+const currencyFormatterCache = new Map();
+
+function getCurrencyFormatter(currency) {
+    const code = (currency || 'USD').toUpperCase();
+    let fmt = currencyFormatterCache.get(code);
+    if (!fmt) {
+        try {
+            fmt = new Intl.NumberFormat('en-US', { style: 'currency', currency: code });
+        } catch {
+            fmt = null;
+        }
+        currencyFormatterCache.set(code, fmt);
+    }
+    return fmt;
+}
 
 export class FinanceView extends DataView {
     constructor() {
@@ -23,9 +47,25 @@ export class FinanceView extends DataView {
         this.currentAccount = '';
         this.currentCategory = '';
         this.searchQuery = '';
-        this.txPage = 1;
-        this.txPageCount = 1;
         this._searchDebounceTimer = null;
+
+        // Virtualized transaction table state
+        this._txLoadSeq = 0;
+        this._txTotalRows = 0;
+        this._txBlockSize = 0;
+        this._isVirtualized = false;
+        this._txBlockCache = new Map();
+        this._txSearchTokens = [];
+        this._renderedStart = -1;
+        this._renderedEnd = -1;
+        this._measuredRowHeight = 0;
+        this._scrollContainer = null;
+        this._scrollRafId = 0;
+        this._onScroll = () => this._scheduleVirtualUpdate();
+        this._onResize = () => {
+            this._measuredRowHeight = 0;
+            this._scheduleVirtualUpdate(true);
+        };
     }
 
     connectedCallback() {
@@ -35,7 +75,36 @@ export class FinanceView extends DataView {
 
     disconnectedCallback() {
         clearTimeout(this._searchDebounceTimer);
+        this._teardownVirtualScroll();
         super.disconnectedCallback();
+    }
+
+    getScrollContainer() {
+        return this.closest('.view-container') || document.getElementById('view-container');
+    }
+
+    _getViewportMetrics() {
+        const scroller = this.getScrollContainer();
+        const viewportHeight = (scroller && scroller.clientHeight > 0)
+            ? scroller.clientHeight
+            : ((typeof window !== 'undefined' && window.innerHeight > 0) ? window.innerHeight : FALLBACK_VIEWPORT_PX);
+        const rowHeight = this._measuredRowHeight || FALLBACK_ROW_HEIGHT_PX;
+        const viewportRows = Math.max(1, Math.ceil(viewportHeight / rowHeight));
+        const overscanRows = Math.max(1, Math.ceil(viewportRows * OVERSCAN_VIEWPORTS));
+        const rewindowMargin = Math.max(1, Math.floor(viewportRows * REWINDOW_MARGIN_VIEWPORTS));
+        const directRenderMax = Math.max(
+            viewportRows + 2 * overscanRows,
+            Math.ceil(viewportRows * DIRECT_RENDER_VIEWPORTS)
+        );
+        return {
+            scroller,
+            viewportHeight,
+            rowHeight,
+            viewportRows,
+            overscanRows,
+            rewindowMargin,
+            directRenderMax
+        };
     }
 
     async render() {
@@ -44,16 +113,10 @@ export class FinanceView extends DataView {
         const content = template.content.cloneNode(true);
         this.appendChild(content);
 
-        const prevBtn = this.querySelector('#finance-page-prev');
-        const nextBtn = this.querySelector('#finance-page-next');
-        if (prevBtn) prevBtn.addEventListener('click', () => this.goToTxPage(this.txPage - 1));
-        if (nextBtn) nextBtn.addEventListener('click', () => this.goToTxPage(this.txPage + 1));
-
         const catSelect = this.querySelector('#finance-category-select');
         if (catSelect) {
             catSelect.addEventListener('change', (e) => {
                 this.currentCategory = e.target.value || '';
-                this.txPage = 1;
                 this.loadTransactions();
             });
         }
@@ -67,7 +130,6 @@ export class FinanceView extends DataView {
                 const apply = () => {
                     if (this.searchQuery === next) return;
                     this.searchQuery = next;
-                    this.txPage = 1;
                     this.loadTransactions();
                 };
                 if (!next.trim()) {
@@ -101,7 +163,6 @@ export class FinanceView extends DataView {
         const searchInput = this.querySelector('#finance-search-input');
         if (searchInput) searchInput.value = this.searchQuery;
 
-        this.txPage = 1;
         this.updateSummaryDisplay();
         this.populateCategoryOptions();
         this.loadBalanceChart();
@@ -130,14 +191,7 @@ export class FinanceView extends DataView {
     }
 
     onDateRangeChanged() {
-        this.txPage = 1;
         this.loadBalanceChart();
-        this.loadTransactions();
-    }
-
-    goToTxPage(page) {
-        if (page < 1 || page > this.txPageCount) return;
-        this.txPage = page;
         this.loadTransactions();
     }
 
@@ -195,7 +249,6 @@ export class FinanceView extends DataView {
 
         select.addEventListener('change', (e) => {
             this.currentAccount = e.target.value || '';
-            this.txPage = 1;
             this.updateSummaryDisplay();
             this.populateCategoryOptions();
             this.loadBalanceChart();
@@ -336,28 +389,36 @@ export class FinanceView extends DataView {
     }
 
     async loadTransactions() {
+        const loadSeq = ++this._txLoadSeq;
         await this.showLoading();
+        if (loadSeq !== this._txLoadSeq || !this.isConnected) return;
+
         try {
+            const tableEl = this.querySelector('#finance-tx-table');
             const tbody = this.querySelector('#transaction-body');
             const summaryEl = this.querySelector('#finance-tx-summary');
+            if (!tbody) return;
+
             tbody.innerHTML = '';
             if (summaryEl) summaryEl.textContent = '';
 
             const tables = dataRepository.getTables();
             if (!tables.includes('transactions')) {
+                this._teardownVirtualScroll();
+                if (tableEl) tableEl.removeAttribute('aria-rowcount');
                 tbody.innerHTML = '<tr><td colspan="3" class="text-center p-1">No transactions table found</td></tr>';
-                this.renderPagination(1);
                 return;
             }
 
+            const { scroller, directRenderMax } = this._getViewportMetrics();
+            const blockSize = directRenderMax;
+
             const {
-                rows: transactions,
+                rows: firstBlockRows,
                 totalRows,
                 allTimeRows = totalRows,
                 allTimeMinDate = null,
                 allTimeMaxDate = null,
-                page,
-                pageCount,
                 netByCurrency = []
             } = dataRepository.getTransactionsPage({
                 account: this.currentAccount,
@@ -365,13 +426,36 @@ export class FinanceView extends DataView {
                 search: this.searchQuery,
                 startDate: this.startDate,
                 endDate: this.endDate,
-                page: this.txPage,
-                pageSize: TX_PAGE_SIZE
+                page: 1,
+                pageSize: blockSize
             });
 
-            this.txPage = page;
-            this.txPageCount = pageCount;
-            this.renderPagination(pageCount);
+            this._txTotalRows = totalRows;
+            this._txBlockSize = blockSize;
+            this._isVirtualized = totalRows > blockSize;
+            this._txBlockCache = new Map([[0, firstBlockRows]]);
+            this._txSearchTokens = tokenizeSearchQuery(this.searchQuery);
+            this._renderedStart = -1;
+            this._renderedEnd = -1;
+
+            if (tableEl) {
+                if (totalRows > 0) {
+                    tableEl.setAttribute('aria-rowcount', String(totalRows + 1));
+                } else {
+                    tableEl.removeAttribute('aria-rowcount');
+                }
+            }
+
+            // If the user was scrolled far down into a previous transaction list when changing
+            // filters or time window, bring the top of the transaction table back into view.
+            const txListEl = this.querySelector('.transaction-list');
+            if (scroller && txListEl) {
+                const scrollerTop = scroller.getBoundingClientRect().top;
+                const listTop = txListEl.getBoundingClientRect().top;
+                if (listTop < scrollerTop) {
+                    scroller.scrollTop = Math.max(0, scroller.scrollTop + (listTop - scrollerTop) - 12);
+                }
+            }
 
             const isFiltered = Boolean(this.searchQuery.trim() || this.currentCategory);
             const hasOutOfRange = allTimeRows > totalRows;
@@ -406,7 +490,8 @@ export class FinanceView extends DataView {
                 }
             }
 
-            if (transactions.length === 0) {
+            if (totalRows === 0 || firstBlockRows.length === 0) {
+                this._teardownVirtualScroll();
                 if (allTimeRows > 0 && this.startDate && this.endDate) {
                     const spanHint = allTimeMinDate && allTimeMaxDate
                         ? ` from ${allTimeMinDate === allTimeMaxDate ? allTimeMinDate : `${allTimeMinDate} to ${allTimeMaxDate}`}`
@@ -427,52 +512,211 @@ export class FinanceView extends DataView {
                 return;
             }
 
-            const searchTokens = tokenizeSearchQuery(this.searchQuery);
-            const hl = (val) => highlightSearchHtml(val, searchTokens);
+            if (!this._isVirtualized) {
+                this._teardownVirtualScroll();
+                tbody.innerHTML = this._renderRowsHtml(firstBlockRows, 0);
+                this._renderedStart = 0;
+                this._renderedEnd = firstBlockRows.length;
+                this._measureRowHeightIfNeeded(tbody);
+                return;
+            }
 
-            tbody.innerHTML = transactions.map(t => {
-                const dateHtml = hl(formatLocalDate(t.timestamp) || '');
-                const descHtml = hl(t.description || 'Unknown');
-                const acctHtml = (!this.currentAccount && t.account && this.accounts.length > 1)
-                    ? ` <span class="tx-category-badge">${hl(t.account)}</span>`
-                    : '';
-                const catHtml = t.category
-                    ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
-                    : '';
-                const noteHtml = t.note
-                    ? ` <span class="timeline-inline-note">${hl(t.note)}</span>`
-                    : '';
-                const currency = (t.currency || 'USD').toUpperCase();
-                const amount = minorUnitsToMajor(t.amount_cents, currency);
-                const amountClass = amount >= 0 ? '' : 'accent-color';
-                const formattedAmount = this.formatCurrency(amount, currency);
-
-                return `
-                    <tr>
-                        <td class="tabular-date">${dateHtml}</td>
-                        <td>${descHtml}${acctHtml}${catHtml}${noteHtml}</td>
-                        <td class="align-right ${amountClass}">
-                            ${hl(formattedAmount)}
-                        </td>
-                    </tr>
-                `;
-            }).join('');
+            this._setupVirtualScroll();
+            this._updateVirtualWindow({ force: true });
         } finally {
-            this.hideLoading();
+            if (loadSeq === this._txLoadSeq) {
+                this.hideLoading();
+            }
         }
     }
 
-    renderPagination(pageCount) {
-        const pagination = this.querySelector('#finance-pagination');
-        const prevBtn = this.querySelector('#finance-page-prev');
-        const nextBtn = this.querySelector('#finance-page-next');
-        const label = this.querySelector('#finance-page-label');
-        if (!pagination || !prevBtn || !nextBtn || !label) return;
+    _setupVirtualScroll() {
+        const scroller = this.getScrollContainer();
+        if (this._scrollContainer && this._scrollContainer !== scroller) {
+            this._teardownVirtualScroll();
+        }
+        if (scroller && !this._scrollContainer) {
+            this._scrollContainer = scroller;
+            scroller.addEventListener('scroll', this._onScroll, { passive: true });
+            window.addEventListener('resize', this._onResize, { passive: true });
+        }
+    }
 
-        pagination.hidden = pageCount <= 1;
-        label.textContent = `Page ${this.txPage} of ${pageCount}`;
-        prevBtn.disabled = this.txPage <= 1;
-        nextBtn.disabled = this.txPage >= pageCount;
+    _teardownVirtualScroll() {
+        if (this._scrollRafId) {
+            cancelAnimationFrame(this._scrollRafId);
+            this._scrollRafId = 0;
+        }
+        if (this._scrollContainer) {
+            this._scrollContainer.removeEventListener('scroll', this._onScroll);
+            this._scrollContainer = null;
+        }
+        window.removeEventListener('resize', this._onResize);
+    }
+
+    _scheduleVirtualUpdate(force = false) {
+        if (force) this._forceNextVirtualUpdate = true;
+        if (this._scrollRafId) return;
+        this._scrollRafId = requestAnimationFrame(() => {
+            this._scrollRafId = 0;
+            if (!this.isConnected) return;
+            const shouldForce = Boolean(this._forceNextVirtualUpdate);
+            this._forceNextVirtualUpdate = false;
+            this._updateVirtualWindow({ force: shouldForce });
+        });
+    }
+
+    _getRowsForRange(start, end) {
+        const blockSize = this._txBlockSize;
+        if (blockSize <= 0) return [];
+        const firstBlock = Math.floor(start / blockSize);
+        const lastBlock = Math.floor(Math.max(0, end - 1) / blockSize);
+
+        for (let b = firstBlock; b <= lastBlock; b++) {
+            if (!this._txBlockCache.has(b)) {
+                const blockRows = dataRepository.getTransactionsSlice({
+                    account: this.currentAccount,
+                    category: this.currentCategory,
+                    search: this.searchQuery,
+                    startDate: this.startDate,
+                    endDate: this.endDate,
+                    offset: b * blockSize,
+                    limit: blockSize
+                });
+                this._txBlockCache.set(b, blockRows);
+                if (this._txBlockCache.size > TX_MAX_CACHED_BLOCKS) {
+                    for (const key of this._txBlockCache.keys()) {
+                        if (key !== 0 && (key < firstBlock || key > lastBlock)) {
+                            this._txBlockCache.delete(key);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        const out = [];
+        for (let idx = start; idx < end; idx++) {
+            const b = Math.floor(idx / blockSize);
+            const block = this._txBlockCache.get(b);
+            const row = block ? block[idx - b * blockSize] : null;
+            if (row) out.push(row);
+        }
+        return out;
+    }
+
+    _measureRowHeightIfNeeded(tbody) {
+        if (this._measuredRowHeight > 0 || !tbody) return false;
+        const realRows = tbody.querySelectorAll('tr:not(.tx-virtual-spacer)');
+        if (realRows.length === 0) return false;
+        const firstRect = realRows[0].getBoundingClientRect();
+        const lastRect = realRows[realRows.length - 1].getBoundingClientRect();
+        const measured = (lastRect.bottom - firstRect.top) / realRows.length;
+        if (measured >= 18 && measured <= 220) {
+            this._measuredRowHeight = measured;
+            return true;
+        }
+        return false;
+    }
+
+    _updateVirtualWindow({ force = false } = {}) {
+        const tbody = this.querySelector('#transaction-body');
+        if (!tbody || !this._isVirtualized) return;
+
+        const {
+            scroller,
+            rowHeight,
+            viewportRows,
+            overscanRows,
+            rewindowMargin
+        } = this._getViewportMetrics();
+
+        let offsetInTbody = 0;
+        if (scroller) {
+            const scrollerRect = scroller.getBoundingClientRect();
+            const tbodyRect = tbody.getBoundingClientRect();
+            offsetInTbody = Math.max(0, scrollerRect.top - tbodyRect.top);
+        }
+
+        const firstVisible = Math.min(this._txTotalRows - 1, Math.max(0, Math.floor(offsetInTbody / rowHeight)));
+        const visibleRows = viewportRows + 1;
+        const lastVisible = Math.min(this._txTotalRows, firstVisible + visibleRows);
+
+        if (!force && this._renderedStart >= 0) {
+            const topOk = this._renderedStart === 0 || (firstVisible - this._renderedStart) >= rewindowMargin;
+            const bottomOk = this._renderedEnd === this._txTotalRows || (this._renderedEnd - lastVisible) >= rewindowMargin;
+            if (topOk && bottomOk) return;
+        }
+
+        const nextStart = Math.max(0, firstVisible - overscanRows);
+        const nextEnd = Math.min(
+            this._txTotalRows,
+            Math.max(nextStart + visibleRows + overscanRows, lastVisible + overscanRows)
+        );
+
+        if (!force && nextStart === this._renderedStart && nextEnd === this._renderedEnd) return;
+
+        const sliceRows = this._getRowsForRange(nextStart, nextEnd);
+        const actualEnd = nextStart + sliceRows.length;
+        const topPadPx = Math.round(nextStart * rowHeight);
+        const bottomPadPx = Math.round(Math.max(0, this._txTotalRows - actualEnd) * rowHeight);
+
+        const topSpacerHtml = topPadPx > 0
+            ? `<tr class="tx-virtual-spacer" data-pos="top" aria-hidden="true"><td colspan="3" style="height:${topPadPx}px"></td></tr>`
+            : '';
+        const bottomSpacerHtml = bottomPadPx > 0
+            ? `<tr class="tx-virtual-spacer" data-pos="bottom" aria-hidden="true"><td colspan="3" style="height:${bottomPadPx}px"></td></tr>`
+            : '';
+
+        tbody.innerHTML = topSpacerHtml + this._renderRowsHtml(sliceRows, nextStart) + bottomSpacerHtml;
+        this._renderedStart = nextStart;
+        this._renderedEnd = actualEnd;
+
+        if (this._measureRowHeightIfNeeded(tbody)) {
+            const refinedRowH = this._measuredRowHeight;
+            const topTd = tbody.querySelector('tr.tx-virtual-spacer[data-pos="top"] > td');
+            if (topTd) {
+                topTd.style.height = `${Math.round(nextStart * refinedRowH)}px`;
+            }
+            const bottomTd = tbody.querySelector('tr.tx-virtual-spacer[data-pos="bottom"] > td');
+            if (bottomTd) {
+                bottomTd.style.height = `${Math.round(Math.max(0, this._txTotalRows - actualEnd) * refinedRowH)}px`;
+            }
+        }
+    }
+
+    _renderRowsHtml(transactions, startIndex = 0) {
+        const searchTokens = this._txSearchTokens;
+        const hl = (val) => highlightSearchHtml(val, searchTokens);
+        const showAccountBadge = !this.currentAccount && this.accounts.length > 1;
+        const chunks = new Array(transactions.length);
+
+        for (let i = 0; i < transactions.length; i++) {
+            const t = transactions[i];
+            const dateHtml = hl(formatLocalDate(t.timestamp) || '');
+            const descHtml = hl(t.description || 'Unknown');
+            const acctHtml = (showAccountBadge && t.account)
+                ? ` <span class="tx-category-badge">${hl(t.account)}</span>`
+                : '';
+            const catHtml = t.category
+                ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
+                : '';
+            const noteHtml = t.note
+                ? ` <span class="timeline-inline-note">${hl(t.note)}</span>`
+                : '';
+            const currency = (t.currency || 'USD').toUpperCase();
+            const amount = minorUnitsToMajor(t.amount_cents, currency);
+            const amountClass = amount >= 0 ? '' : 'accent-color';
+            const formattedAmount = this.formatCurrency(amount, currency);
+
+            chunks[i] = `<tr aria-rowindex="${startIndex + i + 2}">` +
+                `<td class="tabular-date">${dateHtml}</td>` +
+                `<td>${descHtml}${acctHtml}${catHtml}${noteHtml}</td>` +
+                `<td class="align-right ${amountClass}">${hl(formattedAmount)}</td>` +
+                `</tr>`;
+        }
+
+        return chunks.join('');
     }
 
     updateMultiCurrencyAmount(id, currencyMap) {
@@ -489,11 +733,11 @@ export class FinanceView extends DataView {
     }
 
     formatCurrency(amount, currency = 'USD') {
-        try {
-            return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(amount);
-        } catch {
-            return `${amount.toFixed(2)} ${currency}`;
+        const fmt = getCurrencyFormatter(currency);
+        if (fmt) {
+            return fmt.format(amount);
         }
+        return `${amount.toFixed(2)} ${(currency || 'USD').toUpperCase()}`;
     }
 }
 

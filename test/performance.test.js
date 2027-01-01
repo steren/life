@@ -185,6 +185,33 @@ describe('Import & Display Performance Optimizations', () => {
             const elec = dataRepository.getElectricitySeries('2025-06-09', '2025-06-11');
             assert.strictEqual(elec.length, 1);
             assert.strictEqual(elec[0].net_grid_kwh, -2.5);
+
+            // Verify getTransactionsSlice fetches virtualized scroll blocks rapidly across 3,000 rows
+            const scope = dbService.createStatementScope();
+            dbService.query('BEGIN TRANSACTION');
+            const txBaseTs = new Date('2025-01-01T12:00:00Z').getTime();
+            for (let i = 0; i < 3000; i++) {
+                scope.run(
+                    'INSERT INTO transactions (timestamp, account, amount_cents, currency, description, source) VALUES (?, ?, ?, ?, ?, ?)',
+                    [txBaseTs + i * 3600000, 'Checking', -(100 + i), 'USD', `Merchant #${i}`, 'sfcu']
+                );
+            }
+            dbService.query('COMMIT');
+            scope.close();
+
+            const t0 = performance.now();
+            const midSlice = dataRepository.getTransactionsSlice({
+                account: 'Checking',
+                startDate: '2025-01-01',
+                endDate: '2025-12-31',
+                offset: 1400,
+                limit: 200
+            });
+            const sliceMs = performance.now() - t0;
+            assert.strictEqual(midSlice.length, 200);
+            assert.strictEqual(midSlice[0].description, 'Merchant #1599');
+            assert.strictEqual(midSlice[199].description, 'Merchant #1400');
+            assert.ok(sliceMs < 50, `Expected virtualized 200-row slice fetch in <50ms, took ${sliceMs.toFixed(1)}ms`);
         } finally {
             dbService.close();
         }
