@@ -652,14 +652,38 @@ input[type="file"]:focus-visible::file-selector-button {
 
 .transaction-list {
     overflow-anchor: none;
+    overflow-x: auto;
+    max-inline-size: 100%;
 }
 
 .finance-tx-table {
     table-layout: fixed;
+    min-inline-size: 24rem;
 }
 
-.finance-tx-table td:nth-child(2) {
+.finance-tx-table.has-account-col {
+    min-inline-size: 34rem;
+}
+
+.finance-tx-table .tx-col-date {
+    inline-size: clamp(6.75rem, 14%, 9.5rem);
+}
+
+.finance-tx-table .tx-col-account {
+    inline-size: clamp(8.5rem, 22%, 17rem);
+}
+
+.finance-tx-table .tx-col-amount {
+    inline-size: clamp(6.5rem, 15%, 10rem);
+}
+
+.finance-tx-table .tx-desc-cell {
     overflow-wrap: anywhere;
+}
+
+.finance-tx-table .tx-account-cell {
+    overflow-wrap: break-word;
+    font-variant-numeric: tabular-nums;
 }
 
 .data-table tr.tx-virtual-spacer td,
@@ -4282,6 +4306,15 @@ input[type="search"].search-dialog-input:focus-visible {
     .section-controls,
     .table-pagination {
         display: none !important;
+    }
+
+    .transaction-list {
+        overflow: visible !important;
+    }
+
+    .finance-tx-table,
+    .finance-tx-table.has-account-col {
+        min-inline-size: 0 !important;
     }
 
     .card,

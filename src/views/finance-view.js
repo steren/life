@@ -59,6 +59,7 @@ export class FinanceView extends DataView {
         this._renderedStart = -1;
         this._renderedEnd = -1;
         this._measuredRowHeight = 0;
+        this._lastAccountColVisible = null;
         this._scrollContainer = null;
         this._scrollRafId = 0;
         this._onScroll = () => this._scheduleVirtualUpdate();
@@ -81,6 +82,41 @@ export class FinanceView extends DataView {
 
     getScrollContainer() {
         return this.closest('.view-container') || document.getElementById('view-container');
+    }
+
+    _isShowingAllAccounts() {
+        return !this.currentAccount;
+    }
+
+    _getColumnCount() {
+        return this._isShowingAllAccounts() ? 4 : 3;
+    }
+
+    _syncTableColumns(tableEl) {
+        const showAccount = this._isShowingAllAccounts();
+        if (tableEl) {
+            tableEl.classList.toggle('has-account-col', showAccount);
+            const headerRow = tableEl.querySelector('#finance-tx-header-row') || tableEl.querySelector('thead tr');
+            if (headerRow) {
+                const existingAccountTh = headerRow.querySelector('.tx-col-account');
+                if (showAccount && !existingAccountTh) {
+                    const doc = headerRow.ownerDocument || document;
+                    const th = doc.createElement('th');
+                    th.scope = 'col';
+                    th.className = 'tx-col-account';
+                    th.textContent = 'Account';
+                    const amountTh = headerRow.querySelector('.tx-col-amount');
+                    headerRow.insertBefore(th, amountTh || null);
+                } else if (!showAccount && existingAccountTh) {
+                    existingAccountTh.remove();
+                }
+            }
+        }
+        if (this._lastAccountColVisible !== showAccount) {
+            this._lastAccountColVisible = showAccount;
+            this._measuredRowHeight = 0;
+        }
+        return showAccount ? 4 : 3;
     }
 
     _getViewportMetrics() {
@@ -149,10 +185,13 @@ export class FinanceView extends DataView {
     applyExternalSearch({ query = '', account = '' } = {}) {
         const select = this.querySelector('#finance-account-select');
         const nextAccount = account ? String(account).trim() : '';
-        if (nextAccount && select) {
-            if (Array.from(select.options).some(opt => opt.value === nextAccount)) {
+        if (select) {
+            if (nextAccount && Array.from(select.options).some(opt => opt.value === nextAccount)) {
                 this.currentAccount = nextAccount;
                 select.value = nextAccount;
+            } else if (!nextAccount) {
+                this.currentAccount = '';
+                select.value = '';
             }
         }
         this.currentCategory = '';
@@ -399,6 +438,8 @@ export class FinanceView extends DataView {
             const summaryEl = this.querySelector('#finance-tx-summary');
             if (!tbody) return;
 
+            const colCount = this._syncTableColumns(tableEl);
+
             tbody.innerHTML = '';
             if (summaryEl) summaryEl.textContent = '';
 
@@ -406,7 +447,7 @@ export class FinanceView extends DataView {
             if (!tables.includes('transactions')) {
                 this._teardownVirtualScroll();
                 if (tableEl) tableEl.removeAttribute('aria-rowcount');
-                tbody.innerHTML = '<tr><td colspan="3" class="text-center p-1">No transactions table found</td></tr>';
+                tbody.innerHTML = `<tr><td colspan="${colCount}" class="text-center p-1">No transactions table found</td></tr>`;
                 return;
             }
 
@@ -499,7 +540,7 @@ export class FinanceView extends DataView {
                     const noun = isFiltered ? 'matching transaction' : 'transaction';
                     tbody.innerHTML = `
                         <tr>
-                            <td colspan="3" class="text-center p-1">
+                            <td colspan="${colCount}" class="text-center p-1">
                                 <span>No ${isFiltered ? 'matching ' : ''}transactions in ${escapeHtml(this.startDate)} – ${escapeHtml(this.endDate)} (${allTimeRows.toLocaleString()} ${noun}${allTimeRows === 1 ? '' : 's'}${escapeHtml(spanHint)} outside this date range).</span>
                                 <button type="button" class="secondary-btn text-small empty-range-action-btn" data-action="show-all-time">Show All Time</button>
                             </td>
@@ -507,7 +548,7 @@ export class FinanceView extends DataView {
                     `;
                 } else {
                     const msg = isFiltered ? 'No matching transactions found' : 'No transactions found';
-                    tbody.innerHTML = `<tr><td colspan="3" class="text-center p-1">${escapeHtml(msg)}</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="${colCount}" class="text-center p-1">${escapeHtml(msg)}</td></tr>`;
                 }
                 return;
             }
@@ -661,11 +702,12 @@ export class FinanceView extends DataView {
         const topPadPx = Math.round(nextStart * rowHeight);
         const bottomPadPx = Math.round(Math.max(0, this._txTotalRows - actualEnd) * rowHeight);
 
+        const colCount = this._getColumnCount();
         const topSpacerHtml = topPadPx > 0
-            ? `<tr class="tx-virtual-spacer" data-pos="top" aria-hidden="true"><td colspan="3" style="height:${topPadPx}px"></td></tr>`
+            ? `<tr class="tx-virtual-spacer" data-pos="top" aria-hidden="true"><td colspan="${colCount}" style="height:${topPadPx}px"></td></tr>`
             : '';
         const bottomSpacerHtml = bottomPadPx > 0
-            ? `<tr class="tx-virtual-spacer" data-pos="bottom" aria-hidden="true"><td colspan="3" style="height:${bottomPadPx}px"></td></tr>`
+            ? `<tr class="tx-virtual-spacer" data-pos="bottom" aria-hidden="true"><td colspan="${colCount}" style="height:${bottomPadPx}px"></td></tr>`
             : '';
 
         tbody.innerHTML = topSpacerHtml + this._renderRowsHtml(sliceRows, nextStart) + bottomSpacerHtml;
@@ -688,21 +730,21 @@ export class FinanceView extends DataView {
     _renderRowsHtml(transactions, startIndex = 0) {
         const searchTokens = this._txSearchTokens;
         const hl = (val) => highlightSearchHtml(val, searchTokens);
-        const showAccountBadge = !this.currentAccount && this.accounts.length > 1;
+        const showAccountCol = this._isShowingAllAccounts();
         const chunks = new Array(transactions.length);
 
         for (let i = 0; i < transactions.length; i++) {
             const t = transactions[i];
             const dateHtml = hl(formatLocalDate(t.timestamp) || '');
             const descHtml = hl(t.description || 'Unknown');
-            const acctHtml = (showAccountBadge && t.account)
-                ? ` <span class="tx-category-badge">${hl(t.account)}</span>`
-                : '';
             const catHtml = t.category
                 ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
                 : '';
             const noteHtml = t.note
                 ? ` <span class="timeline-inline-note">${hl(t.note)}</span>`
+                : '';
+            const acctCellHtml = showAccountCol
+                ? `<td class="tx-account-cell">${t.account ? hl(t.account) : ''}</td>`
                 : '';
             const currency = (t.currency || 'USD').toUpperCase();
             const amount = minorUnitsToMajor(t.amount_cents, currency);
@@ -711,7 +753,8 @@ export class FinanceView extends DataView {
 
             chunks[i] = `<tr aria-rowindex="${startIndex + i + 2}">` +
                 `<td class="tabular-date">${dateHtml}</td>` +
-                `<td>${descHtml}${acctHtml}${catHtml}${noteHtml}</td>` +
+                `<td class="tx-desc-cell">${descHtml}${catHtml}${noteHtml}</td>` +
+                acctCellHtml +
                 `<td class="align-right ${amountClass}">${hl(formattedAmount)}</td>` +
                 `</tr>`;
         }

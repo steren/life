@@ -224,12 +224,14 @@
         </div>
 
         <div class="transaction-list">
-            <table class="data-table finance-tx-table" id="finance-tx-table">
+            <table class="data-table finance-tx-table has-account-col" id="finance-tx-table">
+                <caption class="sr-only">Transactions</caption>
                 <thead>
-                    <tr>
-                        <th scope="col" width="20%">Date</th>
-                        <th scope="col" width="60%">Description</th>
-                        <th scope="col" width="20%" class="align-right">Amount</th>
+                    <tr id="finance-tx-header-row">
+                        <th scope="col" class="tx-col-date">Date</th>
+                        <th scope="col" class="tx-col-desc">Description</th>
+                        <th scope="col" class="tx-col-account">Account</th>
+                        <th scope="col" class="tx-col-amount align-right">Amount</th>
                     </tr>
                 </thead>
                 <tbody id="transaction-body">
