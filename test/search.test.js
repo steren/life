@@ -105,17 +105,12 @@ describe('Cross-archive, Timeline, Finance, and Data Explorer SQLite searches', 
             [localNoonTs('2025-07-01'), localNoonTs('2025-07-01') + 3600000, 'uid-standup', 'Tokyo Trip Planning', 'Zoom', 'FREQ=WEEKLY;COUNT=4', 'google_calendar']
         );
 
-        // 3. Accounts & multi-currency transactions
+        // 3. Multi-currency transactions
         dbService.query(
-            `INSERT INTO accounts (id, name, type, currency, balance_cents, source) VALUES
-             (1, 'SFCU Checking', 'checking', 'USD', 250000, 'sfcu'),
-             (2, 'SG Checking', 'checking', 'EUR', 180000, 'sg')`
-        );
-        dbService.query(
-            `INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, category, source, note) VALUES
-             (?, 1, -4250, 'USD', 'TOKYO RAMEN BAR', 'Dining', 'sfcu', 'Spicy miso'),
-             (?, 1, -1800, 'USD', '100% PURE COFFEE', 'Dining', 'sfcu', NULL),
-             (?, 2, -3500, 'EUR', 'TOKYO METRO PASS', 'Transit', 'sg', NULL)`,
+            `INSERT INTO transactions (timestamp, account, amount_cents, currency, description, category, source, note) VALUES
+             (?, 'SFCU Checking', -4250, 'USD', 'TOKYO RAMEN BAR', 'Dining', 'sfcu', 'Spicy miso'),
+             (?, 'SFCU Checking', -1800, 'USD', '100% PURE COFFEE', 'Dining', 'sfcu', NULL),
+             (?, 'SG Checking', -3500, 'EUR', 'TOKYO METRO PASS', 'Transit', 'sg', NULL)`,
             [july11, july12, july11]
         );
 

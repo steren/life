@@ -193,16 +193,8 @@
         <div class="loading-overlay hidden" role="status" aria-live="polite">Loading...</div>
         <div class="finance-dashboard">
             <div class="card">
-                <h3>Total Available</h3>
+                <h3 id="total-money-heading">Total Balance</h3>
                 <p class="amount primary" id="total-money">Loading...</p>
-            </div>
-            <div class="card">
-                <h3>Retirement</h3>
-                <p class="amount secondary" id="retirement-money">Loading...</p>
-            </div>
-            <div class="card">
-                <h3>To Sell</h3>
-                <p class="amount accent" id="sell-money">Loading...</p>
             </div>
         </div>
 
@@ -220,7 +212,7 @@
             <search class="inline-search finance-search-bar">
                 <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
                 <input type="search" id="finance-search-input" class="inline-search-input"
-                    placeholder="Search description, category, amount, notes…"
+                    placeholder="Search description, account, category, amount, notes…"
                     aria-label="Search transactions" autocomplete="off" spellcheck="false">
             </search>
             <span id="finance-tx-summary" class="search-count-summary" aria-live="polite"></span>

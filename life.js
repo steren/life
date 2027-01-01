@@ -244,17 +244,6 @@ async function verifyDb(host, dbPath) {
         const userVer = dbService.getUserVersion();
         const tables = dbService.getTables();
 
-        let orphanTx = 0;
-        if (tables.includes('transactions') && tables.includes('accounts')) {
-            const rows = dbService.query(
-                'SELECT COUNT(*) AS count FROM transactions WHERE account_id IS NOT NULL AND account_id NOT IN (SELECT id FROM accounts)'
-            );
-            orphanTx = rows[0]?.count || 0;
-        }
-        if (orphanTx > 0) {
-            throw new Error(`Found ${orphanTx} transactions referencing missing accounts`);
-        }
-
         console.log(`Verification OK: ${baseName(dbPath)}`);
         console.log(`  SQLite integrity_check : ok`);
         console.log(`  Foreign key check      : ok`);
@@ -637,26 +626,20 @@ async function importCmd(host, rawArgs) {
     await dbService.connectBytes(initialBytes);
     try {
         if (demo) {
-            const accounts = [
-                { id: 1, name: 'SFCU Checking', account_number: '******3444', type: 'checking', currency: 'USD', balance_cents: 543210, source: 'demo' },
-                { id: 2, name: 'Savings', account_number: null, type: 'savings', currency: 'USD', balance_cents: 1200050, source: 'demo' },
-                { id: 3, name: '401k', account_number: null, type: 'retirement', currency: 'USD', balance_cents: 8500000, source: 'demo' },
-                { id: 4, name: 'Crypto Wallet', account_number: null, type: 'sellable_asset', currency: 'USD', balance_cents: 320000, source: 'demo' }
+            const demoSnapshots = [
+                { timestamp: new Date('2025-01-01T12:00:00Z').getTime(), account: 'Savings', balance_cents: 1050000, currency: 'USD', source: 'demo' },
+                { timestamp: new Date('2025-12-30T12:00:00Z').getTime(), account: 'Savings', balance_cents: 1200050, currency: 'USD', source: 'demo' },
+                { timestamp: new Date('2025-01-01T12:00:00Z').getTime(), account: '401k', balance_cents: 7600000, currency: 'USD', source: 'demo' },
+                { timestamp: new Date('2025-12-30T12:00:00Z').getTime(), account: '401k', balance_cents: 8500000, currency: 'USD', source: 'demo' },
+                { timestamp: new Date('2025-01-01T12:00:00Z').getTime(), account: 'Crypto Wallet', balance_cents: 240000, currency: 'USD', source: 'demo' },
+                { timestamp: new Date('2025-12-30T12:00:00Z').getTime(), account: 'Crypto Wallet', balance_cents: 320000, currency: 'USD', source: 'demo' }
             ];
             dbService.query('BEGIN TRANSACTION');
-            for (const acc of accounts) {
-                const existing = dbService.query('SELECT id FROM accounts WHERE id = ?', [acc.id]);
-                if (existing.length > 0) {
-                    dbService.query(
-                        'UPDATE accounts SET name = ?, account_number = ?, type = ?, currency = ?, balance_cents = ?, source = ? WHERE id = ?',
-                        [acc.name, acc.account_number, acc.type, acc.currency, acc.balance_cents, acc.source, acc.id]
-                    );
-                } else {
-                    dbService.query(
-                        'INSERT INTO accounts (id, name, account_number, type, currency, balance_cents, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        [acc.id, acc.name, acc.account_number, acc.type, acc.currency, acc.balance_cents, acc.source]
-                    );
-                }
+            for (const snap of demoSnapshots) {
+                dbService.query(
+                    'INSERT OR REPLACE INTO balances (timestamp, account, balance_cents, currency, source) VALUES (?, ?, ?, ?, ?)',
+                    [snap.timestamp, snap.account, snap.balance_cents, snap.currency, snap.source]
+                );
             }
             dbService.query('COMMIT');
         }
@@ -777,20 +760,20 @@ Usage:
   (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
 
 Import Options:
-  --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all 21 tables)
+  --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all 20 tables)
   --source <slug>       Set provenance source tag for --table imports (defaults to filename slug)
   --map <col=field,...> Override CSV column-to-field mapping for --table (repeatable; use col=ignore to skip a column)
   --delimiter <char>    CSV delimiter for --table: auto (default), ",", ";", or "tab"
   --date-order <order>  Slash-date order for --table: auto (default), ymd, mdy, or dmy
   --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
-  --account <name>      Target account name for finance transactions / account_balances --table imports
+  --account <name>      Target account name for finance transactions / balances imports
   --location <name>     Property/meter location for energy & water imports (defaults to CSV or latest known location)
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
   --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
   --skip-errors         Import valid rows and skip invalid rows when a file contains row errors
   --backup              Copy <db_path> to <db_path>.bak before importing
-  --demo                Seed demo accounts and generate 2025 demo notes
+  --demo                Seed demo balances and generate 2025 demo notes
 `);
 }
 

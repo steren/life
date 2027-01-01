@@ -15,14 +15,16 @@ This guide outlines the end-to-end process and long-term robustness requirements
     *   **Whole-day aggregates** (like `steps`, `nutrition_daily`, `gas_daily`, `water_daily`) MUST use `date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')` (`'YYYY-MM-DD'`) extracted via `extractDateKey` (`src/utils/day-range.js`) so calendar days never shift across timezones.
 3.  **Deterministic Parsing (No Raw `new Date(str)` or Float Money)**:
     *   Parse timestamps with `parseFlexibleTimestamp` (`src/utils/date-parser.js`) or IANA-aware `resolveZonedDateTime` (`src/utils/timezone.js`) — never `new Date(nonIsoString)`, which varies across browser engines.
-    *   Store monetary values as exact integer minor units (`_cents INTEGER`) parsed via `parseMinorUnits(val, currency)` and formatted via `minorUnitsToMajor(cents, currency)` (`src/utils/currency.js`).
-4.  **Units, Provenance, Rollback & Overflow Columns**:
-    *   Include units in all measurement column names (`distance_meters`, `duration_minutes`, `energy_kwh`, `temperature_c`, `amount_cents`).
+    *   Store monetary values as exact integer minor units (`_cents INTEGER`) scaled by each row's ISO 4217 `currency` exponent (`10^2` for `USD`/`EUR`, `10^0` for `JPY`, `10^3` for `KWD`), parsed via `parseMinorUnits(val, currency)` and formatted via `minorUnitsToMajor(cents, currency)` (`src/utils/currency.js`).
+4.  **Denormalized Schema, Units, Provenance & SQLite Conventions**:
+    *   **Denormalized, Self-Contained Tables (No Cross-Table References)**: Data tables are flat and self-contained with **no foreign-key references to other data tables**—store human-readable identifiers directly on each row (e.g. `account TEXT` on `transactions` and `balances`, `location TEXT` on energy/water tables) rather than creating separate lookup tables with surrogate `_id` columns. This keeps every table readable on its own in the Data Explorer and portable across CSV/JSONL exports.
+    *   **SQLite Headers & Foreign Keys**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 1` (opening newer `user_version` files in read-only mode so older clients never corrupt newer files), and enforces `PRAGMA foreign_keys = ON`.
+    *   Include units in all measurement column names (`distance_meters`, `duration_minutes`, `energy_kwh`, `temperature_c`, `amount_cents`, `cost_usd`, `vitamin_d_ug`).
     *   Every data table MUST end with:
-        *   `import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL`
+        *   `import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL` (only `import_batch_id` uses a foreign key, backed by partial `WHERE import_batch_id IS NOT NULL` indexes for fast batch rollbacks)
         *   `source TEXT`
         *   `note TEXT`
-    *   Include `extra_json TEXT` on sensor/rich-export tables so unmapped provider fields survive future re-exports without schema churn.
+    *   Include `extra_json TEXT` (or `extra_nutrients_json TEXT`) on sensor/rich-export tables so unmapped provider fields survive future re-exports without schema churn.
 5.  **Theme Tokens, XSS Escaping & Strict CSP**:
     *   Never use hard-coded hex (`#...`) or `rgb()`/`hsl()` colors in `app.css` or `src/**/*.js` (enforced by `test/theme.test.js`). Use CSS custom properties defined in both `themes/cozy.css` and `themes/pixel.css`, and `ChartColors` / `getThemeColor` (`src/utils/style.js`) for charts.
     *   Always escape untrusted database/file strings interpolated into `innerHTML` using `escapeHtml` (`src/utils/html.js`), or assign via `textContent`.
@@ -50,7 +52,6 @@ This guide outlines the end-to-end process and long-term robustness requirements
     2.  Add domain `CHECK(...)` constraints where appropriate (e.g. `lat >= -90 AND lat <= 90`, `duration_minutes >= 0`, valid `date GLOB`).
         *   **Important parser rule**: Keep `CHECK(...)` expressions **free of commas** (use `OR` chains rather than `IN ('a', 'b')`, and use inline column `REFERENCES parent(id)` rather than table-level `FOREIGN KEY(...)`) so `test/schema-doc.test.js` and `test/demo-db.test.js` split column definitions cleanly on commas.
     3.  Add a timestamp/date index and a `(key, IFNULL(source, ''))` `UNIQUE` index to the `indexes` array so multiple providers can coexist without overwriting each other. (`createSchema()` automatically creates the partial `idx_<table>_batch_id` index for `import_batch_id`).
-    4.  If altering an *existing* table rather than adding a brand-new table, bump `APP_SCHEMA_VERSION` and add a transactional upgrade function to `SCHEMA_MIGRATIONS` in `src/db.js`.
 
 ### 4. Create the Importer & Unit Tests
 *   **Directory**: Under [src/importers/](src/importers/) in the matching category subfolder (e.g., `src/importers/health/my-device.js`).

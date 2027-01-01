@@ -22,10 +22,10 @@ const MAX_ERROR_DETAILS = 25;
 const INSTANT_UNIQUE_TABLES = [
     'location', 'place_visits', 'electricity_hourly',
     'weight', 'height', 'body_temperature', 'sleep', 'heart',
-    'activities', 'account_balances'
+    'activities', 'balances'
 ];
 const COMPLEX_KEY_TABLES = [
-    'accounts', 'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
+    'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
 ];
 
 export async function computeSha256Hex(content) {
@@ -501,33 +501,38 @@ export class DataImporter {
                 batchId = scope.lastInsertRowId();
             }
 
-            const touchedAccountIds = new Set();
-            const accountCache = new Map();
+            const seenAcctNames = new Set();
+            const accountNames = [];
+            const recordAccountName = (rawAcct) => {
+                const nm = rawAcct ? String(rawAcct).trim() : '';
+                if (nm && !seenAcctNames.has(nm)) {
+                    seenAcctNames.add(nm);
+                    accountNames.push(nm);
+                }
+                return nm || null;
+            };
+            const explicitAccountOverride = options.account ? String(options.account).trim() : '';
+
             const hasCompanionTransactions = Boolean(itemsByTable['transactions'] && itemsByTable['transactions'].length > 0);
             if (hasCompanionTransactions) {
                 const txItems = itemsByTable['transactions'];
                 const snapshotMap = new Map();
 
                 for (const tx of txItems) {
-                    const cacheKey = `${tx.account_id ?? ''}|${tx.account_name ?? ''}|${tx.account_number ?? ''}|${(tx.currency || 'USD').toUpperCase()}|${tx.source || ''}`;
-                    let accountId = accountCache.get(cacheKey);
-                    if (!accountId) {
-                        accountId = this.resolveAccountForTransaction(tx, batchId);
-                        accountCache.set(cacheKey, accountId);
-                    }
-                    tx.account_id = accountId;
+                    tx.account = recordAccountName(explicitAccountOverride || tx.account || tx.account_name || tx.account_number || '');
+                    delete tx.account_id;
                     delete tx.account_number;
                     delete tx.account_name;
                     delete tx.account_type;
-                    touchedAccountIds.add(accountId);
                 }
 
                 const isNewestFirst = this._inferTransactionsNewestFirst(txItems);
 
                 for (const tx of txItems) {
                     const isPending = typeof tx.status === 'string' && /^pending$/i.test(tx.status.trim());
-                    if (tx.balance_cents !== null && tx.balance_cents !== undefined && tx.timestamp) {
-                        const snapKey = `${tx.account_id}|${tx.timestamp}`;
+                    const rowBalanceCents = tx._balance_cents !== undefined ? tx._balance_cents : tx.balance_cents;
+                    if (rowBalanceCents !== null && rowBalanceCents !== undefined && tx.timestamp) {
+                        const snapKey = `${tx.account ?? ''}|${tx.timestamp}`;
                         const prior = snapshotMap.get(snapKey);
                         const shouldReplace = !prior
                             || (prior._isPending && !isPending)
@@ -535,8 +540,8 @@ export class DataImporter {
                         if (shouldReplace) {
                             snapshotMap.set(snapKey, {
                                 timestamp: tx.timestamp,
-                                account_id: tx.account_id,
-                                balance_cents: tx.balance_cents,
+                                account: tx.account,
+                                balance_cents: rowBalanceCents,
                                 currency: tx.currency || 'USD',
                                 import_batch_id: batchId,
                                 source: tx.source || importerSource,
@@ -544,38 +549,28 @@ export class DataImporter {
                             });
                         }
                     }
+                    delete tx._balance_cents;
+                    delete tx.balance_cents;
                 }
 
                 if (snapshotMap.size > 0) {
-                    if (!itemsByTable['account_balances']) {
-                        itemsByTable['account_balances'] = [];
+                    if (!itemsByTable['balances']) {
+                        itemsByTable['balances'] = [];
                     }
                     for (const snap of snapshotMap.values()) {
                         delete snap._isPending;
-                        itemsByTable['account_balances'].push(snap);
+                        itemsByTable['balances'].push(snap);
                     }
                 }
             }
 
-            if (itemsByTable['account_balances'] && itemsByTable['account_balances'].length > 0) {
-                for (const snap of itemsByTable['account_balances']) {
-                    if (snap.account_id && touchedAccountIds.has(snap.account_id)) {
-                        delete snap.account_number;
-                        delete snap.account_name;
-                        delete snap.account_type;
-                        continue;
-                    }
-                    const cacheKey = `${snap.account_id ?? ''}|${snap.account_name ?? ''}|${snap.account_number ?? ''}|${(snap.currency || 'USD').toUpperCase()}|${snap.source || ''}`;
-                    let accountId = accountCache.get(cacheKey);
-                    if (!accountId) {
-                        accountId = this.resolveAccountForTransaction(snap, batchId);
-                        accountCache.set(cacheKey, accountId);
-                    }
-                    snap.account_id = accountId;
+            if (itemsByTable['balances'] && itemsByTable['balances'].length > 0) {
+                for (const snap of itemsByTable['balances']) {
+                    snap.account = recordAccountName(explicitAccountOverride || snap.account || snap.account_name || snap.account_number || '');
+                    delete snap.account_id;
                     delete snap.account_number;
                     delete snap.account_name;
                     delete snap.account_type;
-                    touchedAccountIds.add(snap.account_id);
                 }
             }
 
@@ -605,7 +600,7 @@ export class DataImporter {
 
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
-                if (list && (tbl !== 'account_balances' || !hasCompanionTransactions)) {
+                if (list && (tbl !== 'balances' || !hasCompanionTransactions)) {
                     totalCandidateRows += list.length;
                 }
             }
@@ -752,7 +747,7 @@ export class DataImporter {
 
                             if (existingEntry) {
                                 await this.update(table, existingEntry.id, data, options, existingEntry, scope);
-                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
+                                if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             } else {
                                 const needId = tracker.strictUnique && duplicateKeys.has(key);
                                 const newId = await this.insert(table, data, scope, {
@@ -762,7 +757,7 @@ export class DataImporter {
                                 if (needId && newId) {
                                     tracker.entries = [{ id: newId, note: data.note ?? null, source: data.source ?? null }];
                                 }
-                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
+                                if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             }
                         } else {
                             const uniqueKey = this.buildUniqueKey(table, data);
@@ -770,7 +765,7 @@ export class DataImporter {
 
                             if (existingEntry) {
                                 await this.update(table, existingEntry.id, data, options, existingEntry, scope);
-                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
+                                if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             } else {
                                 const needId = duplicateKeys.has(uniqueKey);
                                 const newId = await this.insert(table, data, scope, {
@@ -786,7 +781,7 @@ export class DataImporter {
                                         ecg_afib_result: data.ecg_afib_result ?? null
                                     });
                                 }
-                                if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
+                                if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             }
                         }
                     } catch (err) {
@@ -796,13 +791,13 @@ export class DataImporter {
                             const dateHint = data.date || (typeof data.timestamp === 'number' && !Number.isNaN(data.timestamp)
                                 ? new Date(data.timestamp).toISOString().slice(0, 10)
                                 : '');
-                            const nameHint = data.description || data.spot || data.title || data.food_name || data.track_name || data.name || '';
+                            const nameHint = data.description || data.spot || data.title || data.food_name || data.track_name || data.account || '';
                             const ctxParts = [table, dateHint, nameHint ? String(nameHint).slice(0, 36) : ''].filter(Boolean);
                             errorDetails.push(`${ctxParts.join(' · ')}: ${err && err.message ? err.message : String(err)}`);
                         }
                     }
 
-                    if (table !== 'account_balances' || !hasCompanionTransactions) {
+                    if (table !== 'balances' || !hasCompanionTransactions) {
                         processedRowCounter++;
                         if (onRowProgress && (processedRowCounter % 5000 === 0 || processedRowCounter === totalCandidateRows)) {
                             onRowProgress(processedRowCounter, totalCandidateRows);
@@ -811,19 +806,6 @@ export class DataImporter {
                             await new Promise(resolve => setTimeout(resolve, 0));
                         }
                     }
-                }
-            }
-
-            for (const accountId of touchedAccountIds) {
-                const latestSnap = scope.queryAll(
-                    'SELECT balance_cents, currency FROM account_balances WHERE account_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1',
-                    [accountId]
-                );
-                if (latestSnap.length > 0 && latestSnap[0].balance_cents !== null) {
-                    scope.run(
-                        'UPDATE accounts SET balance_cents = ?, currency = COALESCE(currency, ?) WHERE id = ?',
-                        [latestSnap[0].balance_cents, latestSnap[0].currency || 'USD', accountId]
-                    );
                 }
             }
 
@@ -912,7 +894,7 @@ export class DataImporter {
             let maxDateStr = null;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
                 if (!Array.isArray(list) || list.length === 0 || tbl.startsWith('_')) continue;
-                if (tbl === 'account_balances' && hasCompanionTransactions) continue;
+                if (tbl === 'balances' && hasCompanionTransactions) continue;
                 importedTables.push({ table: tbl, count: list.length });
                 for (const item of list) {
                     if (!item || typeof item !== 'object') continue;
@@ -945,17 +927,6 @@ export class DataImporter {
             }
             for (const d of [spMaxDate, aeMaxDate]) {
                 if (d && (!maxDateStr || d > maxDateStr)) maxDateStr = d;
-            }
-
-            const accountNames = [];
-            const seenAcctNames = new Set();
-            for (const accountId of touchedAccountIds) {
-                const accRows = scope.queryAll('SELECT name FROM accounts WHERE id = ? LIMIT 1', [accountId]);
-                const nm = accRows.length > 0 && accRows[0].name ? String(accRows[0].name).trim() : '';
-                if (nm && !seenAcctNames.has(nm)) {
-                    seenAcctNames.add(nm);
-                    accountNames.push(nm);
-                }
             }
 
             if (batchId !== null) {
@@ -1011,85 +982,18 @@ export class DataImporter {
         for (let i = 0; i < txItems.length - 1; i++) {
             const a = txItems[i];
             const b = txItems[i + 1];
-            if (a.account_id !== b.account_id) continue;
-            if (a.balance_cents == null || b.balance_cents == null || !a.amount_cents || !b.amount_cents) continue;
-            if (a.balance_cents - a.amount_cents === b.balance_cents && a.balance_cents + b.amount_cents !== b.balance_cents) {
+            if ((a.account ?? '') !== (b.account ?? '')) continue;
+            const aBal = a._balance_cents ?? a.balance_cents;
+            const bBal = b._balance_cents ?? b.balance_cents;
+            if (aBal == null || bBal == null || !a.amount_cents || !b.amount_cents) continue;
+            if (aBal - a.amount_cents === bBal && aBal + a.amount_cents !== bBal) {
                 return true;
             }
-            if (a.balance_cents + b.amount_cents === b.balance_cents && a.balance_cents - a.amount_cents !== b.balance_cents) {
+            if (aBal + a.amount_cents === bBal && aBal - a.amount_cents !== bBal) {
                 return false;
             }
         }
         return false;
-    }
-
-    static resolveAccountForTransaction(tx, batchId = null) {
-        if (tx.account_id) {
-            const existingById = dbService.query('SELECT id FROM accounts WHERE id = ? LIMIT 1', [tx.account_id]);
-            if (existingById.length > 0) {
-                return existingById[0].id;
-            }
-        }
-
-        const acctName = tx.account_name ? String(tx.account_name).trim() : '';
-        const acctNum = tx.account_number || null;
-        const acctType = tx.account_type ? String(tx.account_type).trim() : 'checking';
-        const src = tx.source || '';
-        const txCurrency = (tx.currency || 'USD').toUpperCase();
-
-        if (acctName && !acctNum) {
-            const byName = dbService.query(
-                'SELECT id FROM accounts WHERE LOWER(name) = LOWER(?) ORDER BY id ASC LIMIT 1',
-                [acctName]
-            );
-            if (byName.length > 0) {
-                return byName[0].id;
-            }
-            dbService.query(
-                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-                [acctName, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
-            );
-            const created = dbService.query('SELECT last_insert_rowid() AS id');
-            return created[0].id;
-        }
-
-        if (acctNum) {
-            const existing = dbService.query(
-                `SELECT id FROM accounts WHERE account_number = ? ORDER BY CASE WHEN IFNULL(source, '') = ? THEN 0 ELSE 1 END, id ASC LIMIT 1`,
-                [acctNum, src]
-            );
-            if (existing.length > 0) {
-                return existing[0].id;
-            }
-
-            const label = acctName || (src ? `${src.toUpperCase()} ${acctNum}` : `Account ${acctNum}`);
-            dbService.query(
-                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [label, acctNum, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
-            );
-            const created = dbService.query('SELECT last_insert_rowid() AS id');
-            return created[0].id;
-        }
-
-        const fallback = dbService.query(
-            `SELECT id FROM accounts WHERE UPPER(IFNULL(currency, 'USD')) = ? ORDER BY CASE WHEN IFNULL(source, '') = ? THEN 0 ELSE 1 END, id ASC LIMIT 1`,
-            [txCurrency, src]
-        );
-        if (fallback.length > 0) {
-            return fallback[0].id;
-        }
-
-        const anyAccounts = dbService.query('SELECT COUNT(*) AS count FROM accounts');
-        const defaultName = (anyAccounts[0]?.count > 0 && txCurrency !== 'USD')
-            ? `Checking (${txCurrency})`
-            : 'Checking';
-
-        dbService.query(
-            'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source) VALUES (?, NULL, ?, ?, ?, ?, ?)',
-            [defaultName, acctType, txCurrency, tx.balance_cents ?? 0, batchId, tx.source || null]
-        );
-        const created = dbService.query('SELECT last_insert_rowid() AS id');
-        return created[0].id;
     }
 
     /**
@@ -1700,14 +1604,13 @@ export class DataImporter {
         if (table === 'place_visits') {
             return `${data.timestamp}|${data.end_timestamp ?? -1}|${data.lat}|${data.lng}|${src}`;
         }
-        if (table === 'account_balances') {
-            return `${data.account_id}|${data.timestamp}`;
+        if (table === 'balances') {
+            return `${data.account ?? ''}|${data.timestamp}`;
         }
         return `${data.timestamp}|${src}`;
     }
 
     static isStrictUniqueComplexRow(table, data) {
-        if (table === 'accounts') return true;
         if (table === 'transactions') return Boolean(data.transaction_id);
         if (table === 'dives') return data.dive_number !== null && data.dive_number !== undefined;
         if (table === 'posts') return Boolean(data.post_id);
@@ -1756,9 +1659,9 @@ export class DataImporter {
                 [minTime, maxTime]
             );
         }
-        if (table === 'account_balances') {
+        if (table === 'balances') {
             return dbService.query(
-                'SELECT id, timestamp, account_id, source, note FROM account_balances WHERE timestamp >= ? AND timestamp <= ?',
+                'SELECT id, timestamp, account, source, note FROM balances WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -1795,21 +1698,6 @@ export class DataImporter {
      * avoid N+1 per-row SELECTs.
      */
     static _prefetchComplexBatch(table, items) {
-        if (table === 'accounts') {
-            const byKey = new Map();
-            const rows = dbService.query('SELECT id, name, account_number, source, note FROM accounts ORDER BY id ASC');
-            for (const row of rows) {
-                const entry = { id: row.id, note: row.note ?? null, source: row.source ?? null };
-                const primaryKey = `accounts|${this.buildKey('accounts', row)}`;
-                if (!byKey.has(primaryKey)) byKey.set(primaryKey, []);
-                byKey.get(primaryKey).push(entry);
-            }
-            return {
-                byKey,
-                coversAllForRow: () => true
-            };
-        }
-
         let minTime = Infinity;
         let maxTime = -Infinity;
         for (const item of items) {
@@ -1834,7 +1722,7 @@ export class DataImporter {
 
         let selectCols = 'id, timestamp, source, note';
         if (table === 'transactions') {
-            selectCols = 'id, timestamp, account_id, transaction_id, description, amount_cents, source, note';
+            selectCols = 'id, timestamp, account, transaction_id, description, amount_cents, source, note';
         } else if (table === 'nutrition_servings') {
             selectCols = 'id, timestamp, food_name, source, note';
         } else if (table === 'music') {
@@ -1884,16 +1772,11 @@ export class DataImporter {
 
     static buildKey(table, data) {
         const src = data.source ?? '';
-        if (table === 'accounts') {
-            if (data.account_number) {
-                return `num|${data.account_number}|${src}`;
-            }
-            return `name|${String(data.name ?? '').trim().toLowerCase()}|${src}`;
-        } else if (table === 'transactions') {
+        if (table === 'transactions') {
             if (data.transaction_id) {
-                return `txid|${data.account_id ?? ''}|${data.transaction_id}|${src}`;
+                return `txid|${data.account ?? ''}|${data.transaction_id}|${src}`;
             }
-            return `pos|${data.account_id ?? ''}|${data.timestamp}|${data.description ?? ''}|${data.amount_cents}|${src}`;
+            return `pos|${data.account ?? ''}|${data.timestamp}|${data.description ?? ''}|${data.amount_cents}|${src}`;
         } else if (table === 'nutrition_servings') {
             return `${data.timestamp}|${data.food_name ?? ''}|${src}`;
         } else if (table === 'music') {
@@ -1918,28 +1801,16 @@ export class DataImporter {
         const execQuery = (sql, params) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
         const src = data.source ?? '';
         let result = [];
-        if (table === 'accounts') {
-            if (data.account_number) {
-                result = execQuery(
-                    "SELECT id, note, source FROM accounts WHERE account_number = ? AND IFNULL(source, '') = ? ORDER BY id",
-                    [data.account_number, src]
-                );
-            } else {
-                result = execQuery(
-                    "SELECT id, note, source FROM accounts WHERE account_number IS NULL AND LOWER(name) = LOWER(?) AND IFNULL(source, '') = ? ORDER BY id",
-                    [data.name ?? '', src]
-                );
-            }
-        } else if (table === 'transactions') {
+        if (table === 'transactions') {
             if (data.transaction_id) {
                 result = execQuery(
-                    "SELECT id, note, source FROM transactions WHERE account_id IS ? AND transaction_id = ? AND IFNULL(source, '') = ? ORDER BY id",
-                    [data.account_id ?? null, data.transaction_id, src]
+                    "SELECT id, note, source FROM transactions WHERE IFNULL(account, '') = ? AND transaction_id = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.account ?? '', data.transaction_id, src]
                 );
             } else {
                 result = execQuery(
-                    "SELECT id, note, source FROM transactions WHERE account_id IS ? AND timestamp = ? AND description IS ? AND amount_cents = ? AND IFNULL(source, '') = ? ORDER BY id",
-                    [data.account_id ?? null, data.timestamp, data.description ?? null, data.amount_cents, src]
+                    "SELECT id, note, source FROM transactions WHERE IFNULL(account, '') = ? AND timestamp = ? AND description IS ? AND amount_cents = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.account ?? '', data.timestamp, data.description ?? null, data.amount_cents, src]
                 );
             }
         } else if (table === 'nutrition_servings') {
@@ -2040,10 +1911,10 @@ export class DataImporter {
             );
             return res.length > 0 ? res[0].id : null;
         }
-        if (table === 'account_balances') {
+        if (table === 'balances') {
             const res = dbService.query(
-                'SELECT id FROM account_balances WHERE account_id = ? AND timestamp = ?',
-                [data.account_id, data.timestamp]
+                "SELECT id FROM balances WHERE IFNULL(account, '') = ? AND timestamp = ?",
+                [data.account ?? '', data.timestamp]
             );
             return res.length > 0 ? res[0].id : null;
         }
@@ -2222,38 +2093,23 @@ export class DataImporter {
                 'INSERT INTO gas_daily (date, location, usage_therms, cost_usd, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
                 [data.date, data.location || null, data.usage_therms ?? 0, data.cost_usd ?? 0, batchId, data.source, data.note || null]
             );
-        } else if (table === 'accounts') {
+        } else if (table === 'balances') {
             execRun(
-                'INSERT INTO accounts (name, account_number, type, currency, balance_cents, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [
-                    data.name,
-                    data.account_number || null,
-                    data.type || 'checking',
-                    (data.currency || 'USD').toUpperCase(),
-                    data.balance_cents ?? 0,
-                    batchId,
-                    data.source ?? null,
-                    data.note || null
-                ]
-            );
-        } else if (table === 'account_balances') {
-            execRun(
-                'INSERT INTO account_balances (timestamp, account_id, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
-                [data.timestamp, data.account_id, data.balance_cents, data.currency || 'USD', batchId, data.source, data.note || null]
+                'INSERT INTO balances (timestamp, account, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [data.timestamp, data.account || null, data.balance_cents, data.currency || 'USD', batchId, data.source, data.note || null]
             );
         } else if (table === 'transactions') {
             execRun(
-                'INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, category, status, transaction_id, balance_cents, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO transactions (timestamp, account, amount_cents, currency, description, category, status, transaction_id, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
-                    data.account_id,
+                    data.account || null,
                     data.amount_cents,
                     data.currency || 'USD',
                     data.description,
                     data.category || null,
                     data.status || null,
                     data.transaction_id || null,
-                    data.balance_cents ?? null,
                     batchId,
                     data.source,
                     data.note || null

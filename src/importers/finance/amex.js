@@ -142,18 +142,19 @@ export class AmexImporter extends BaseImporter {
             noteParts.push(foreignNote);
         }
 
+        const account = accountNumber
+            ? `American Express (${accountNumber})`
+            : 'American Express';
+
         const data = {
             timestamp,
-            account_name: 'American Express',
-            account_number: accountNumber,
-            account_type: 'credit',
+            account,
             description,
             amount_cents: amountCents,
             currency,
             category,
             status: null,
-            transaction_id: transactionId,
-            balance_cents: null
+            transaction_id: transactionId
         };
         if (noteParts.length > 0) {
             data.note = noteParts.join(' · ');

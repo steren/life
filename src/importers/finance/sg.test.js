@@ -40,8 +40,7 @@ test('SgImporter (Société Générale)', async (t) => {
         const feeMapped = SgImporter.mapRow(rows[0], { rows });
         assert.strictEqual(feeMapped.data.amount_cents, -860);
         assert.strictEqual(feeMapped.data.currency, 'EUR');
-        assert.strictEqual(feeMapped.data.account_number, '00050987654');
-        assert.strictEqual(feeMapped.data.account_name, 'Société Générale');
+        assert.strictEqual(feeMapped.data.account, 'Société Générale (00050987654)');
         assert.strictEqual(feeMapped.data.description, 'COTISATION MENSUELLE SOBRIO');
         assert.strictEqual(feeMapped.data.category, 'Bank Fee');
 
@@ -103,22 +102,19 @@ test('SgImporter (Société Générale)', async (t) => {
         assert.strictEqual(r2.success, 3);
         assert.strictEqual(r2.errors, 0);
 
-        const accounts = dbService.query('SELECT * FROM accounts');
-        assert.strictEqual(accounts.length, 1);
-        assert.strictEqual(accounts[0].name, 'Société Générale');
-        assert.strictEqual(accounts[0].account_number, '00050987654');
-        assert.strictEqual(accounts[0].currency, 'EUR');
-        assert.strictEqual(accounts[0].balance_cents, 98000);
-
         const txs = dbService.query('SELECT * FROM transactions ORDER BY timestamp DESC');
         assert.strictEqual(txs.length, 3);
-        assert.strictEqual(txs[0].balance_cents, 98000);  // after -20.00 on 12/10
-        assert.strictEqual(txs[1].balance_cents, 100000); // after -50.00 on 22/07
-        assert.strictEqual(txs[2].balance_cents, 105000); // after +2000.00 on 10/07
+        assert.strictEqual(txs[0].account, 'Société Générale (00050987654)');
+        assert.strictEqual('balance_cents' in txs[0], false);
 
-        // Closing snapshot as-of 16/10/2025 was also recorded
-        const snaps = dbService.query('SELECT * FROM account_balances ORDER BY timestamp DESC');
+        // Daily + closing snapshots as-of 16/10/2025 were recorded into balances
+        const snaps = dbService.query('SELECT * FROM balances ORDER BY timestamp DESC');
         assert.strictEqual(snaps.length, 4);
-        assert.strictEqual(snaps[0].balance_cents, 98000);
+        assert.strictEqual(snaps[0].account, 'Société Générale (00050987654)');
+        assert.strictEqual(snaps[0].currency, 'EUR');
+        assert.strictEqual(snaps[0].balance_cents, 98000);  // closing as-of 16/10
+        assert.strictEqual(snaps[1].balance_cents, 98000);  // after -20.00 on 12/10
+        assert.strictEqual(snaps[2].balance_cents, 100000); // after -50.00 on 22/07
+        assert.strictEqual(snaps[3].balance_cents, 105000); // after +2000.00 on 10/07
     });
 });

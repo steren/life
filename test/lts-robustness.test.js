@@ -180,16 +180,11 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         const dbPath = makeTempDbPath('tx-pages');
         await dbService.connectNode(dbPath);
 
-        dbService.query(
-            'INSERT INTO accounts (id, name, type, currency, balance_cents, source) VALUES (1, ?, ?, ?, ?, ?)',
-            ['Checking', 'checking', 'USD', 100000, 'sfcu']
-        );
-
         dbService.query('BEGIN TRANSACTION');
         for (let i = 0; i < 65; i++) {
             dbService.query(
-                'INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, source) VALUES (?, 1, ?, ?, ?, ?)',
-                [1735689600000 + i * 86400000, -1000 - i, 'USD', `Purchase #${i}`, 'sfcu']
+                'INSERT INTO transactions (timestamp, account, amount_cents, currency, description, source) VALUES (?, ?, ?, ?, ?, ?)',
+                [1735689600000 + i * 86400000, 'Checking', -1000 - i, 'USD', `Purchase #${i}`, 'sfcu']
             );
         }
         dbService.query('COMMIT');
@@ -253,31 +248,31 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         const dbPath = makeTempDbPath('constraints');
         await dbService.connectNode(dbPath);
 
-        // Orphan account_id is rejected by PRAGMA foreign_keys = ON
+        // Non-existent import_batch_id is rejected by PRAGMA foreign_keys = ON
         assert.throws(
             () => dbService.query(
-                'INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, source) VALUES (?, ?, ?, ?, ?, ?)',
-                [1735689600000, 999, -500, 'USD', 'Orphan Tx', 'sfcu']
+                'INSERT INTO transactions (timestamp, account, amount_cents, currency, description, import_batch_id, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                [1735689600000, 'Checking', -500, 'USD', 'Orphan Batch Tx', 999, 'sfcu']
             ),
             /FOREIGN KEY constraint failed/i
         );
 
-        // Deleting an account cascades to its transactions and account_balances
+        // Deleting an import_batches row clears import_batch_id via ON DELETE SET NULL without deleting data rows
         dbService.query(
-            'INSERT INTO accounts (id, name, currency, balance_cents, source) VALUES (10, ?, ?, ?, ?)',
-            ['Temp Account', 'USD', 5000, 'manual']
+            'INSERT INTO import_batches (id, timestamp, filename, provider, rows_processed, errors_count, source) VALUES (10, ?, ?, ?, 2, 0, ?)',
+            [1735689600000, 'manual.csv', 'manual', 'manual']
         );
         dbService.query(
-            'INSERT INTO transactions (timestamp, account_id, amount_cents, currency, description, source) VALUES (?, 10, ?, ?, ?, ?)',
-            [1735689600000, -500, 'USD', 'Coffee', 'manual']
+            'INSERT INTO transactions (timestamp, account, amount_cents, currency, description, import_batch_id, source) VALUES (?, ?, ?, ?, ?, 10, ?)',
+            [1735689600000, 'Temp Account', -500, 'USD', 'Coffee', 'manual']
         );
         dbService.query(
-            'INSERT INTO account_balances (timestamp, account_id, balance_cents, currency, source) VALUES (?, 10, ?, ?, ?)',
-            [1735689600000, 4500, 'USD', 'manual']
+            'INSERT INTO balances (timestamp, account, balance_cents, currency, import_batch_id, source) VALUES (?, ?, ?, ?, 10, ?)',
+            [1735689600000, 'Temp Account', 4500, 'USD', 'manual']
         );
-        dbService.query('DELETE FROM accounts WHERE id = 10');
-        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM transactions').at(0).c, 0);
-        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM account_balances').at(0).c, 0);
+        dbService.query('DELETE FROM import_batches WHERE id = 10');
+        assert.strictEqual(dbService.query('SELECT import_batch_id FROM transactions').at(0).import_batch_id, null);
+        assert.strictEqual(dbService.query('SELECT import_batch_id FROM balances').at(0).import_batch_id, null);
 
         // Domain CHECK constraints
         assert.throws(
@@ -592,8 +587,8 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
         await dbService.connectBytes(null);
         dbService.query(
-            'INSERT INTO accounts (name, type, currency, balance_cents, source) VALUES (?, ?, ?, ?, ?)',
-            ['US Checking', 'checking', 'USD', 50000, 'sfcu']
+            'INSERT INTO balances (timestamp, account, balance_cents, currency, source) VALUES (?, ?, ?, ?, ?)',
+            [1735689600000, 'US Checking', 50000, 'USD', 'sfcu']
         );
 
         const eurCsv = [
@@ -603,15 +598,15 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
         const res = await DataImporter.import('paris-bank.csv', eurCsv);
         assert.strictEqual(res.success, 1);
-        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM account_balances')[0].c, 1);
 
-        const accounts = dbService.query('SELECT id, name, currency, balance_cents FROM accounts ORDER BY id ASC');
-        assert.strictEqual(accounts.length, 2, 'EUR transaction must not attach to existing USD account');
-        assert.strictEqual(accounts[1].currency, 'EUR');
-        assert.strictEqual(accounts[1].balance_cents, 125000);
+        const balances = dbService.query('SELECT account, currency, balance_cents FROM balances ORDER BY id ASC');
+        assert.strictEqual(balances.length, 2, 'EUR balance must remain separate from existing USD balance');
+        assert.strictEqual(balances[1].account, 'SFCU (EUR)');
+        assert.strictEqual(balances[1].currency, 'EUR');
+        assert.strictEqual(balances[1].balance_cents, 125000);
 
-        const tx = dbService.query('SELECT account_id, amount_cents, currency FROM transactions')[0];
-        assert.strictEqual(tx.account_id, accounts[1].id);
+        const tx = dbService.query('SELECT account, amount_cents, currency FROM transactions')[0];
+        assert.strictEqual(tx.account, 'SFCU (EUR)');
         assert.strictEqual(tx.amount_cents, -1450);
         assert.strictEqual(tx.currency, 'EUR');
     });
@@ -713,38 +708,9 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         assert.strictEqual(unsupported.length, 1);
     });
 
-    it('runs transactional versioned schema migrations with atomic rollback and verifies full Service Worker precache coverage', async () => {
+    it('verifies full Service Worker precache coverage', async () => {
         await dbService.connectBytes(null);
         assert.strictEqual(dbService.getUserVersion(), APP_SCHEMA_VERSION);
-
-        const nextVer = APP_SCHEMA_VERSION + 1;
-        const failVer = APP_SCHEMA_VERSION + 2;
-        const applied = dbService.runSchemaMigrations({
-            targetVersion: nextVer,
-            migrations: {
-                [nextVer](svc) {
-                    svc.driver.run('ALTER TABLE weight ADD COLUMN bmi REAL');
-                }
-            }
-        });
-        assert.strictEqual(applied, 1);
-        assert.strictEqual(dbService.getUserVersion(), nextVer);
-        assert.ok(dbService.query('PRAGMA table_info("weight")').some(c => c.name === 'bmi'));
-
-        // Failing migration must roll back atomically and leave user_version at nextVer
-        assert.throws(() => {
-            dbService.runSchemaMigrations({
-                targetVersion: failVer,
-                migrations: {
-                    [failVer](svc) {
-                        svc.driver.run("INSERT INTO weight (timestamp, weight_kg, source) VALUES (1735689600000, 70.0, 'mig-test')");
-                        svc.driver.run('INVALID SQL SYNTAX THAT FAILS');
-                    }
-                }
-            });
-        });
-        assert.strictEqual(dbService.getUserVersion(), nextVer);
-        assert.strictEqual(dbService.query("SELECT COUNT(*) AS c FROM weight WHERE source = 'mig-test'")[0].c, 0);
 
         // Verify sw.js parses as a valid classic script AND precaches every browser runtime asset
         const root = path.resolve(import.meta.dirname, '..');

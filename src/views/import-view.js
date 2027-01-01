@@ -1024,10 +1024,10 @@ export class ImportView extends HTMLElement {
             ? 'Auto (detected DD/MM/YYYY)'
             : (st.detectedDateOrder === 'mdy' ? 'Auto (detected MM/DD/YYYY)' : 'Auto (ISO / US)');
 
-        const isFinance = st.table === 'transactions' || st.table === 'account_balances';
+        const isFinance = st.table === 'transactions' || st.table === 'balances';
         const isEnergy = st.table === 'electricity_hourly' || st.table === 'gas_daily' || st.table === 'water_daily';
-        const existingAccounts = (dbService.driver && dataRepository.getTables().includes('accounts'))
-            ? dataRepository.getAccounts()
+        const existingAccounts = (isFinance && dbService.driver && typeof dataRepository.getFinanceAccounts === 'function')
+            ? dataRepository.getFinanceAccounts()
             : [];
         const existingEnergyLocations = (isEnergy && dbService.driver && typeof dataRepository.getEnergyLocations === 'function')
             ? dataRepository.getEnergyLocations()
@@ -1128,7 +1128,7 @@ export class ImportView extends HTMLElement {
                             <input type="text" id="mapper-account-input" class="text-input" list="mapper-accounts-datalist"
                                 value="${escapeHtml(st.accountName)}" placeholder="e.g. Amex, SG Checking">
                             <datalist id="mapper-accounts-datalist">
-                                ${existingAccounts.map(a => `<option value="${escapeHtml(a.name || '')}"></option>`).join('')}
+                                ${existingAccounts.map(name => `<option value="${escapeHtml(name)}"></option>`).join('')}
                             </datalist>
                         </div>
                     ` : ''}

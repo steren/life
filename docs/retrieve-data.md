@@ -25,7 +25,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
    * **CLI Direct CSV Push (`--table`, for Agents Pushing Scraped / API / Spreadsheet Data)**:
      When pushing data from an unsupported service, custom spreadsheet, API response, or scraped table, inspect the target table schema with `node life.js schema [table_name]` and import CSV/TSV from a file or directly over `stdin` (`-`):
      ```bash
-     # 1. Discover all 21 target tables or exact columns + unit-conversion helpers for a table:
+     # 1. Discover all 20 target tables or exact columns + unit-conversion helpers for a table:
      node life.js schema
      node life.js schema transactions
 

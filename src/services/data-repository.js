@@ -159,14 +159,8 @@ export function rollbackImportBatch(batchId) {
     let deletedRows = 0;
     dbService.query('BEGIN TRANSACTION');
     try {
-        // Delete child finance tables before accounts so ON DELETE CASCADE / FK order is clean
-        const orderedTables = [
-            ...tables.filter(t => t !== 'import_batches' && t !== 'accounts'),
-            ...(tables.includes('accounts') ? ['accounts'] : [])
-        ];
-
-        for (const table of orderedTables) {
-            if (!tableHasColumn(table, 'import_batch_id')) continue;
+        for (const table of tables) {
+            if (table === 'import_batches' || !tableHasColumn(table, 'import_batch_id')) continue;
             const countRes = dbService.query(
                 `SELECT COUNT(*) AS count FROM "${table}" WHERE import_batch_id = ?`,
                 [batchId]
@@ -175,20 +169,6 @@ export function rollbackImportBatch(batchId) {
             if (count > 0) {
                 dbService.query(`DELETE FROM "${table}" WHERE import_batch_id = ?`, [batchId]);
                 deletedRows += count;
-            }
-        }
-
-        // Refresh remaining account balances from surviving snapshots
-        if (tables.includes('accounts') && tables.includes('account_balances')) {
-            const accounts = dbService.query('SELECT id FROM accounts');
-            for (const acc of accounts) {
-                const snap = dbService.query(
-                    'SELECT balance_cents FROM account_balances WHERE account_id = ? ORDER BY timestamp DESC, id DESC LIMIT 1',
-                    [acc.id]
-                );
-                if (snap.length > 0 && snap[0].balance_cents !== null) {
-                    dbService.query('UPDATE accounts SET balance_cents = ? WHERE id = ?', [snap[0].balance_cents, acc.id]);
-                }
             }
         }
 
@@ -336,8 +316,51 @@ export function getTablePage(tableName, {
 
 // --- Finance ---
 
-export function getAccounts() {
-    return dbService.query('SELECT * FROM accounts');
+/**
+ * Returns distinct non-empty account names across `balances` and `transactions`.
+ */
+export function getFinanceAccounts() {
+    const tables = new Set(getTables());
+    const seen = new Set();
+    const names = [];
+
+    for (const tbl of ['balances', 'transactions']) {
+        if (!tables.has(tbl) || !tableHasColumn(tbl, 'account')) continue;
+        const rows = dbService.query(
+            `SELECT DISTINCT account FROM "${tbl}" WHERE account IS NOT NULL AND TRIM(account) != '' ORDER BY account COLLATE NOCASE ASC`
+        );
+        for (const r of rows) {
+            const nm = String(r.account).trim();
+            if (nm && !seen.has(nm)) {
+                seen.add(nm);
+                names.push(nm);
+            }
+        }
+    }
+
+    return names.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Returns the latest balance snapshot per distinct `account` (including unnamed `''`) from `balances`.
+ */
+export function getLatestBalances() {
+    const tables = getTables();
+    if (!tables.includes('balances')) return [];
+
+    return dbService.query(
+        `SELECT b.*
+         FROM balances b
+         JOIN (
+             SELECT IFNULL(account, '') AS acct_key, MAX(timestamp) AS max_ts
+             FROM balances
+             GROUP BY IFNULL(account, '')
+         ) latest ON IFNULL(b.account, '') = latest.acct_key AND b.timestamp = latest.max_ts
+         ORDER BY b.account COLLATE NOCASE ASC, b.id DESC`
+    ).filter((row, idx, arr) => {
+        const key = row.account ?? '';
+        return idx === arr.findIndex(r => (r.account ?? '') === key);
+    });
 }
 
 export function getAccountTransactionCounts() {
@@ -345,25 +368,26 @@ export function getAccountTransactionCounts() {
     const tables = getTables();
     if (!tables.includes('transactions')) return counts;
     const rows = dbService.query(
-        'SELECT account_id, COUNT(*) AS count FROM transactions WHERE account_id IS NOT NULL GROUP BY account_id'
+        "SELECT account, COUNT(*) AS count FROM transactions WHERE account IS NOT NULL AND TRIM(account) != '' GROUP BY account"
     );
     for (const r of rows) {
-        counts.set(Number(r.account_id), Number(r.count || 0));
+        counts.set(String(r.account).trim(), Number(r.count || 0));
     }
     return counts;
 }
 
-export function getAccountBalances({ accountId, startDate, endDate } = {}) {
+export function getBalances({ account = '', startDate, endDate } = {}) {
     const tables = getTables();
-    if (!tables.includes('account_balances')) return [];
+    if (!tables.includes('balances')) return [];
 
-    let query = 'SELECT * FROM account_balances';
+    let query = 'SELECT * FROM balances';
     const params = [];
     const conditions = [];
 
-    if (accountId) {
-        conditions.push('account_id = ?');
-        params.push(accountId);
+    const acctFilter = account ? String(account).trim() : '';
+    if (acctFilter) {
+        conditions.push('account = ?');
+        params.push(acctFilter);
     }
 
     if (startDate && endDate) {
@@ -385,33 +409,34 @@ export function getAccountBalances({ accountId, startDate, endDate } = {}) {
  * combined with all snapshots inside `[startTs, endTs]`, ordered ascending by timestamp.
  * Avoids scanning decades of pre-range balance rows when rendering a bounded Finance chart.
  */
-export function getAccountBalancesWindow({ accountId, startTs, endTs } = {}) {
+export function getBalancesWindow({ account = '', startTs, endTs } = {}) {
     const tables = getTables();
-    if (!tables.includes('account_balances')) return [];
+    if (!tables.includes('balances')) return [];
 
+    const acctFilter = account ? String(account).trim() : '';
     if (startTs == null || endTs == null) {
-        return getAccountBalances({ accountId });
+        return getBalances({ account: acctFilter });
     }
 
-    const acctFilter = accountId ? ' AND account_id = ?' : '';
-    const priorParams = accountId ? [startTs, accountId] : [startTs];
+    const acctClause = acctFilter ? ' AND account = ?' : '';
+    const priorParams = acctFilter ? [startTs, acctFilter] : [startTs];
     const priorRows = dbService.query(
-        `SELECT ab.*
-         FROM account_balances ab
+        `SELECT b.*
+         FROM balances b
          JOIN (
-             SELECT account_id, MAX(timestamp) AS max_ts
-             FROM account_balances
-             WHERE timestamp < ?${acctFilter}
-             GROUP BY account_id
-         ) latest ON ab.account_id = latest.account_id AND ab.timestamp = latest.max_ts
-         ORDER BY ab.timestamp ASC, ab.id ASC`,
+             SELECT IFNULL(account, '') AS acct_key, MAX(timestamp) AS max_ts
+             FROM balances
+             WHERE timestamp < ?${acctClause}
+             GROUP BY IFNULL(account, '')
+         ) latest ON IFNULL(b.account, '') = latest.acct_key AND b.timestamp = latest.max_ts
+         ORDER BY b.timestamp ASC, b.id ASC`,
         priorParams
     );
 
-    const rangeParams = accountId ? [startTs, endTs, accountId] : [startTs, endTs];
+    const rangeParams = acctFilter ? [startTs, endTs, acctFilter] : [startTs, endTs];
     const rangeRows = dbService.query(
-        `SELECT * FROM account_balances
-         WHERE timestamp >= ? AND timestamp <= ?${acctFilter}
+        `SELECT * FROM balances
+         WHERE timestamp >= ? AND timestamp <= ?${acctClause}
          ORDER BY timestamp ASC, id ASC`,
         rangeParams
     );
@@ -419,15 +444,16 @@ export function getAccountBalancesWindow({ accountId, startTs, endTs } = {}) {
     return priorRows.length > 0 ? [...priorRows, ...rangeRows] : rangeRows;
 }
 
-export function getTransactionCategories({ accountId } = {}) {
+export function getTransactionCategories({ account = '' } = {}) {
     const tables = getTables();
     if (!tables.includes('transactions')) return [];
 
     const conditions = ["category IS NOT NULL", "TRIM(category) != ''"];
     const params = [];
-    if (accountId) {
-        conditions.push('account_id = ?');
-        params.push(accountId);
+    const acctFilter = account ? String(account).trim() : '';
+    if (acctFilter) {
+        conditions.push('account = ?');
+        params.push(acctFilter);
     }
 
     return dbService.query(
@@ -436,9 +462,9 @@ export function getTransactionCategories({ accountId } = {}) {
     ).map(r => r.category);
 }
 
-export function getTransactions({ accountId, category, search = '', startDate, endDate, limit = 50 } = {}) {
+export function getTransactions({ account = '', category, search = '', startDate, endDate, limit = 50 } = {}) {
     const { rows } = getTransactionsPage({
-        accountId,
+        account,
         category,
         search,
         startDate,
@@ -450,7 +476,7 @@ export function getTransactions({ accountId, category, search = '', startDate, e
 }
 
 export function getTransactionsPage({
-    accountId,
+    account = '',
     category = '',
     search = '',
     startDate,
@@ -476,9 +502,10 @@ export function getTransactionsPage({
     const nonDateParams = [];
     const nonDateConditions = [];
 
-    if (accountId) {
-        nonDateConditions.push('account_id = ?');
-        nonDateParams.push(accountId);
+    const acctFilter = account ? String(account).trim() : '';
+    if (acctFilter) {
+        nonDateConditions.push('account = ?');
+        nonDateParams.push(acctFilter);
     }
 
     if (category && category !== 'All') {
@@ -490,6 +517,7 @@ export function getTransactionsPage({
     if (tokens.length > 0) {
         const tokenClause = buildSqlTokenClause([
             'description',
+            'account',
             'category',
             'note',
             'status',
@@ -2200,8 +2228,7 @@ const NOTE_EXTRA_SOURCES = [
     { table: 'electricity_hourly', label: 'Electricity Note', icon: 'note', targetView: 'energy' },
     { table: 'gas_daily', label: 'Gas Note', icon: 'note', targetView: 'energy', isDateTable: true },
     { table: 'water_daily', label: 'Water Note', icon: 'note', targetView: 'energy', isDateTable: true },
-    { table: 'account_balances', label: 'Balance Note', icon: 'finance', targetView: 'finance' },
-    { table: 'accounts', label: 'Account Note', icon: 'finance', targetView: 'finance', noDate: true }
+    { table: 'balances', label: 'Balance Note', icon: 'finance', targetView: 'finance' }
 ];
 
 const NOTE_PRIMARY_SOURCES = [
@@ -2417,45 +2444,42 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
         }
     }
 
-    // 3. Finance (transactions joined with accounts)
+    // 3. Finance (transactions)
     if (tables.has('transactions')) {
-        const hasAccounts = tables.has('accounts');
-        const joinSql = hasAccounts ? 'LEFT JOIN accounts a ON t.account_id = a.id' : '';
         const exprs = [
-            't.description',
-            't.category',
-            't.note',
-            't.status',
-            't.transaction_id',
-            't.currency',
-            "PRINTF('%.2f', ABS(COALESCE(t.amount_cents, 0)) / 100.0)",
-            'CAST(ABS(COALESCE(t.amount_cents, 0)) AS TEXT)'
+            'description',
+            'account',
+            'category',
+            'note',
+            'status',
+            'transaction_id',
+            'currency',
+            "PRINTF('%.2f', ABS(COALESCE(amount_cents, 0)) / 100.0)",
+            'CAST(ABS(COALESCE(amount_cents, 0)) AS TEXT)'
         ];
-        if (hasAccounts) exprs.push('a.name');
         const tc = buildSqlTokenClause(exprs, tokens);
         const conds = [tc.sql];
         const params = [...tc.params];
         if (hasRange) {
-            conds.unshift('t.timestamp >= ? AND t.timestamp <= ?');
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
             params.unshift(startTs, endTs);
         }
         const where = `WHERE ${conds.join(' AND ')}`;
         counts.finance = Number(
-            dbService.query(`SELECT COUNT(*) AS c FROM transactions t ${joinSql} ${where}`, params)[0]?.c || 0
+            dbService.query(`SELECT COUNT(*) AS c FROM transactions ${where}`, params)[0]?.c || 0
         );
 
         if (want('finance') && counts.finance > 0) {
-            const acctSelect = hasAccounts ? ', a.name AS account_name, a.currency AS account_currency' : '';
             const rows = dbService.query(
-                `SELECT t.*${acctSelect}
-                 FROM transactions t ${joinSql}
+                `SELECT *
+                 FROM transactions
                  ${where}
-                 ORDER BY t.timestamp DESC, t.id DESC
+                 ORDER BY timestamp DESC, id DESC
                  LIMIT ?`,
                 [...params, perSourceLimit]
             );
             for (const r of rows) {
-                const cur = (r.currency || r.account_currency || 'USD').toUpperCase();
+                const cur = (r.currency || 'USD').toUpperCase();
                 buckets.finance.push({
                     id: `transactions:${r.id}`,
                     category: 'finance',
@@ -2466,10 +2490,10 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                     timestamp: r.timestamp,
                     date: toDayKey(r.timestamp),
                     title: r.description || 'Transaction',
-                    subtitle: [r.account_name, r.category].filter(Boolean).join(' · '),
+                    subtitle: [r.account, r.category].filter(Boolean).join(' · '),
                     meta: formatSignedCurrencyLabel(r.amount_cents, cur),
                     note: r.note || '',
-                    accountId: r.account_id ?? null,
+                    account: r.account || null,
                     searchSeed: query,
                     targetView: 'finance'
                 });

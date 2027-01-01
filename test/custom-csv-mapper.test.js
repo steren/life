@@ -221,18 +221,14 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         });
         assert.strictEqual(amexRes.success, 2);
 
-        const accounts = dbService.query('SELECT * FROM accounts ORDER BY id ASC');
-        assert.strictEqual(accounts.length, 2);
-        assert.strictEqual(accounts[0].name, 'SG Compte Courant');
-        assert.strictEqual(accounts[0].currency, 'EUR');
-        assert.strictEqual(accounts[1].name, 'Amex Card');
-        assert.strictEqual(accounts[1].currency, 'USD');
-
         const txs = dbService.query('SELECT * FROM transactions ORDER BY timestamp ASC');
         assert.strictEqual(txs.length, 4);
+        assert.strictEqual(txs[0].account, 'SG Compte Courant');
         assert.strictEqual(txs[0].amount_cents, -4835);
         assert.strictEqual(txs[0].currency, 'EUR');
+        assert.strictEqual(txs[1].account, 'Amex Card');
         assert.strictEqual(txs[1].amount_cents, -675); // Inverted +6.75 -> -675 cents
+        assert.strictEqual(txs[1].currency, 'USD');
 
         // Switching target type re-maps columns and validates required fields
         const switchedMap = suggestColumnMapping('weight', amexAnalysis.columns);
@@ -316,7 +312,7 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(solarRows[0].note, 'Sunny & clear\nZero clouds');
     });
 
-    it('covers every non-system SQLite column across all 21 user data tables in src/db.js', async () => {
+    it('covers every non-system SQLite column across all 20 user data tables in src/db.js', async () => {
         const dbPath = makeTempDbPath('schema-coverage');
         await dbService.connectNode(dbPath);
 

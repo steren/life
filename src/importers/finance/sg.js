@@ -190,18 +190,19 @@ export class SgImporter extends BaseImporter {
         const rawNote = String(getField(['note', 'notes', 'commentaire']) ?? '').trim();
         const accountNumber = preamble?.accountNumber || normalizeSgAccountNumber(getField(['numero de compte', 'compte'])) || null;
 
+        const account = accountNumber
+            ? `Société Générale (${accountNumber})`
+            : 'Société Générale';
+
         const data = {
             timestamp,
-            account_name: 'Société Générale',
-            account_number: accountNumber,
-            account_type: 'checking',
+            account,
             description,
             amount_cents: amountCents,
             currency,
             category,
             status: null,
-            transaction_id: null,
-            balance_cents: null
+            transaction_id: null
         };
         if (rawNote) {
             data.note = rawNote;
@@ -224,12 +225,12 @@ export class SgImporter extends BaseImporter {
         let running = preamble.closingBalanceCents;
         if (isNewestFirst) {
             for (let i = 0; i < txs.length; i++) {
-                txs[i].balance_cents = running;
+                txs[i]._balance_cents = running;
                 running -= txs[i].amount_cents;
             }
         } else {
             for (let i = txs.length - 1; i >= 0; i--) {
-                txs[i].balance_cents = running;
+                txs[i]._balance_cents = running;
                 running -= txs[i].amount_cents;
             }
         }
@@ -242,14 +243,15 @@ export class SgImporter extends BaseImporter {
         // If the statement's official balance date is newer than the last transaction date,
         // emit a closing balance snapshot on that as-of date as well.
         if (preamble.balanceTimestamp !== null && preamble.balanceTimestamp > maxTxTimestamp) {
-            if (!itemsByTable['account_balances']) {
-                itemsByTable['account_balances'] = [];
+            if (!itemsByTable['balances']) {
+                itemsByTable['balances'] = [];
             }
-            itemsByTable['account_balances'].push({
+            const account = preamble.accountNumber
+                ? `Société Générale (${preamble.accountNumber})`
+                : (txs[0]?.account || 'Société Générale');
+            itemsByTable['balances'].push({
                 timestamp: preamble.balanceTimestamp,
-                account_name: 'Société Générale',
-                account_number: preamble.accountNumber,
-                account_type: 'checking',
+                account,
                 balance_cents: preamble.closingBalanceCents,
                 currency: preamble.currency || 'EUR',
                 source: 'sg'

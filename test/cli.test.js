@@ -52,13 +52,13 @@ test('CLI Tool tests', async (t) => {
         assert.match(output, /dives\s*\|\s*\d+/, 'Output should contain dives table with row counts');
     });
 
-    await t.test('import with --demo flag should seed accounts and notes on --table imports', () => {
+    await t.test('import with --demo flag should seed demo balances and notes on --table imports', () => {
         const diveLogsSample = path.join(samplesDir, 'health/dive-logs.csv');
         execFileSync('node', [cliPath, 'import', testDbPath, diveLogsSample, '--table', 'dives', '--source', 'divelog', '--demo'], { stdio: 'pipe' });
 
         const db = new DatabaseSync(testDbPath);
-        const accounts = db.prepare('SELECT count(*) as count FROM accounts').get();
-        assert.strictEqual(accounts.count, 4, 'Accounts should be seeded');
+        const balances = db.prepare('SELECT count(*) as count FROM balances').get();
+        assert.strictEqual(balances.count, 6, 'Demo balance snapshots should be seeded');
 
         const diveWithNote = db.prepare('SELECT note FROM dives WHERE dive_number = 109').get();
         assert.ok(diveWithNote, 'Should find dive 109');
@@ -67,9 +67,9 @@ test('CLI Tool tests', async (t) => {
         db.close();
     });
 
-    await t.test('schema command lists all 21 importable tables and per-table columns + unit helpers', () => {
+    await t.test('schema command lists all 20 importable tables and per-table columns + unit helpers', () => {
         const listOut = execFileSync('node', [cliPath, 'schema'], { encoding: 'utf8' });
-        for (const tbl of ['electricity_hourly', 'dives', 'accounts', 'transactions', 'nutrition_daily', 'calendar_events', 'posts']) {
+        for (const tbl of ['electricity_hourly', 'dives', 'balances', 'transactions', 'nutrition_daily', 'calendar_events', 'posts']) {
             assert.ok(listOut.includes(tbl), `schema list should include ${tbl}`);
         }
 
@@ -165,34 +165,22 @@ test('CLI Tool tests', async (t) => {
         const exportDir = path.join(dir, 'exported_csv');
         execFileSync('node', [cliPath, 'export', financeDb, exportDir, '--format', 'csv'], { encoding: 'utf8' });
 
-        // 1. Importing exported transactions.csv directly into a fresh empty DB (where account_id=1 does not exist yet)
-        // resolves/creates a valid account without violating foreign_keys!
-        const orphanSafeDb = path.join(dir, 'orphan_safe.sqlite');
-        execFileSync('node', [
-            cliPath, 'import', orphanSafeDb, path.join(exportDir, 'transactions.csv'), '--table', 'transactions'
-        ], { encoding: 'utf8' });
-        execFileSync('node', [cliPath, 'verify', orphanSafeDb], { encoding: 'utf8' });
-
-        // 2. Importing accounts.csv then transactions.csv preserves exact amount_cents (not multiplied by 100!) and per-row source
+        // Self-contained CSV round-trip: importing exported transactions.csv directly into a fresh DB
+        // preserves account name, exact amount_cents (not multiplied by 100!), and per-row source!
         const roundTripDb = path.join(dir, 'roundtrip.sqlite');
-        execFileSync('node', [
-            cliPath, 'import', roundTripDb, path.join(exportDir, 'accounts.csv'), '--table', 'accounts'
-        ], { encoding: 'utf8' });
         execFileSync('node', [
             cliPath, 'import', roundTripDb, path.join(exportDir, 'transactions.csv'), '--table', 'transactions'
         ], { encoding: 'utf8' });
         execFileSync('node', [cliPath, 'verify', roundTripDb], { encoding: 'utf8' });
 
         const db = new DatabaseSync(roundTripDb);
-        const accs = db.prepare('SELECT * FROM accounts').all();
-        assert.strictEqual(accs.length, 1);
-        assert.strictEqual(accs[0].name, 'Amex Gold');
-
         const txs = db.prepare('SELECT * FROM transactions ORDER BY timestamp ASC').all();
         assert.strictEqual(txs.length, 2);
+        assert.strictEqual(txs[0].account, 'Amex Gold');
         assert.strictEqual(txs[0].amount_cents, -675);
         assert.strictEqual(txs[0].transaction_id, 'AMX-1');
         assert.strictEqual(txs[0].source, 'amex_agent');
+        assert.strictEqual(txs[1].account, 'Amex Gold');
         assert.strictEqual(txs[1].amount_cents, 25000);
         db.close();
     });

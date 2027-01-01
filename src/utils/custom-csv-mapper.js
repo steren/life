@@ -449,13 +449,10 @@ export const CUSTOM_CSV_TABLES = [
             { key: '_debit_major', label: 'Debit / Expense Column', type: 'currency', aliases: ['debit', 'débit', 'withdrawal', 'outflow', 'expense'] },
             { key: '_credit_major', label: 'Credit / Income Column', type: 'currency', aliases: ['credit', 'crédit', 'deposit', 'inflow', 'income'] },
             { key: 'amount_cents', label: 'Amount (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['amount_cents', 'amount cents'] },
-            { key: '_balance_major', label: 'Running Balance', type: 'currency', aliases: ['balance', 'solde', 'running balance', 'account balance'] },
-            { key: 'balance_cents', label: 'Running Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
+            { key: '_balance_major', label: 'Running Balance (records into balances)', type: 'currency', aliases: ['balance', 'solde', 'running balance', 'account balance'] },
             { key: 'currency', label: 'Currency (ISO 4217, e.g. USD, EUR)', type: 'text', aliases: ['currency', 'devise', 'curr'] },
             { key: 'category', label: 'Category', type: 'text', aliases: ['category', 'categorie', 'catégorie', 'type'] },
-            { key: 'account_id', label: 'Account ID', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['account_id', 'account id'] },
-            { key: 'account_name', label: 'Account Name', type: 'text', aliases: ['account name', 'account', 'card member', 'compte'] },
-            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number', 'card number', 'numero de compte', 'iban'] },
+            { key: 'account', label: 'Account', type: 'text', aliases: ['account', 'account name', 'account number', 'card member', 'card number', 'compte', 'numero de compte', 'iban'] },
             { key: 'status', label: 'Status (Posted / Pending)', type: 'text', aliases: ['status', 'state', 'statut'] },
             { key: 'transaction_id', label: 'Transaction / Reference ID', type: 'text', aliases: ['transaction id', 'reference', 'ref', 'check', 'id'] },
             { key: 'note', label: 'Note / Memo', type: 'text', aliases: ['memo', 'note', 'notes', 'additional details', 'extended details', 'comments'] },
@@ -463,40 +460,20 @@ export const CUSTOM_CSV_TABLES = [
         ]
     },
     {
-        table: 'account_balances',
-        label: 'Finance — Account Balance Snapshots',
+        table: 'balances',
+        label: 'Finance — Account Balances',
         group: 'Finance',
         category: 'finance',
         timeMode: 'timestamp',
         overflowCol: null,
-        keywords: ['net worth', 'balance history', 'account balance', 'closing balance'],
+        keywords: ['net worth', 'balance history', 'account balance', 'closing balance', 'balances'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp', 'as of'] },
-            { key: '_balance_major', label: 'Balance Amount', type: 'currency', aliases: ['balance', 'amount', 'value', 'solde', 'net worth'] },
+            { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'account', label: 'Account', type: 'text', aliases: ['account', 'account name', 'name', 'account number', 'compte', 'label'] },
+            { key: '_balance_major', label: 'Balance Amount', type: 'currency', aliases: ['balance', 'current balance', 'amount', 'value', 'solde', 'net worth'] },
             { key: 'balance_cents', label: 'Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
-            { key: 'currency', label: 'Currency (ISO 4217)', type: 'text', aliases: ['currency', 'devise'] },
-            { key: 'account_id', label: 'Account ID', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['account_id', 'account id'] },
-            { key: 'account_name', label: 'Account Name', type: 'text', aliases: ['account', 'account name', 'name'] },
-            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number'] },
-            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes'] },
-            SOURCE_FIELD
-        ]
-    },
-    {
-        table: 'accounts',
-        label: 'Finance — Accounts',
-        group: 'Finance',
-        category: 'finance',
-        timeMode: 'none',
-        overflowCol: null,
-        keywords: ['account type', 'account_number', 'balance_cents', 'checking', 'savings', 'retirement'],
-        fields: [
-            { key: 'name', label: 'Account Name', type: 'text', required: true, aliases: ['name', 'account name', 'account', 'compte', 'label'] },
-            { key: 'account_number', label: 'Account Number', type: 'text', aliases: ['account number', 'number', 'iban', 'card number', 'numero de compte'] },
-            { key: 'type', label: 'Account Type (checking, savings, credit, retirement…)', type: 'text', aliases: ['type', 'account type', 'category'] },
             { key: 'currency', label: 'Currency (ISO 4217)', type: 'text', aliases: ['currency', 'devise', 'curr'] },
-            { key: '_balance_major', label: 'Current Balance (major units)', type: 'currency', aliases: ['balance', 'current balance', 'solde', 'amount'] },
-            { key: 'balance_cents', label: 'Current Balance (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['balance_cents', 'balance cents'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'memo', 'comments'] },
             SOURCE_FIELD
         ]
@@ -641,9 +618,9 @@ const TABLE_NAME_ALIASES = {
     nutrition_serving: 'nutrition_servings',
     transaction: 'transactions',
     tx: 'transactions',
-    account_balance: 'account_balances',
-    balances: 'account_balances',
-    account: 'accounts',
+    balance: 'balances',
+    account_balance: 'balances',
+    account_balances: 'balances',
     place: 'place_visits',
     places: 'place_visits',
     place_visit: 'place_visits',
@@ -1297,7 +1274,7 @@ export function validateCustomCsvMapping(mappingConfig) {
         }
     }
 
-    if (meta.table === 'account_balances') {
+    if (meta.table === 'balances') {
         if (!assigned.has('_balance_major') && !assigned.has('balance_cents')) {
             return { valid: false, reason: 'Map a Balance column (major units or balance_cents).' };
         }
@@ -1847,38 +1824,18 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             out.location = defaultLocation;
         }
 
-        if (table === 'accounts') {
-            if (!out.name) {
-                recordRowError(rowIdx, `Missing required account name${buildRowSnippet(row)}`);
-                continue;
-            }
+        if (table === 'transactions' || table === 'balances') {
             const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
             out.currency = cur;
-            if (balanceMajorRaw !== null) {
-                const bCents = parseMinorUnits(balanceMajorRaw, cur);
-                if (bCents !== null) out.balance_cents = bCents;
-            }
-            if (out.balance_cents === undefined || out.balance_cents === null) {
-                out.balance_cents = 0;
-            }
-            if (!out.type) {
-                out.type = 'checking';
-            }
-        }
-
-        if (table === 'transactions' || table === 'account_balances') {
-            const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
-            out.currency = cur;
-            if (!out.account_name && defaultAccountName) {
-                out.account_name = defaultAccountName;
-            }
-
-            if (balanceMajorRaw !== null) {
-                const bCents = parseMinorUnits(balanceMajorRaw, cur);
-                if (bCents !== null) out.balance_cents = bCents;
+            if (!out.account && defaultAccountName) {
+                out.account = defaultAccountName;
             }
 
             if (table === 'transactions') {
+                if (balanceMajorRaw !== null) {
+                    const bCents = parseMinorUnits(balanceMajorRaw, cur);
+                    if (bCents !== null) out._balance_cents = bCents;
+                }
                 let amountCents = (out.amount_cents !== undefined && out.amount_cents !== null)
                     ? out.amount_cents
                     : null;
@@ -1904,12 +1861,18 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                 }
                 out.amount_cents = amountCents;
                 if (!out.description) out.description = 'Transaction';
-            } else if (out.balance_cents === undefined || out.balance_cents === null) {
-                recordRowError(
-                    rowIdx,
-                    `Missing or invalid account balance ${quoteShort(balanceMajorRaw)}${buildRowSnippet(row)}`
-                );
-                continue;
+            } else {
+                if (balanceMajorRaw !== null) {
+                    const bCents = parseMinorUnits(balanceMajorRaw, cur);
+                    if (bCents !== null) out.balance_cents = bCents;
+                }
+                if (out.balance_cents === undefined || out.balance_cents === null) {
+                    recordRowError(
+                        rowIdx,
+                        `Missing or invalid account balance ${quoteShort(balanceMajorRaw)}${buildRowSnippet(row)}`
+                    );
+                    continue;
+                }
             }
         }
 

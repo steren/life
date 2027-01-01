@@ -60,17 +60,21 @@ export class SfcuImporter extends BaseImporter {
         const memo = row['Memo'] || row['Note'];
         const note = memo ? memo.toString().trim() || undefined : undefined;
 
+        const account = accountNumber
+            ? `SFCU ${accountNumber}`
+            : (currency === 'USD' ? 'SFCU' : `SFCU (${currency})`);
+
         const data = {
             timestamp: isoDate,
-            account_number: accountNumber,
+            account,
             description,
             amount_cents: amountCents,
             currency,
             category,
             status,
-            transaction_id: transactionId,
-            balance_cents: balanceCents
+            transaction_id: transactionId
         };
+        if (balanceCents !== null) data._balance_cents = balanceCents;
         if (note) data.note = note;
 
         return {

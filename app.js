@@ -916,7 +916,7 @@ async function navigateToSearchResult({ item, action, query } = {}) {
         if (state.currentViewInstance && typeof state.currentViewInstance.applyExternalSearch === 'function') {
             state.currentViewInstance.applyExternalSearch({
                 query: query || item.title || '',
-                accountId: item.accountId ?? null
+                account: item.account || ''
             });
         }
         return;

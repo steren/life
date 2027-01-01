@@ -19,7 +19,8 @@ export class FinanceView extends DataView {
     constructor() {
         super();
         this.accounts = [];
-        this.currentAccount = null;
+        this.latestBalances = [];
+        this.currentAccount = '';
         this.currentCategory = '';
         this.searchQuery = '';
         this.txPage = 1;
@@ -83,13 +84,13 @@ export class FinanceView extends DataView {
         await this.loadTransactions();
     }
 
-    applyExternalSearch({ query = '', accountId = null } = {}) {
+    applyExternalSearch({ query = '', account = '' } = {}) {
         const select = this.querySelector('#finance-account-select');
-        if (accountId !== null && accountId !== undefined && select) {
-            const strId = String(accountId);
-            if (Array.from(select.options).some(opt => opt.value === strId)) {
-                this.currentAccount = Number(accountId);
-                select.value = strId;
+        const nextAccount = account ? String(account).trim() : '';
+        if (nextAccount && select) {
+            if (Array.from(select.options).some(opt => opt.value === nextAccount)) {
+                this.currentAccount = nextAccount;
+                select.value = nextAccount;
             }
         }
         this.currentCategory = '';
@@ -101,6 +102,7 @@ export class FinanceView extends DataView {
         if (searchInput) searchInput.value = this.searchQuery;
 
         this.txPage = 1;
+        this.updateSummaryDisplay();
         this.populateCategoryOptions();
         this.loadBalanceChart();
         this.loadTransactions();
@@ -110,7 +112,7 @@ export class FinanceView extends DataView {
         const catSelect = this.querySelector('#finance-category-select');
         if (!catSelect) return;
 
-        const categories = dataRepository.getTransactionCategories({ accountId: this.currentAccount });
+        const categories = dataRepository.getTransactionCategories({ account: this.currentAccount });
         if (categories.length === 0) {
             catSelect.hidden = true;
             this.currentCategory = '';
@@ -139,67 +141,66 @@ export class FinanceView extends DataView {
         this.loadTransactions();
     }
 
+    updateSummaryDisplay() {
+        const headingEl = this.querySelector('#total-money-heading');
+        const totalEl = this.querySelector('#total-money');
+        if (!totalEl) return;
+
+        if (headingEl) {
+            headingEl.textContent = this.currentAccount ? `${this.currentAccount} — Balance` : 'Total Balance';
+        }
+
+        const relevant = this.currentAccount
+            ? this.latestBalances.filter(b => (b.account || '') === this.currentAccount)
+            : this.latestBalances;
+
+        if (relevant.length === 0) {
+            totalEl.textContent = this.currentAccount ? 'No balance snapshots' : 'No data';
+            return;
+        }
+
+        const totalByCurrency = new Map();
+        for (const snap of relevant) {
+            const cents = snap.balance_cents !== undefined && snap.balance_cents !== null
+                ? Number(snap.balance_cents)
+                : 0;
+            const currency = (snap.currency || 'USD').toUpperCase();
+            totalByCurrency.set(currency, (totalByCurrency.get(currency) || 0) + cents);
+        }
+
+        this.updateMultiCurrencyAmount('total-money', totalByCurrency);
+    }
+
     async loadSummary() {
         const tables = dataRepository.getTables();
+        this.latestBalances = tables.includes('balances') ? dataRepository.getLatestBalances() : [];
+        this.accounts = dataRepository.getFinanceAccounts();
+        this.updateSummaryDisplay();
 
-        if (tables.includes('accounts')) {
-            const accounts = dataRepository.getAccounts();
-            this.accounts = accounts;
+        const select = this.querySelector('#finance-account-select');
+        if (!select) return;
 
-            // Group balances by ISO currency code so mixed currencies are never erroneously summed
-            const totalByCurrency = new Map();
-            const retirementByCurrency = new Map();
-            const sellByCurrency = new Map();
+        const txCounts = dataRepository.getAccountTransactionCounts();
+        this.accounts.forEach(accountName => {
+            const opt = document.createElement('option');
+            opt.value = accountName;
+            const txCount = txCounts.get(accountName) || 0;
+            opt.textContent = txCount > 0 ? `${accountName} · ${txCount.toLocaleString()}` : accountName;
+            select.appendChild(opt);
+        });
 
-            const addCents = (map, currency, cents) => {
-                map.set(currency, (map.get(currency) || 0) + cents);
-            };
-
-            accounts.forEach(acc => {
-                const cents = acc.balance_cents !== undefined && acc.balance_cents !== null
-                    ? Number(acc.balance_cents)
-                    : 0;
-                const currency = (acc.currency || 'USD').toUpperCase();
-                const type = (acc.type || '').toLowerCase();
-                const name = (acc.name || '').toLowerCase();
-
-                if (type.includes('retirement') || name.includes('pension')) {
-                    addCents(retirementByCurrency, currency, cents);
-                } else if (type.includes('sell') || name.includes('stock') || name.includes('crypto')) {
-                    addCents(sellByCurrency, currency, cents);
-                    addCents(totalByCurrency, currency, cents);
-                } else {
-                    addCents(totalByCurrency, currency, cents);
-                }
-            });
-
-            this.updateMultiCurrencyAmount('total-money', totalByCurrency);
-            this.updateMultiCurrencyAmount('retirement-money', retirementByCurrency);
-            this.updateMultiCurrencyAmount('sell-money', sellByCurrency);
-
-            const select = this.querySelector('#finance-account-select');
-            const txCounts = dataRepository.getAccountTransactionCounts();
-            accounts.forEach(acc => {
-                const opt = document.createElement('option');
-                opt.value = acc.id;
-                const baseLabel = acc.account_number ? `${acc.name} (${acc.account_number})` : acc.name;
-                const txCount = txCounts.get(Number(acc.id)) || 0;
-                opt.textContent = txCount > 0 ? `${baseLabel} · ${txCount.toLocaleString()}` : baseLabel;
-                select.appendChild(opt);
-            });
-
-            select.addEventListener('change', (e) => {
-                this.currentAccount = e.target.value ? Number(e.target.value) : null;
-                this.txPage = 1;
-                this.populateCategoryOptions();
-                this.loadBalanceChart();
-                this.loadTransactions();
-            });
-        } else {
-            this.querySelector('#total-money').textContent = 'No data';
-            this.querySelector('#retirement-money').textContent = 'No data';
-            this.querySelector('#sell-money').textContent = 'No data';
+        if (this.currentAccount && this.accounts.includes(this.currentAccount)) {
+            select.value = this.currentAccount;
         }
+
+        select.addEventListener('change', (e) => {
+            this.currentAccount = e.target.value || '';
+            this.txPage = 1;
+            this.updateSummaryDisplay();
+            this.populateCategoryOptions();
+            this.loadBalanceChart();
+            this.loadTransactions();
+        });
     }
 
     loadBalanceChart() {
@@ -215,8 +216,8 @@ export class FinanceView extends DataView {
             parsedRangeEndTs = endD.getTime();
         }
 
-        const allSnapshots = dataRepository.getAccountBalancesWindow({
-            accountId: this.currentAccount,
+        const allSnapshots = dataRepository.getBalancesWindow({
+            account: this.currentAccount,
             startTs: parsedRangeStartTs,
             endTs: parsedRangeEndTs
         });
@@ -236,20 +237,18 @@ export class FinanceView extends DataView {
         const lastSnapDayTs = new Date(allSnapshots[allSnapshots.length - 1].timestamp).setHours(0, 0, 0, 0);
         const effectiveEndDayTs = Math.min(rangeEndDate.getTime(), lastSnapDayTs);
 
-        const accountCurrencyMap = new Map();
-        this.accounts.forEach(a => accountCurrencyMap.set(a.id, (a.currency || 'USD').toUpperCase()));
-
         const byAccount = new Map();
         const currencies = new Set();
         for (const snap of allSnapshots) {
-            const cur = (snap.currency || accountCurrencyMap.get(snap.account_id) || 'USD').toUpperCase();
+            const acctKey = snap.account || '';
+            const cur = (snap.currency || 'USD').toUpperCase();
             currencies.add(cur);
-            if (!byAccount.has(snap.account_id)) byAccount.set(snap.account_id, { currency: cur, list: [] });
-            byAccount.get(snap.account_id).list.push(snap);
+            if (!byAccount.has(acctKey)) byAccount.set(acctKey, { currency: cur, list: [] });
+            byAccount.get(acctKey).list.push(snap);
         }
 
         const pointers = new Map();
-        const currentBalances = new Map(); // account_id -> { currency, cents }
+        const currentBalances = new Map(); // account -> { currency, cents }
         for (const [accId, entry] of byAccount.entries()) {
             entry.list.sort((a, b) => a.timestamp - b.timestamp);
             // Seed carry-forward balance prior to rangeStartTs directly without walking pre-range years
@@ -361,7 +360,7 @@ export class FinanceView extends DataView {
                 pageCount,
                 netByCurrency = []
             } = dataRepository.getTransactionsPage({
-                accountId: this.currentAccount,
+                account: this.currentAccount,
                 category: this.currentCategory,
                 search: this.searchQuery,
                 startDate: this.startDate,
@@ -434,6 +433,9 @@ export class FinanceView extends DataView {
             tbody.innerHTML = transactions.map(t => {
                 const dateHtml = hl(formatLocalDate(t.timestamp) || '');
                 const descHtml = hl(t.description || 'Unknown');
+                const acctHtml = (!this.currentAccount && t.account && this.accounts.length > 1)
+                    ? ` <span class="tx-category-badge">${hl(t.account)}</span>`
+                    : '';
                 const catHtml = t.category
                     ? ` <span class="tx-category-badge">${hl(t.category)}</span>`
                     : '';
@@ -448,7 +450,7 @@ export class FinanceView extends DataView {
                 return `
                     <tr>
                         <td class="tabular-date">${dateHtml}</td>
-                        <td>${descHtml}${catHtml}${noteHtml}</td>
+                        <td>${descHtml}${acctHtml}${catHtml}${noteHtml}</td>
                         <td class="align-right ${amountClass}">
                             ${hl(formattedAmount)}
                         </td>

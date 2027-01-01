@@ -21,8 +21,8 @@ test('SfcuImporter with Real Data', async (t) => {
 
         const mappedDebit = SfcuImporter.mapRow(debitRow);
         assert.strictEqual(mappedDebit.data.amount_cents, -180000);
-        assert.strictEqual(mappedDebit.data.balance_cents, 3758329);
-        assert.strictEqual(mappedDebit.data.account_number, '******3444');
+        assert.strictEqual(mappedDebit.data._balance_cents, 3758329);
+        assert.strictEqual(mappedDebit.data.account, 'SFCU ******3444');
         assert.strictEqual(mappedDebit.data.status, 'Posted');
         assert.strictEqual(mappedDebit.data.currency, 'USD');
         assert.strictEqual(mappedDebit.data.description, 'ACH Debit Property Mgmt - RENT');
@@ -33,7 +33,7 @@ test('SfcuImporter with Real Data', async (t) => {
 
         const mappedCredit = SfcuImporter.mapRow(creditRow);
         assert.strictEqual(mappedCredit.data.amount_cents, 250000);
-        assert.strictEqual(mappedCredit.data.balance_cents, 3938329);
+        assert.strictEqual(mappedCredit.data._balance_cents, 3938329);
     });
 
     await t.test('parses amounts with thousands separators and currency symbols into exact cents', () => {
@@ -65,7 +65,8 @@ test('SfcuImporter with Real Data', async (t) => {
         assert.strictEqual(SfcuImporter.detect(bankRows), true);
         const mapped = SfcuImporter.mapRow(bankRows[0]);
         assert.strictEqual(mapped.data.amount_cents, -675);
-        assert.strictEqual(mapped.data.balance_cents, 142025);
+        assert.strictEqual(mapped.data._balance_cents, 142025);
+        assert.strictEqual(mapped.data.account, 'SFCU');
         assert.strictEqual(mapped.data.transaction_id, 'TX-991');
     });
 });

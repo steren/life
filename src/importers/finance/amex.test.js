@@ -62,9 +62,7 @@ test('AmexImporter', async (t) => {
         const mappedCharge = AmexImporter.mapRow(chargeRow, { rows });
         assert.strictEqual(mappedCharge.data.amount_cents, -1845);
         assert.strictEqual(mappedCharge.data.description, 'SUNRISE BAKERY SAN FRANCISCO CA');
-        assert.strictEqual(mappedCharge.data.account_number, '-21004');
-        assert.strictEqual(mappedCharge.data.account_name, 'American Express');
-        assert.strictEqual(mappedCharge.data.account_type, 'credit');
+        assert.strictEqual(mappedCharge.data.account, 'American Express (-21004)');
         assert.strictEqual(mappedCharge.data.transaction_id, '320253520100001011');
         assert.strictEqual(mappedCharge.data.category, 'Restaurant-Bar & Café');
         assert.strictEqual(mappedCharge.data.note, undefined);
@@ -98,7 +96,7 @@ test('AmexImporter', async (t) => {
         assert.strictEqual(d2.getDate(), 5);
     });
 
-    await t.test('imports into SQLite creating credit accounts per card suffix and deduplicating on re-import', async () => {
+    await t.test('imports into SQLite labeling distinct card suffixes on transactions and deduplicating on re-import', async () => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-amex-'));
         tempDirs.push(dir);
         await dbService.connectNode(path.join(dir, 'amex.sqlite'));
@@ -113,12 +111,10 @@ test('AmexImporter', async (t) => {
         assert.strictEqual(res2.success, 11);
         assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM transactions')[0].c, 11);
 
-        const accounts = dbService.query('SELECT * FROM accounts ORDER BY account_number ASC');
-        assert.strictEqual(accounts.length, 2);
-        assert.strictEqual(accounts[0].name, 'American Express');
-        assert.strictEqual(accounts[0].account_number, '-21004');
-        assert.strictEqual(accounts[0].type, 'credit');
-        assert.strictEqual(accounts[1].account_number, '-21012');
-        assert.strictEqual(accounts[1].type, 'credit');
+        const accounts = dbService.query('SELECT DISTINCT account FROM transactions ORDER BY account ASC');
+        assert.deepStrictEqual(accounts.map(r => r.account), [
+            'American Express (-21004)',
+            'American Express (-21012)'
+        ]);
     });
 });

@@ -38,7 +38,7 @@ after(() => {
 
 test('DataImporter schema, deduplication, and multi-source handling', async (t) => {
 
-    await t.test('preserves identical same-day transactions, creates accounts dynamically, and records account_balances', async () => {
+    await t.test('preserves identical same-day transactions, sets account labels directly, and records balances', async () => {
         const csv = [
             'Account Number,Post Date,Check,Description,Debit,Credit,Status,Balance',
             '"******3444",12/30/2025,,"ACH Debit Coffee Shop",5.50,,Posted,100.00',
@@ -52,6 +52,8 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         let rows = dbService.query("SELECT * FROM transactions WHERE description = 'ACH Debit Coffee Shop'");
         assert.strictEqual(rows.length, 2, 'Both identical coffee purchases should be stored');
         assert.strictEqual(rows[0].amount_cents, -550);
+        assert.strictEqual(rows[0].account, 'SFCU ******3444');
+        assert.strictEqual('balance_cents' in rows[0], false);
 
         // Re-importing the same file must not collapse nor duplicate them
         await DataImporter.import('AccountHistory.csv', csv);
@@ -59,15 +61,12 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         rows = dbService.query("SELECT * FROM transactions WHERE description = 'ACH Debit Coffee Shop'");
         assert.strictEqual(rows.length, 2, 'Re-import should neither collapse nor duplicate');
 
-        const accounts = dbService.query('SELECT * FROM accounts ORDER BY id');
-        assert.strictEqual(accounts.length, 2, 'Two distinct account numbers should create two accounts');
-        assert.strictEqual(accounts[0].account_number, '******3444');
-        assert.strictEqual(accounts[0].balance_cents, 590);
-        assert.strictEqual(accounts[1].account_number, '******9999');
-        assert.strictEqual(accounts[1].balance_cents, 125000);
-
-        const snaps = dbService.query('SELECT * FROM account_balances ORDER BY account_id');
-        assert.strictEqual(snaps.length, 2);
+        const snaps = dbService.query('SELECT * FROM balances ORDER BY account ASC');
+        assert.strictEqual(snaps.length, 2, 'Two distinct accounts should record two closing balance snapshots');
+        assert.strictEqual(snaps[0].account, 'SFCU ******3444');
+        assert.strictEqual(snaps[0].balance_cents, 590);
+        assert.strictEqual(snaps[1].account, 'SFCU ******9999');
+        assert.strictEqual(snaps[1].balance_cents, 125000);
     });
 
     await t.test('preserves multiple servings logged at the same time and stays idempotent', async () => {
@@ -280,9 +279,9 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         ].join('\n');
         await DataImporter.import('SingleDay.csv', singleDayBankCsv);
 
-        const acct7777 = dbService.query("SELECT * FROM accounts WHERE account_number = '******7777'");
-        assert.strictEqual(acct7777.length, 1);
-        assert.strictEqual(acct7777[0].balance_cents, 50000, 'Posted closing balance ($500.00) should win over Pending ($490) and morning ($550)');
+        const bal7777 = dbService.query("SELECT * FROM balances WHERE account = 'SFCU ******7777'");
+        assert.strictEqual(bal7777.length, 1);
+        assert.strictEqual(bal7777[0].balance_cents, 50000, 'Posted closing balance ($500.00) should win over Pending ($490) and morning ($550)');
     });
 
     await t.test('ties energy & water data to location with PG&E preamble extraction, Tesla/Flume latest-location heuristic, multi-property separation, row error details, table sorting, and duration breakdown', async () => {

@@ -158,21 +158,20 @@ describe('Import & Display Performance Optimizations', () => {
         }
     });
 
-    test('getAccountBalancesWindow, getElectricitySeries, getSpatialData, and decodeImportBytes utf8Bytes fast-path', async () => {
+    test('getBalancesWindow, getElectricitySeries, getSpatialData, and decodeImportBytes utf8Bytes fast-path', async () => {
         const rawUtf8 = new TextEncoder().encode('date,liters\n2025-01-01,100\n');
         const decoded = await decodeImportBytes(rawUtf8, 'water.csv');
         assert.strictEqual(decoded.utf8Bytes, rawUtf8);
 
         await dbService.connectBytes(null);
         try {
-            dbService.query("INSERT INTO accounts (id, name, type, currency, balance_cents) VALUES (1, 'Checking', 'checking', 'USD', 50000)");
-            dbService.query("INSERT INTO account_balances (timestamp, account_id, balance_cents, currency) VALUES (1000, 1, 10000, 'USD')");
-            dbService.query("INSERT INTO account_balances (timestamp, account_id, balance_cents, currency) VALUES (2000, 1, 25000, 'USD')");
-            dbService.query("INSERT INTO account_balances (timestamp, account_id, balance_cents, currency) VALUES (5000, 1, 40000, 'USD')");
-            dbService.query("INSERT INTO account_balances (timestamp, account_id, balance_cents, currency) VALUES (9000, 1, 50000, 'USD')");
+            dbService.query("INSERT INTO balances (timestamp, account, balance_cents, currency) VALUES (1000, 'Checking', 10000, 'USD')");
+            dbService.query("INSERT INTO balances (timestamp, account, balance_cents, currency) VALUES (2000, 'Checking', 25000, 'USD')");
+            dbService.query("INSERT INTO balances (timestamp, account, balance_cents, currency) VALUES (5000, 'Checking', 40000, 'USD')");
+            dbService.query("INSERT INTO balances (timestamp, account, balance_cents, currency) VALUES (9000, 'Checking', 50000, 'USD')");
 
-            const windowed = dataRepository.getAccountBalancesWindow({
-                accountId: 1,
+            const windowed = dataRepository.getBalancesWindow({
+                account: 'Checking',
                 startTs: 4000,
                 endTs: 6000
             });

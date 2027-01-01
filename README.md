@@ -61,18 +61,18 @@ node life.js import <db_path> <file_or_dir_or_-> [options]
 ```
 
 Options:
-- `--table <name>`: Import CSV/TSV directly into any of the 21 SQLite tables (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
+- `--table <name>`: Import CSV/TSV directly into any of the 20 SQLite tables (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
 - `--source <slug>`: Provenance `source` tag for `--table` imports (defaults to `<csv_name>_csv`).
 - `--map <col=field,...>`: Override or bind CSV columns for `--table` imports (repeatable; pass `col=ignore` to skip a column).
 - `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
-- `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance `--table` imports (`transactions`, `account_balances`, `accounts`).
+- `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance imports (`transactions`, `balances`).
 - `--location <name>`: Property or service address for energy & water imports (`electricity_hourly`, `gas_daily`, `water_daily`; defaults to embedded file address or the latest known location).
 - `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
 - `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
 - `--skip-errors`: Import valid rows and skip invalid rows when a file has row-level errors (by default, files with any row error are rejected atomically with `0` rows written).
 - `--backup`: Write `<db_path>.bak` before modifying an existing database.
-- `--demo`: Seeds the `accounts` table with standard demo accounts and adds custom note annotations for 2025 records.
+- `--demo`: Seeds demo `balances` snapshots and adds custom note annotations for 2025 records.
 
 Agent CSV push example (`stdin` heredoc):
 
@@ -87,7 +87,7 @@ CSV
 Additional schema inspection and long-term maintenance commands:
 
 ```bash
-node life.js schema [table_name]                        # List all 21 importable tables or columns for one table
+node life.js schema [table_name]                        # List all 20 importable tables or columns for one table
 node life.js verify <db_path>                           # Integrity, foreign-key, and schema header check
 node life.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
 node life.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table
@@ -119,6 +119,7 @@ node life.js rollback <db_path> <batch_id>              # Undo an import batch b
 
 ### Database
 *   **Schema**: Expected tables and columns are documented in [docs/schema.md](docs/schema.md).
+*   **Denormalized Tables**: Prefer flat, self-contained data tables with human-readable values directly on each row (e.g., `account`, `location`) and **no references to other data tables** (only `import_batch_id` links rows to `import_batches` for rollback).
 *   **Naming Convention**: Numeric measurement and monetary columns must include their unit in the name (e.g., `energy_kwh`, `duration_minutes`, `distance_meters`, `amount_cents`, `cost_usd`).
 *   **Source & Uniqueness**: All tables must have a `source` column (`TEXT`) to identify the origin of the data (e.g., `'withings'`, `'pge'`), with `UNIQUE` indexes scoped by `(key, source)` so multiple providers can coexist safely.
 *   **Timestamps & Calendar Dates**: Point-in-time events use `timestamp` (`INTEGER`, Unix timestamp in milliseconds). Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) use `date` (`TEXT`, ISO `'YYYY-MM-DD'`) so calendar days never shift across timezones.
