@@ -69,6 +69,37 @@ function tableHasColumn(tableName, colName) {
     return getTableColumns(tableName).some(c => c.name === colName);
 }
 
+export function tableHasNonNull(tableName, columnNames) {
+    const tables = getTables();
+    if (!tables.includes(tableName)) return false;
+    const validCols = new Set(getTableColumns(tableName).map(c => c.name));
+    const cols = (Array.isArray(columnNames) ? columnNames : [columnNames]).filter(c => validCols.has(c));
+    if (cols.length === 0) return false;
+    const cond = cols.map(c => `"${c}" IS NOT NULL`).join(' OR ');
+    const rows = dbService.query(`SELECT 1 AS hit FROM "${tableName}" WHERE ${cond} LIMIT 1`);
+    return rows.length > 0;
+}
+
+export function getEcgRecordings({ startDate, endDate, limit = 60 } = {}) {
+    const tables = getTables();
+    if (!tables.includes('heart') || !tableHasColumn('heart', 'ecg_afib_result')) return [];
+    const conds = ['ecg_afib_result IS NOT NULL', "TRIM(ecg_afib_result) != ''"];
+    const params = [];
+    if (startDate && endDate) {
+        conds.push('timestamp >= ? AND timestamp <= ?');
+        params.push(
+            new Date(startDate + 'T00:00:00').getTime(),
+            new Date(endDate + 'T23:59:59.999').getTime()
+        );
+    }
+    let sql = `SELECT * FROM heart WHERE ${conds.join(' AND ')} ORDER BY timestamp DESC`;
+    if (limit) {
+        sql += ' LIMIT ?';
+        params.push(limit);
+    }
+    return dbService.query(sql, params);
+}
+
 export function insertRecord(tableName, data) {
     const validColumns = new Set(getTableColumns(tableName).map(c => c.name));
     if (validColumns.size === 0) throw new Error(`Unknown table: ${tableName}`);
@@ -1830,6 +1861,7 @@ export function getTimelineDailyRollups(startTs, endTs) {
                 servingsKcal: 0,
                 workouts: [],
                 dives: [],
+                ecgs: [],
                 places: [],
                 _placeSeen: new Set(),
                 calendarTitles: [],
@@ -2120,6 +2152,27 @@ export function getTimelineDailyRollups(startTs, endTs) {
         }
     }
 
+    // 12. ECG Checkups (`heart` rows with `ecg_afib_result`)
+    if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
+        const rows = dbService.query(
+            `SELECT timestamp, ecg_afib_result, heart_rate_bpm, note
+             FROM heart
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != ''
+             ORDER BY timestamp ASC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            rec.ecgs.push({
+                result: r.ecg_afib_result,
+                bpm: r.heart_rate_bpm ?? null
+            });
+            addNote(rec, r.note);
+        }
+    }
+
     // Finalize temporary sets and fallback serving calories
     for (const rec of dayMap.values()) {
         if (rec.caloriesKcal === null && rec.servingsKcal > 0) {
@@ -2141,7 +2194,7 @@ const NOTE_EXTRA_SOURCES = [
     { table: 'weight', label: 'Weight Note', icon: 'weight', targetView: 'timeline' },
     { table: 'sleep', label: 'Sleep Note', icon: 'sleep', targetView: 'timeline' },
     { table: 'nutrition_daily', label: 'Nutrition Note', icon: 'nutrition', targetView: 'timeline', isDateTable: true },
-    { table: 'heart', label: 'Heart Note', icon: 'note', targetView: 'health/heart' },
+    { table: 'heart', label: 'Heart Note', icon: 'heart', targetView: 'health/heart' },
     { table: 'body_temperature', label: 'Body Temperature Note', icon: 'note', targetView: 'health/body' },
     { table: 'height', label: 'Height Note', icon: 'note', targetView: 'health/body' },
     { table: 'electricity_hourly', label: 'Electricity Note', icon: 'note', targetView: 'energy' },
@@ -2502,6 +2555,7 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                     metaParts.push(`${Math.round((r.end_timestamp - r.timestamp) / 60000)} min`);
                 }
                 if (r.calories_kcal > 0) metaParts.push(`${Math.round(r.calories_kcal)} kcal`);
+                if (r.vo2_max > 0) metaParts.push(`VO2 ${r.vo2_max}`);
                 healthItems.push({
                     id: `activities:${r.id}`,
                     category: 'health',
@@ -2512,6 +2566,45 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                     timestamp: r.timestamp,
                     date: toDayKey(r.timestamp),
                     title: r.type || 'Workout',
+                    subtitle: '',
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
+        const tc = buildSqlTokenClause(['ecg_afib_result', 'note', 'extra_json'], tokens);
+        const conds = ["ecg_afib_result IS NOT NULL", "TRIM(ecg_afib_result) != ''", tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const ecgCount = Number(dbService.query(`SELECT COUNT(*) AS c FROM heart ${where}`, params)[0]?.c || 0);
+        healthCount += ecgCount;
+
+        if (want('health') && ecgCount > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM heart ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const metaParts = [];
+                if (r.heart_rate_bpm > 0) metaParts.push(`${r.heart_rate_bpm} bpm`);
+                healthItems.push({
+                    id: `heart:${r.id}`,
+                    category: 'health',
+                    subtype: 'ECG',
+                    icon: 'heart',
+                    table: 'heart',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: `ECG · ${r.ecg_afib_result}`,
                     subtitle: '',
                     meta: metaParts.join(' · '),
                     note: r.note || '',

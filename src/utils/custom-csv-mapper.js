@@ -177,8 +177,8 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: null,
-        keywords: ['weight', 'poids', 'fat mass', 'muscle mass', 'bone mass', 'hydration', 'body fat'],
+        overflowCol: 'extra_json',
+        keywords: ['weight', 'poids', 'fat mass', 'muscle mass', 'bone mass', 'hydration', 'body fat', 'visceral fat', 'bmr'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp', 'measured at'] },
             { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
@@ -189,8 +189,17 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'muscle_mass_kg', label: 'Muscle Mass (kg)', type: 'decimal', aliases: ['muscle mass (kg)', 'muscle mass', 'lean mass (kg)'] },
             { key: 'bone_mass_kg', label: 'Bone Mass (kg)', type: 'decimal', aliases: ['bone mass (kg)', 'bone mass'] },
             { key: 'hydration_kg', label: 'Hydration / Water (kg)', type: 'decimal', aliases: ['hydration (kg)', 'body water (kg)', 'water mass (kg)'] },
+            { key: 'visceral_fat_index', label: 'Visceral Fat Index', type: 'decimal', aliases: ['visceral fat', 'visceral fat index'] },
+            { key: 'bmr_kcal', label: 'Basal Metabolic Rate (kcal)', type: 'decimal', aliases: ['bmr', 'bmr (kcal)', 'basal metabolic rate'] },
+            { key: 'metabolic_age_years', label: 'Metabolic Age (years)', type: 'decimal', aliases: ['metabolic age'] },
+            { key: 'fat_free_mass_kg', label: 'Fat-Free Mass (kg)', type: 'decimal', aliases: ['fat free mass (kg)', 'fat-free mass', 'ffm'] },
+            { key: 'extracellular_water_kg', label: 'Extracellular Water (kg)', type: 'decimal', aliases: ['extracellular water', 'ecw (kg)'] },
+            { key: 'intracellular_water_kg', label: 'Intracellular Water (kg)', type: 'decimal', aliases: ['intracellular water', 'icw (kg)'] },
+            { key: 'nerve_health_score', label: 'Nerve Health / EDA Score', type: 'decimal', aliases: ['nerve health score', 'nerve response score', 'electrodermal activity'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments', 'comment'] },
-            SOURCE_FIELD
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
         ]
     },
     {
@@ -215,6 +224,8 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'steps', label: 'Steps', type: 'integer', aliases: ['steps', 'step count'] },
             { key: 'elevation_meters', label: 'Elevation Gain (meters)', type: 'decimal', aliases: ['elevation', 'elevation (m)', 'elevation gain', 'ascent (m)'] },
             { key: 'hr_average_bpm', label: 'Average Heart Rate (bpm)', type: 'integer', aliases: ['avg hr', 'average heart rate', 'hr (bpm)', 'heart rate', 'bpm'] },
+            { key: 'vo2_max', label: 'VO2 Max (mL/kg/min)', type: 'decimal', aliases: ['vo2 max', 'vo2max', 'vo2_max'] },
+            { key: 'training_load', label: 'Training Load', type: 'decimal', aliases: ['training load', 'training_load'] },
             { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
             { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'title', 'description', 'comments'] },
@@ -236,7 +247,9 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'type', label: 'Step / Activity Type', type: 'text', schemaOnly: true, aliases: ['type', 'activity type'] },
             { key: 'distance_meters', label: 'Distance (meters)', type: 'decimal', aliases: ['distance (m)', 'distance', 'meters'] },
             { key: '_distance_km', label: 'Distance (km → meters)', type: 'decimal', aliases: ['distance (km)', 'km'] },
-            { key: 'calories_kcal', label: 'Active Calories (kcal)', type: 'decimal', aliases: ['calories', 'calories (kcal)', 'kcal'] },
+            { key: 'calories_kcal', label: 'Active Calories (kcal)', type: 'decimal', aliases: ['calories', 'calories (kcal)', 'kcal', 'active calories'] },
+            { key: 'passive_calories_kcal', label: 'Passive Calories (kcal)', type: 'decimal', aliases: ['passive calories', 'passive calories (kcal)', 'basal calories'] },
+            { key: 'elevation_meters', label: 'Elevation Climbed (meters)', type: 'decimal', aliases: ['elevation', 'elevation (m)', 'elevation meters'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
             SOURCE_FIELD
         ]
@@ -269,6 +282,10 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'heart_rate_max_bpm', label: 'Max Heart Rate (bpm)', type: 'integer', aliases: ['heart rate (max)', 'max hr'] },
             { key: 'snoring_seconds', label: 'Snoring (seconds)', type: 'integer', aliases: ['snoring (s)', 'snoring'] },
             { key: 'snoring_episodes', label: 'Snoring Episodes', type: 'integer', schemaOnly: true, aliases: ['snoring_episodes', 'snoring episodes'] },
+            { key: 'respiratory_rate_bpm', label: 'Respiratory Rate (breaths/min)', type: 'decimal', aliases: ['respiratory rate', 'breathing rate', 'respiratory_rate_bpm'] },
+            { key: 'apnea_hypopnea_index', label: 'Apnea-Hypopnea Index (events/h)', type: 'decimal', aliases: ['ahi', 'apnea hypopnea index', 'apnea_hypopnea_index'] },
+            { key: 'spo2_percent', label: 'Blood Oxygen SpO2 (%)', type: 'decimal', aliases: ['spo2', 'spo2 (%)', 'spo2_percent'] },
+            { key: 'hrv_rmssd_ms', label: 'Sleep HRV RMSSD (ms)', type: 'decimal', aliases: ['hrv', 'rmssd', 'hrv (ms)', 'hrv_rmssd_ms'] },
             { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
             { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
@@ -290,6 +307,15 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'systolic_mmhg', label: 'Systolic (mmHg)', type: 'integer', aliases: ['systolic', 'systolic (mmhg)', 'sys'] },
             { key: 'diastolic_mmhg', label: 'Diastolic (mmHg)', type: 'integer', aliases: ['diastolic', 'diastolic (mmhg)', 'dia'] },
             { key: 'heart_rate_bpm', label: 'Heart Rate / Pulse (bpm)', type: 'integer', aliases: ['heart rate', 'pulse', 'bpm', 'heart rate (bpm)'] },
+            { key: 'hr_min_bpm', label: 'Min Heart Rate (bpm)', type: 'integer', aliases: ['min hr', 'hr min', 'hr_min_bpm'] },
+            { key: 'hr_max_bpm', label: 'Max Heart Rate (bpm)', type: 'integer', aliases: ['max hr', 'hr max', 'hr_max_bpm'] },
+            { key: 'hr_resting_bpm', label: 'Resting Heart Rate (bpm)', type: 'integer', aliases: ['resting hr', 'resting heart rate', 'hr_resting_bpm'] },
+            { key: 'hrv_rmssd_ms', label: 'HRV RMSSD (ms)', type: 'decimal', aliases: ['hrv', 'rmssd', 'hrv rmssd', 'hrv (ms)'] },
+            { key: 'hrv_sdnn_ms', label: 'HRV SDNN (ms)', type: 'decimal', aliases: ['sdnn', 'hrv sdnn'] },
+            { key: 'spo2_percent', label: 'Blood Oxygen SpO2 (%)', type: 'decimal', aliases: ['spo2', 'spo2 (%)', 'oxygen saturation'] },
+            { key: 'pwv_meters_per_second', label: 'Pulse Wave Velocity (m/s)', type: 'decimal', aliases: ['pwv', 'pwv (m/s)', 'pulse wave velocity'] },
+            { key: 'vascular_age_years', label: 'Vascular Age (years)', type: 'decimal', aliases: ['vascular age'] },
+            { key: 'ecg_afib_result', label: 'ECG / AFib Result', type: 'text', aliases: ['ecg result', 'afib result', 'atrial fibrillation result'] },
             { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
             SOURCE_FIELD,
@@ -302,14 +328,18 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: null,
-        keywords: ['body temperature', 'fever', 'value (°c)', 'value (°f)', 'thermometer'],
+        overflowCol: 'extra_json',
+        keywords: ['body temperature', 'fever', 'value (°c)', 'value (°f)', 'thermometer', 'core temperature'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
             { key: 'temperature_c', label: 'Temperature (°C)', type: 'decimal', aliases: ['temperature (°c)', 'temp (°c)', 'value (°c)', 'celsius', 'temperature'] },
             { key: '_temperature_f', label: 'Temperature (°F → °C)', type: 'decimal', aliases: ['temperature (°f)', 'temp (°f)', 'value (°f)', 'fahrenheit'] },
+            { key: 'temperature_min_c', label: 'Min Temperature (°C)', type: 'decimal', aliases: ['min temp (°c)', 'temperature_min_c'] },
+            { key: 'temperature_max_c', label: 'Max Temperature (°C)', type: 'decimal', aliases: ['max temp (°c)', 'temperature_max_c'] },
+            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
-            SOURCE_FIELD
+            SOURCE_FIELD,
+            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
         ]
     },
     {

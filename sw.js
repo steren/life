@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v34';
+const CACHE_NAME = 'life-dashboard-shell-v35';
 
 const PRECACHE_URLS = [
     './',
@@ -13,6 +13,7 @@ const PRECACHE_URLS = [
     './icons/cycling.svg',
     './icons/dive.svg',
     './icons/finance.svg',
+    './icons/heart.svg',
     './icons/hiking.svg',
     './icons/multisport.svg',
     './icons/music.svg',

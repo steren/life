@@ -71,6 +71,7 @@ export class TimelineDay extends HTMLElement {
         const hasMapData = locationEvents.length > 0 || placeVisitEvents.length > 0;
         const activityEvents = events.filter(e => e.type === 'activity');
         const workoutEvents = events.filter(e => e.type === 'workout');
+        const ecgEvents = events.filter(e => e.type === 'ecg');
         const weightEvents = events.filter(e => e.type === 'weight');
         const sleepEvents = events.filter(e => e.type === 'sleep');
         const nutritionEvents = events.filter(e => e.type === 'nutrition');
@@ -125,6 +126,7 @@ export class TimelineDay extends HTMLElement {
         // Steps
         let totalSteps = 0;
         let totalDist = 0;
+        let totalElevation = 0;
         const stepNotes = [];
         activityEvents.forEach(e => {
             const steps = e.count != null
@@ -140,17 +142,23 @@ export class TimelineDay extends HTMLElement {
                     totalDist += parseFloat(distMatch[1]);
                 }
             }
+            if (e.elevation_meters > 0) {
+                totalElevation += Number(e.elevation_meters);
+            }
             if (e.note) {
                 stepNotes.push(e.note);
             }
         });
 
         if (totalSteps > 0) {
+            const stepSubParts = [];
+            if (totalDist > 0) stepSubParts.push(`${totalDist.toFixed(1)} km`);
+            if (totalElevation >= 5) stepSubParts.push(`+${Math.round(totalElevation)} m`);
             stats.push({
                 icon: 'steps',
                 label: 'Steps',
                 value: totalSteps.toLocaleString(),
-                sub: totalDist > 0 ? `${totalDist.toFixed(1)} km` : null,
+                sub: stepSubParts.length > 0 ? stepSubParts.join(' · ') : null,
                 note: stepNotes.length > 0 ? stepNotes.join('; ') : null
             });
         }
@@ -176,11 +184,35 @@ export class TimelineDay extends HTMLElement {
             if (e.distance_meters) subParts.push(`${(e.distance_meters / 1000).toFixed(2)} km`);
             if (e.calories_kcal) subParts.push(`${Math.round(e.calories_kcal)} kcal`);
             if (e.hr_average_bpm) subParts.push(`${e.hr_average_bpm} bpm avg`);
+            if (e.vo2_max > 0) subParts.push(`VO2 ${e.vo2_max}`);
 
             stats.push({
                 icon: activityIcons.has(activityIcon) ? activityIcon : 'workout',
                 label: e.activity_type,
                 value: durationStr || new Date(e.timestamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }),
+                sub: subParts.length > 0 ? subParts.join(' · ') : null,
+                note: e.note || null
+            });
+        });
+
+        // ECG Checkups
+        [...ecgEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(e => {
+            let extra = {};
+            if (e.extra_json) {
+                try {
+                    extra = JSON.parse(e.extra_json) || {};
+                } catch {
+                    extra = {};
+                }
+            }
+            const subParts = [];
+            if (e.heart_rate_bpm > 0) subParts.push(`${e.heart_rate_bpm} bpm`);
+            if (extra.qtc_ms > 0) subParts.push(`QTc ${Math.round(extra.qtc_ms)} ms`);
+            if (extra.ecg_leads) subParts.push(String(extra.ecg_leads));
+            stats.push({
+                icon: 'heart',
+                label: 'ECG',
+                value: e.ecg_afib_result || 'Recorded',
                 sub: subParts.length > 0 ? subParts.join(' · ') : null,
                 note: e.note || null
             });
@@ -318,12 +350,20 @@ export class TimelineDay extends HTMLElement {
 
         // Weight (Take the last measurement of the day)
         if (weightEvents.length > 0) {
-            const lastWeight = weightEvents[0].details;
+            const w = weightEvents[0];
+            const weightSubs = [];
+            if (w.visceral_fat_index !== null && w.visceral_fat_index !== undefined) {
+                weightSubs.push(`visceral ${w.visceral_fat_index}`);
+            }
+            if (w.bmr_kcal > 0) {
+                weightSubs.push(`BMR ${Math.round(w.bmr_kcal)} kcal`);
+            }
             stats.push({
                 icon: 'weight',
                 label: 'Weight',
-                value: lastWeight,
-                note: weightEvents[0].note || null
+                value: w.details,
+                sub: weightSubs.length > 0 ? weightSubs.join(' · ') : null,
+                note: w.note || null
             });
         }
 
@@ -420,6 +460,7 @@ export class TimelineDay extends HTMLElement {
         sleepEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Sleep', note: e.note }); });
         activityEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Activity', note: e.note }); });
         workoutEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: e.activity_type || 'Workout', note: e.note }); });
+        ecgEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'ECG', note: e.note }); });
         nutritionEvents.forEach(e => {
             e.foods.forEach(f => {
                 if (f.note) dailyNotesList.push({ type: `Food (${e.meal_group})`, note: `${f.name}: ${f.note}` });

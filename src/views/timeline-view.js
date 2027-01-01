@@ -40,7 +40,8 @@ const TIMELINE_SOURCES = [
     { table: 'music' },
     { table: 'dives' },
     { table: 'posts' },
-    { table: 'calendar_events' }
+    { table: 'calendar_events' },
+    { table: 'heart', where: "ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != ''" }
 ];
 
 // Progressive virtualization batch sizes per zoom level so initial paint stays < 6ms even on multi-decade archives.
@@ -1023,6 +1024,8 @@ export class TimelineView extends DataView {
                         count: row.count,
                         distance_meters: row.distance_meters,
                         calories_kcal: row.calories_kcal,
+                        passive_calories_kcal: row.passive_calories_kcal,
+                        elevation_meters: row.elevation_meters,
                         details: `${row.count} steps` + (row.distance_meters ? `, ${(row.distance_meters / 1000).toFixed(2)}km` : ''),
                         note: row.note
                     });
@@ -1044,19 +1047,39 @@ export class TimelineView extends DataView {
                     steps: row.steps,
                     elevation_meters: row.elevation_meters,
                     hr_average_bpm: row.hr_average_bpm,
+                    vo2_max: row.vo2_max,
+                    training_load: row.training_load,
                     note: row.note
                 });
             });
         } catch (e) { console.warn('Activities fetch failed', e); }
 
+        // 2c. Fetch ECG Checkups
+        try {
+            read('heart').forEach(row => {
+                if (!row.ecg_afib_result) return;
+                events.push({
+                    timestamp: row.timestamp,
+                    type: 'ecg',
+                    ecg_afib_result: row.ecg_afib_result,
+                    heart_rate_bpm: row.heart_rate_bpm,
+                    extra_json: row.extra_json,
+                    note: row.note
+                });
+            });
+        } catch (e) { console.warn('ECG fetch failed', e); }
+
         // 3. Fetch Weight
         try {
             read('weight').forEach(row => {
+                if (row.weight_kg === null || row.weight_kg === undefined) return;
                 events.push({
                     timestamp: row.timestamp,
                     type: 'weight',
                     title: 'Weight Measurement',
                     details: `${row.weight_kg} kg`,
+                    visceral_fat_index: row.visceral_fat_index,
+                    bmr_kcal: row.bmr_kcal,
                     note: row.note
                 });
             });
@@ -1074,6 +1097,14 @@ export class TimelineView extends DataView {
                     light_seconds: row.light_seconds,
                     rem_seconds: row.rem_seconds,
                     awake_seconds: row.awake_seconds,
+                    snoring_seconds: row.snoring_seconds,
+                    average_heart_rate_bpm: row.average_heart_rate_bpm,
+                    heart_rate_min_bpm: row.heart_rate_min_bpm,
+                    heart_rate_max_bpm: row.heart_rate_max_bpm,
+                    respiratory_rate_bpm: row.respiratory_rate_bpm,
+                    apnea_hypopnea_index: row.apnea_hypopnea_index,
+                    spo2_percent: row.spo2_percent,
+                    hrv_rmssd_ms: row.hrv_rmssd_ms,
                     tz_offset_minutes: row.tz_offset_minutes,
                     extra_json: row.extra_json,
                     note: row.note

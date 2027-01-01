@@ -214,6 +214,19 @@ export class DataImporter {
         }
 
         if ((!isJson && (!rows || rows.length === 0)) || (isJson && !jsonData)) {
+            if (!isJson && /^(?:.*[/\\])?note\.csv(?:\.gz)?$/i.test(filename) && /\bmedicines\b/i.test(parseContent)) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 1,
+                        benignEmpty: true,
+                        errors: 0,
+                        importerName: 'WithingsImporter',
+                        importerSource: 'withings',
+                        message: 'No notes recorded in note.csv.'
+                    }
+                };
+            }
             return {
                 abortedResult: {
                     success: 0,
@@ -301,6 +314,19 @@ export class DataImporter {
         }
 
         if (processedItems.length === 0) {
+            if (errorCount === 0 && typeof ImporterClass.isBenignEmptyStream === 'function' && ImporterClass.isBenignEmptyStream(detectContext)) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 1,
+                        benignEmpty: true,
+                        errors: 0,
+                        importerName: ImporterClass.name,
+                        importerSource: ImporterClass.source || source || null,
+                        message: 'No active measurements recorded in this sensor file.'
+                    }
+                };
+            }
             return {
                 abortedResult: {
                     success: 0,
@@ -323,6 +349,35 @@ export class DataImporter {
 
         if (ImporterClass.postProcess) {
             itemsByTable = ImporterClass.postProcess(itemsByTable, detectContext);
+        }
+
+        const hasRemainingItems = Object.values(itemsByTable).some(list => Array.isArray(list) && list.length > 0);
+        if (!hasRemainingItems) {
+            if (errorCount === 0 && typeof ImporterClass.isBenignEmptyStream === 'function' && ImporterClass.isBenignEmptyStream(detectContext)) {
+                return {
+                    abortedResult: {
+                        success: 0,
+                        skipped: 1,
+                        benignEmpty: true,
+                        errors: 0,
+                        importerName: ImporterClass.name,
+                        importerSource: ImporterClass.source || source || null,
+                        message: 'No active measurements recorded in this sensor file.'
+                    }
+                };
+            }
+            return {
+                abortedResult: {
+                    success: 0,
+                    skipped: 0,
+                    errors: errorCount,
+                    errorDetails,
+                    reason: 'no_items',
+                    importerName: ImporterClass.name,
+                    importerSource: ImporterClass.source || source || null,
+                    message: `Type: ${ImporterClass.name}. No valid items found.`
+                }
+            };
         }
 
         for (const items of Object.values(itemsByTable)) {
@@ -539,6 +594,14 @@ export class DataImporter {
             if (sleepStageRunPayloads) {
                 delete itemsByTable._sleep_stage_runs;
             }
+            const sleepPhysiologyPayloads = itemsByTable._sleep_physiology_streams || null;
+            if (sleepPhysiologyPayloads) {
+                delete itemsByTable._sleep_physiology_streams;
+            }
+            const activityEnrichmentPayloads = itemsByTable._activity_enrichments || null;
+            if (activityEnrichmentPayloads) {
+                delete itemsByTable._activity_enrichments;
+            }
 
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
@@ -592,7 +655,8 @@ export class DataImporter {
                             id: r.id,
                             note: r.note ?? null,
                             source: r.source ?? null,
-                            extra_json: r.extra_json ?? null
+                            extra_json: r.extra_json ?? null,
+                            ecg_afib_result: r.ecg_afib_result ?? null
                         });
                     }
                 }
@@ -714,7 +778,13 @@ export class DataImporter {
                                     checkNearbyOtherElectricity: hasOtherElectricitySourceInWindow
                                 });
                                 if (needId && newId) {
-                                    existingMap.set(uniqueKey, { id: newId, note: data.note ?? null, source: data.source ?? null });
+                                    existingMap.set(uniqueKey, {
+                                        id: newId,
+                                        note: data.note ?? null,
+                                        source: data.source ?? null,
+                                        extra_json: data.extra_json ?? null,
+                                        ecg_afib_result: data.ecg_afib_result ?? null
+                                    });
                                 }
                                 if (table !== 'account_balances' || !hasCompanionTransactions) successCount++;
                             }
@@ -780,8 +850,38 @@ export class DataImporter {
                 );
             }
 
+            let importedTablesProbe = null;
+            let spMinDate = null;
+            let spMaxDate = null;
+            let aeMinDate = null;
+            let aeMaxDate = null;
+
             if (sleepStageRunPayloads && sleepStageRunPayloads.length > 0 && dbService.getTables().includes('sleep')) {
-                successCount += this._attachSleepStageRuns(sleepStageRunPayloads, scope);
+                const ssCount = this._attachSleepStageRuns(sleepStageRunPayloads, scope);
+                successCount += ssCount;
+                if (ssCount > 0) {
+                    importedTablesProbe = [{ table: 'sleep', count: ssCount }];
+                }
+            }
+            if (sleepPhysiologyPayloads && sleepPhysiologyPayloads.length > 0 && dbService.getTables().includes('sleep')) {
+                const { matchedCount, minDate: spMin, maxDate: spMax } = this._attachSleepPhysiologyStreams(sleepPhysiologyPayloads, scope);
+                successCount += matchedCount;
+                if (matchedCount > 0) {
+                    if (!importedTablesProbe) importedTablesProbe = [];
+                    importedTablesProbe.push({ table: 'sleep', count: matchedCount });
+                    if (spMin) spMinDate = spMin;
+                    if (spMax) spMaxDate = spMax;
+                }
+            }
+            if (activityEnrichmentPayloads && activityEnrichmentPayloads.length > 0 && dbService.getTables().includes('activities')) {
+                const { matchedCount, minDate: aeMin, maxDate: aeMax } = this._attachActivityEnrichments(activityEnrichmentPayloads, batchId, scope);
+                successCount += matchedCount;
+                if (matchedCount > 0) {
+                    if (!importedTablesProbe) importedTablesProbe = [];
+                    importedTablesProbe.push({ table: 'activities', count: matchedCount });
+                    if (aeMin) aeMinDate = aeMin;
+                    if (aeMax) aeMaxDate = aeMax;
+                }
             }
 
             if (errorCount > 0 && !options.skipInvalidRows) {
@@ -831,6 +931,20 @@ export class DataImporter {
                 const dMax = formatLocalDate(maxTs);
                 if (dMin && (!minDateStr || dMin < minDateStr)) minDateStr = dMin;
                 if (dMax && (!maxDateStr || dMax > maxDateStr)) maxDateStr = dMax;
+            }
+
+            if (Array.isArray(importedTablesProbe)) {
+                for (const entry of importedTablesProbe) {
+                    if (!importedTables.some(t => t.table === entry.table)) {
+                        importedTables.push(entry);
+                    }
+                }
+            }
+            for (const d of [spMinDate, aeMinDate]) {
+                if (d && (!minDateStr || d < minDateStr)) minDateStr = d;
+            }
+            for (const d of [spMaxDate, aeMaxDate]) {
+                if (d && (!maxDateStr || d > maxDateStr)) maxDateStr = d;
             }
 
             const accountNames = [];
@@ -1256,6 +1370,316 @@ export class DataImporter {
         return matchedSleeps;
     }
 
+    static _attachSleepPhysiologyStreams(payloads, scope) {
+        const byKind = new Map();
+        let minSec = Infinity;
+        let maxSec = -Infinity;
+
+        for (const p of payloads) {
+            if (!p || !p.kind || !Array.isArray(p.epochs) || p.epochs.length === 0) continue;
+            let list = byKind.get(p.kind);
+            if (!list) {
+                list = [];
+                byKind.set(p.kind, list);
+            }
+            for (const ep of p.epochs) {
+                list.push(ep);
+                if (ep[0] < minSec) minSec = ep[0];
+                if (ep[0] + ep[1] > maxSec) maxSec = ep[0] + ep[1];
+            }
+        }
+        if (byKind.size === 0 || !Number.isFinite(minSec)) {
+            return { matchedCount: 0, minDate: null, maxDate: null };
+        }
+
+        const indexedStreams = new Map();
+        for (const [kind, list] of byKind.entries()) {
+            list.sort((a, b) => a[0] - b[0]);
+            indexedStreams.set(kind, {
+                epochs: list,
+                starts: list.map(e => e[0])
+            });
+        }
+
+        const sleepRows = scope.queryAll(
+            `SELECT id, timestamp, start_timestamp, duration_hours,
+                    average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm,
+                    respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms, extra_json
+             FROM sleep
+             WHERE timestamp >= ? AND COALESCE(start_timestamp, timestamp - 86400000) <= ?
+             ORDER BY timestamp ASC`,
+            [minSec * 1000, maxSec * 1000 + 3600000]
+        );
+        if (sleepRows.length === 0) {
+            return { matchedCount: 0, minDate: null, maxDate: null };
+        }
+
+        const lowerBound = (arr, target) => {
+            let lo = 0;
+            let hi = arr.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (arr[mid] < target) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+
+        const collectOverlap = (kind, startSec, endSec) => {
+            const stream = indexedStreams.get(kind);
+            if (!stream) return null;
+            const { epochs, starts } = stream;
+            let idx = Math.max(0, lowerBound(starts, startSec) - 1);
+            let sumWeighted = 0;
+            let totalSec = 0;
+            let minVal = Infinity;
+            let maxVal = -Infinity;
+            const segments = [];
+
+            while (idx < epochs.length && epochs[idx][0] < endSec) {
+                const [st, dur, val] = epochs[idx];
+                if (st + dur > startSec) {
+                    const sCl = Math.max(st, startSec);
+                    const eCl = Math.min(st + dur, endSec);
+                    const dCl = eCl - sCl;
+                    if (dCl > 0) {
+                        sumWeighted += val * dCl;
+                        totalSec += dCl;
+                        if (val < minVal) minVal = val;
+                        if (val > maxVal) maxVal = val;
+                        segments.push([sCl - startSec, dCl, val]);
+                    }
+                }
+                idx++;
+            }
+            if (totalSec <= 0) return null;
+            return {
+                mean: sumWeighted / totalSec,
+                totalSec,
+                minVal,
+                maxVal,
+                segments
+            };
+        };
+
+        let matchedCount = 0;
+        let minMatchedTs = Infinity;
+        let maxMatchedTs = -Infinity;
+
+        for (const sr of sleepRows) {
+            const endSec = Math.round(Number(sr.timestamp) / 1000);
+            const startMs = sr.start_timestamp ?? (sr.timestamp - Math.round(Number(sr.duration_hours || 0) * 3600000));
+            const startSec = Math.round(Number(startMs) / 1000);
+            if (!(endSec > startSec)) continue;
+
+            let extraObj = {};
+            if (sr.extra_json) {
+                try {
+                    const parsed = JSON.parse(sr.extra_json);
+                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                        extraObj = parsed;
+                    }
+                } catch {
+                    extraObj = {};
+                }
+            }
+
+            let changed = false;
+            let nextResp = sr.respiratory_rate_bpm;
+            let nextAhi = sr.apnea_hypopnea_index;
+            let nextSpo2 = sr.spo2_percent;
+            let nextHrv = sr.hrv_rmssd_ms;
+            let nextAvgHr = sr.average_heart_rate_bpm;
+            let nextMinHr = sr.heart_rate_min_bpm;
+            let nextMaxHr = sr.heart_rate_max_bpm;
+
+            const resp = collectOverlap('respiratory_rate', startSec, endSec);
+            if (resp && resp.totalSec >= 600) {
+                nextResp = Math.round(resp.mean * 10) / 10;
+                extraObj.respiratory_min_bpm = Math.round(resp.minVal * 10) / 10;
+                extraObj.respiratory_max_bpm = Math.round(resp.maxVal * 10) / 10;
+                changed = true;
+            }
+
+            const ahi = collectOverlap('ahi', startSec, endSec);
+            if (ahi && ahi.totalSec >= 1800) {
+                nextAhi = Math.round(ahi.mean * 10) / 10;
+                changed = true;
+            }
+
+            const spo2 = collectOverlap('spo2', startSec, endSec);
+            if (spo2 && spo2.totalSec >= 60) {
+                nextSpo2 = Math.round(spo2.mean * 10) / 10;
+                extraObj.spo2_min_percent = Math.round(spo2.minVal * 10) / 10;
+                changed = true;
+            }
+
+            const hrv = collectOverlap('hrv_rmssd', startSec, endSec);
+            if (hrv && hrv.totalSec >= 300) {
+                nextHrv = Math.round(hrv.mean * 10) / 10;
+                changed = true;
+            }
+
+            const bedHr = collectOverlap('bed_hr', startSec, endSec);
+            if (bedHr && bedHr.totalSec >= 600) {
+                const BIN_SEC = 300; // 5-minute downsampled overnight HR curve
+                const bins = new Map();
+                for (const [off, dur, val] of bedHr.segments) {
+                    const bIdx = Math.floor(off / BIN_SEC);
+                    let b = bins.get(bIdx);
+                    if (!b) {
+                        b = [0, 0];
+                        bins.set(bIdx, b);
+                    }
+                    b[0] += val * dur;
+                    b[1] += dur;
+                }
+                const hrSeries = Array.from(bins.entries())
+                    .sort((a, b) => a[0] - b[0])
+                    .map(([bIdx, [s, w]]) => [bIdx * BIN_SEC, Math.round(s / w)]);
+                if (hrSeries.length >= 2) {
+                    extraObj.hr_series = hrSeries;
+                    if (!nextAvgHr) nextAvgHr = Math.round(bedHr.mean);
+                    if (!nextMinHr) nextMinHr = Math.round(bedHr.minVal);
+                    if (!nextMaxHr) nextMaxHr = Math.round(bedHr.maxVal);
+                    changed = true;
+                }
+            }
+
+            const snoring = collectOverlap('bed_snoring', startSec, endSec);
+            if (snoring && snoring.segments.length > 0) {
+                const runs = [];
+                for (const [off, dur] of snoring.segments) {
+                    const prev = runs.length > 0 ? runs[runs.length - 1] : null;
+                    if (prev && Math.abs((prev[0] + prev[1]) - off) <= 65) {
+                        prev[1] = Math.max(prev[1], (off + dur) - prev[0]);
+                    } else {
+                        runs.push([Math.round(off), Math.round(dur)]);
+                    }
+                }
+                if (runs.length > 0) {
+                    extraObj.snoring_runs = runs;
+                    changed = true;
+                }
+            }
+
+            if (changed) {
+                scope.run(
+                    `UPDATE sleep
+                     SET respiratory_rate_bpm = ?,
+                         apnea_hypopnea_index = ?,
+                         spo2_percent = ?,
+                         hrv_rmssd_ms = ?,
+                         average_heart_rate_bpm = ?,
+                         heart_rate_min_bpm = ?,
+                         heart_rate_max_bpm = ?,
+                         extra_json = ?
+                     WHERE id = ?`,
+                    [
+                        nextResp ?? null,
+                        nextAhi ?? null,
+                        nextSpo2 ?? null,
+                        nextHrv ?? null,
+                        nextAvgHr ?? null,
+                        nextMinHr ?? null,
+                        nextMaxHr ?? null,
+                        Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : null,
+                        sr.id
+                    ]
+                );
+                matchedCount++;
+                if (sr.timestamp < minMatchedTs) minMatchedTs = sr.timestamp;
+                if (sr.timestamp > maxMatchedTs) maxMatchedTs = sr.timestamp;
+            }
+        }
+
+        return {
+            matchedCount,
+            minDate: Number.isFinite(minMatchedTs) ? formatLocalDate(minMatchedTs) : null,
+            maxDate: Number.isFinite(maxMatchedTs) ? formatLocalDate(maxMatchedTs) : null
+        };
+    }
+
+    static _attachActivityEnrichments(payloads, batchId, scope) {
+        if (!Array.isArray(payloads) || payloads.length === 0) {
+            return { matchedCount: 0, minDate: null, maxDate: null };
+        }
+        let minTs = Infinity;
+        let maxTs = -Infinity;
+        for (const p of payloads) {
+            if (p.timestamp < minTs) minTs = p.timestamp;
+            if (p.timestamp > maxTs) maxTs = p.timestamp;
+        }
+        if (!Number.isFinite(minTs)) {
+            return { matchedCount: 0, minDate: null, maxDate: null };
+        }
+
+        const WINDOW_PAD_MS = 20 * 60 * 1000; // ±20 min around workout start/end
+        const candidates = scope.queryAll(
+            `SELECT id, timestamp, end_timestamp, type, vo2_max, training_load
+             FROM activities
+             WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?
+               AND COALESCE(type, '') != 'Daily Aggregate'
+             ORDER BY timestamp ASC`,
+            [maxTs + WINDOW_PAD_MS, minTs - 14400000]
+        );
+
+        let matchedCount = 0;
+        let minMatchedTs = Infinity;
+        let maxMatchedTs = -Infinity;
+
+        for (const item of payloads) {
+            const ts = item.timestamp;
+            let best = null;
+            let bestScore = Infinity;
+
+            for (const act of candidates) {
+                const start = act.timestamp;
+                const end = act.end_timestamp && act.end_timestamp > start ? act.end_timestamp : start;
+                if (ts < start - WINDOW_PAD_MS || ts > end + WINDOW_PAD_MS) continue;
+                const dist = ts >= start && ts <= end
+                    ? 0
+                    : Math.min(Math.abs(ts - start), Math.abs(ts - end));
+                const walkingPenalty = act.type === 'Walking' ? 600000 : 0;
+                const score = dist + walkingPenalty;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = act;
+                }
+            }
+
+            if (best) {
+                const nextVo2 = item.vo2_max !== undefined ? item.vo2_max : best.vo2_max;
+                const nextLoad = item.training_load !== undefined ? item.training_load : best.training_load;
+                scope.run(
+                    'UPDATE activities SET vo2_max = ?, training_load = ? WHERE id = ?',
+                    [nextVo2 ?? null, nextLoad ?? null, best.id]
+                );
+                best.vo2_max = nextVo2;
+                best.training_load = nextLoad;
+                matchedCount++;
+                if (best.timestamp < minMatchedTs) minMatchedTs = best.timestamp;
+                if (best.timestamp > maxMatchedTs) maxMatchedTs = best.timestamp;
+            } else if (item.vo2_max !== undefined) {
+                const endTs = item.training_duration_s ? ts + item.training_duration_s * 1000 : null;
+                scope.run(
+                    `INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, vo2_max, training_load, import_batch_id, source)
+                     VALUES (?, ?, 'Fitness Assessment', 0, 0, 0, 0, ?, ?, ?, 'withings')`,
+                    [ts, endTs, item.vo2_max ?? null, item.training_load ?? null, batchId]
+                );
+                matchedCount++;
+                if (ts < minMatchedTs) minMatchedTs = ts;
+                if (ts > maxMatchedTs) maxMatchedTs = ts;
+            }
+        }
+
+        return {
+            matchedCount,
+            minDate: Number.isFinite(minMatchedTs) ? formatLocalDate(minMatchedTs) : null,
+            maxDate: Number.isFinite(maxMatchedTs) ? formatLocalDate(maxMatchedTs) : null
+        };
+    }
+
     static buildUniqueKey(table, data) {
         const src = data.source ?? '';
         if (table === 'gas_daily' || table === 'water_daily') {
@@ -1341,6 +1765,18 @@ export class DataImporter {
         if (table === 'sleep') {
             return dbService.query(
                 'SELECT id, timestamp, extra_json, source, note FROM sleep WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'heart') {
+            return dbService.query(
+                'SELECT id, timestamp, ecg_afib_result, extra_json, source, note FROM heart WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'weight' || table === 'body_temperature') {
+            return dbService.query(
+                `SELECT id, timestamp, extra_json, source, note FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`,
                 [minTime, maxTime]
             );
         }
@@ -1617,6 +2053,18 @@ export class DataImporter {
                 [minTime, maxTime]
             );
         }
+        if (table === 'heart') {
+            return dbService.query(
+                'SELECT id, timestamp, ecg_afib_result, extra_json, source, note FROM heart WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'weight' || table === 'body_temperature') {
+            return dbService.query(
+                `SELECT id, timestamp, extra_json, source, note FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`,
+                [minTime, maxTime]
+            );
+        }
         if (INSTANT_UNIQUE_TABLES.includes(table)) {
             const res = dbService.query(
                 `SELECT id FROM "${table}" WHERE timestamp = ? AND IFNULL(source, '') = ?`,
@@ -1647,34 +2095,51 @@ export class DataImporter {
             delete payload.note;
         }
 
-        // Preserve attached sleep hypnogram `stages` in `extra_json` across subsequent `sleep.csv` re-imports
-        if (table === 'sleep' && existing) {
+        // Merge JSON object payloads on sensor tables (`sleep`, `heart`, `weight`, `activities`, `body_temperature`)
+        // so attached hypnogram/HR curves, ECG intervals, and segmental composition fields survive across multi-file merges.
+        if (
+            existing &&
+            (table === 'sleep' || table === 'heart' || table === 'weight' || table === 'activities' || table === 'body_temperature')
+        ) {
+            if (
+                table === 'heart' &&
+                payload.ecg_afib_result === 'Recorded' &&
+                existing.ecg_afib_result &&
+                existing.ecg_afib_result !== 'Recorded'
+            ) {
+                delete payload.ecg_afib_result;
+            }
+
             let priorExtraStr = existing.extra_json;
             if (priorExtraStr === undefined) {
                 const rows = scope
-                    ? scope.queryAll('SELECT extra_json FROM sleep WHERE id = ?', [id])
-                    : dbService.query('SELECT extra_json FROM sleep WHERE id = ?', [id]);
+                    ? scope.queryAll(`SELECT extra_json FROM "${table}" WHERE id = ?`, [id])
+                    : dbService.query(`SELECT extra_json FROM "${table}" WHERE id = ?`, [id]);
                 priorExtraStr = rows.length > 0 ? rows[0].extra_json : null;
             }
-            if (priorExtraStr && priorExtraStr.includes('"stages"')) {
+            if (priorExtraStr && payload.extra_json) {
                 try {
                     const priorObj = JSON.parse(priorExtraStr);
-                    if (priorObj && Array.isArray(priorObj.stages) && priorObj.stages.length > 0) {
-                        let nextObj = {};
-                        if (payload.extra_json) {
-                            const parsedNext = JSON.parse(payload.extra_json);
-                            if (parsedNext && typeof parsedNext === 'object' && !Array.isArray(parsedNext)) {
-                                nextObj = parsedNext;
+                    const nextObj = JSON.parse(payload.extra_json);
+                    if (
+                        priorObj && typeof priorObj === 'object' && !Array.isArray(priorObj) &&
+                        nextObj && typeof nextObj === 'object' && !Array.isArray(nextObj)
+                    ) {
+                        const merged = { ...priorObj, ...nextObj };
+                        if (table === 'sleep') {
+                            for (const preserveKey of ['stages', 'hr_series', 'snoring_runs']) {
+                                if (Array.isArray(priorObj[preserveKey]) && priorObj[preserveKey].length > 0 && !Array.isArray(nextObj[preserveKey])) {
+                                    merged[preserveKey] = priorObj[preserveKey];
+                                }
                             }
                         }
-                        if (!Array.isArray(nextObj.stages)) {
-                            nextObj.stages = priorObj.stages;
-                            payload.extra_json = JSON.stringify(nextObj);
-                        }
+                        payload.extra_json = JSON.stringify(merged);
                     }
                 } catch {
-                    // Leave payload.extra_json untouched if JSON parse fails
+                    // Keep payload.extra_json untouched if JSON parse fails
                 }
+            } else if (priorExtraStr && !payload.extra_json) {
+                delete payload.extra_json;
             }
         }
 
@@ -1709,6 +2174,8 @@ export class DataImporter {
             if (existing) {
                 if (payload.note !== undefined) existing.note = payload.note;
                 if (payload.source !== undefined) existing.source = payload.source;
+                if (payload.extra_json !== undefined) existing.extra_json = payload.extra_json;
+                if (payload.ecg_afib_result !== undefined) existing.ecg_afib_result = payload.ecg_afib_result;
             }
         } else {
             dbService.query(sql, values);
@@ -1794,19 +2261,38 @@ export class DataImporter {
             );
         } else if (table === 'steps') {
             execRun(
-                'INSERT INTO steps (date, count, type, distance_meters, calories_kcal, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [data.date, data.count ?? null, data.type ?? null, data.distance_meters ?? null, data.calories_kcal ?? null, batchId, data.source, data.note || null]
+                'INSERT INTO steps (date, count, type, distance_meters, calories_kcal, passive_calories_kcal, elevation_meters, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.date,
+                    data.count ?? null,
+                    data.type ?? null,
+                    data.distance_meters ?? null,
+                    data.calories_kcal ?? null,
+                    data.passive_calories_kcal ?? null,
+                    data.elevation_meters ?? null,
+                    batchId,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'weight') {
             execRun(
-                'INSERT INTO weight (timestamp, weight_kg, fat_mass_kg, bone_mass_kg, muscle_mass_kg, hydration_kg, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO weight (timestamp, weight_kg, fat_mass_kg, bone_mass_kg, muscle_mass_kg, hydration_kg, visceral_fat_index, bmr_kcal, metabolic_age_years, fat_free_mass_kg, extracellular_water_kg, intracellular_water_kg, nerve_health_score, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
-                    data.weight_kg,
-                    data.fat_mass_kg || null,
-                    data.bone_mass_kg || null,
-                    data.muscle_mass_kg || null,
-                    data.hydration_kg || null,
+                    data.weight_kg ?? null,
+                    data.fat_mass_kg ?? null,
+                    data.bone_mass_kg ?? null,
+                    data.muscle_mass_kg ?? null,
+                    data.hydration_kg ?? null,
+                    data.visceral_fat_index ?? null,
+                    data.bmr_kcal ?? null,
+                    data.metabolic_age_years ?? null,
+                    data.fat_free_mass_kg ?? null,
+                    data.extracellular_water_kg ?? null,
+                    data.intracellular_water_kg ?? null,
+                    data.nerve_health_score ?? null,
+                    data.extra_json || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -1819,12 +2305,21 @@ export class DataImporter {
             );
         } else if (table === 'body_temperature') {
             execRun(
-                'INSERT INTO body_temperature (timestamp, temperature_c, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?)',
-                [data.timestamp, data.temperature_c, batchId, data.source, data.note || null]
+                'INSERT INTO body_temperature (timestamp, temperature_c, temperature_min_c, temperature_max_c, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.temperature_c ?? null,
+                    data.temperature_min_c ?? null,
+                    data.temperature_max_c ?? null,
+                    data.extra_json || null,
+                    batchId,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'sleep') {
             execRun(
-                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm, respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.start_timestamp || null,
@@ -1841,6 +2336,10 @@ export class DataImporter {
                     data.average_heart_rate_bpm || null,
                     data.heart_rate_min_bpm || null,
                     data.heart_rate_max_bpm || null,
+                    data.respiratory_rate_bpm ?? null,
+                    data.apnea_hypopnea_index ?? null,
+                    data.spo2_percent ?? null,
+                    data.hrv_rmssd_ms ?? null,
                     data.tz_offset_minutes ?? null,
                     data.extra_json || null,
                     batchId,
@@ -1850,8 +2349,26 @@ export class DataImporter {
             );
         } else if (table === 'heart') {
             execRun(
-                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-                [data.timestamp, data.systolic_mmhg ?? null, data.diastolic_mmhg ?? null, data.heart_rate_bpm || null, data.extra_json || null, batchId, data.source, data.note || null]
+                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, hr_min_bpm, hr_max_bpm, hr_resting_bpm, hrv_rmssd_ms, hrv_sdnn_ms, spo2_percent, pwv_meters_per_second, vascular_age_years, ecg_afib_result, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.systolic_mmhg ?? null,
+                    data.diastolic_mmhg ?? null,
+                    data.heart_rate_bpm || null,
+                    data.hr_min_bpm ?? null,
+                    data.hr_max_bpm ?? null,
+                    data.hr_resting_bpm ?? null,
+                    data.hrv_rmssd_ms ?? null,
+                    data.hrv_sdnn_ms ?? null,
+                    data.spo2_percent ?? null,
+                    data.pwv_meters_per_second ?? null,
+                    data.vascular_age_years ?? null,
+                    data.ecg_afib_result || null,
+                    data.extra_json || null,
+                    batchId,
+                    data.source,
+                    data.note || null
+                ]
             );
         } else if (table === 'location') {
             execRun(
@@ -1912,7 +2429,7 @@ export class DataImporter {
             );
         } else if (table === 'activities') {
             execRun(
-                'INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, hr_average_bpm, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, hr_average_bpm, vo2_max, training_load, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.end_timestamp || null,
@@ -1922,6 +2439,8 @@ export class DataImporter {
                     data.steps || 0,
                     data.elevation_meters || 0,
                     data.hr_average_bpm ?? null,
+                    data.vo2_max ?? null,
+                    data.training_load ?? null,
                     data.tz_offset_minutes ?? null,
                     data.extra_json || null,
                     batchId,

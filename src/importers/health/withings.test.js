@@ -37,18 +37,19 @@ test('WithingsImporter', async (t) => {
     await t.test('Steps, Distance & Active Calories Aggregates', async (t) => {
         const rows = loadSample('aggregates_steps.csv');
 
-        await t.test('detects steps data and rejects non-step date,value CSVs (SpO2, PWV, elevation, passive calories)', () => {
+        await t.test('detects steps/elevation/passive-kcal aggregates and rejects unnormalized daily SpO2 sums', () => {
             assert.ok(WithingsImporter.detect(rows));
             assert.strictEqual(WithingsImporter.detect([{ date: '2025-01-01', value: '142.53' }]), false);
             assert.strictEqual(WithingsImporter.detect([{ date: '2025-01-01', value: 'not-an-int' }]), false);
-            // Timestamped 2-column measurements (e.g. manual_spo2.csv) must be rejected even without filename
+            // Timestamped 2-column measurements without a recognized filename (pwv / manual_spo2) must be rejected
             assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26 17:56:41', value: '98' }]), false);
             assert.strictEqual(WithingsImporter.mapRow({ date: '2025-12-26 17:56:41', value: '98' }), null);
-            // Daily manual SpO2 sum / elevation / passive calories must be rejected by filename even when provider=withings
+            // Unnormalized daily manual SpO2 sum must remain rejected even when provider=withings
             assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26', value: '197' }], { filename: 'aggregates_manual_spo2.csv' }), false);
             assert.strictEqual(WithingsImporter.mapRow({ date: '2025-12-26', value: '197' }, { filename: 'aggregates_manual_spo2.csv' }), null);
-            assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26', value: '12' }], { filename: 'aggregates_elevation.csv' }), false);
-            assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26', value: '1850' }], { filename: 'aggregates_calories_passive.csv' }), false);
+            // Daily elevation and passive calories aggregates are now accepted into `steps`
+            assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26', value: '12.4' }], { filename: 'aggregates_elevation.csv' }), true);
+            assert.strictEqual(WithingsImporter.detect([{ date: '2025-12-26', value: '1850.5' }], { filename: 'aggregates_calories_passive.csv' }), true);
             assert.ok(WithingsImporter.detectConfidence(rows, { filename: 'aggregates_steps.csv' }) > WithingsImporter.detectConfidence(rows, { filename: 'generic.csv' }));
         });
 
@@ -90,13 +91,14 @@ test('WithingsImporter', async (t) => {
 
             await DataImporter.import('aggregates_steps.csv', 'date,value\n2025-06-10,8450\n');
             const spo2PointRes = await DataImporter.import('manual_spo2.csv', 'date,value\n2025-06-10 09:15:00,98\n', { provider: 'withings' });
-            assert.strictEqual(spo2PointRes.success, 0);
+            assert.strictEqual(spo2PointRes.success, 1, 'manual_spo2.csv routes to heart without touching steps');
 
             const stepRows = dbService.query("SELECT date, count, distance_meters, calories_kcal FROM steps WHERE date = '2025-06-10'");
             assert.strictEqual(stepRows.length, 1);
             assert.strictEqual(stepRows[0].count, 8450, 'Daily step count must not be overwritten by SpO2');
             assert.strictEqual(stepRows[0].distance_meters, 6420.79);
             assert.strictEqual(stepRows[0].calories_kcal, 312.46);
+            assert.strictEqual(dbService.query('SELECT spo2_percent FROM heart')[0].spo2_percent, 98);
         });
     });
 
@@ -209,17 +211,24 @@ test('WithingsImporter', async (t) => {
 
     await t.test('Archive Entry Filtering & Ordering', () => {
         assert.strictEqual(isSupportedArchiveEntry('README.txt'), false);
-        assert.strictEqual(isSupportedArchiveEntry('raw_bed_hr.csv'), false);
         assert.strictEqual(isSupportedArchiveEntry('raw_tracker_steps.csv'), false);
-        assert.strictEqual(isSupportedArchiveEntry('signal.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_location_latitude.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_Pressure.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_manual_spo2.csv'), false);
         assert.strictEqual(isSupportedArchiveEntry('account.csv'), false);
-        assert.strictEqual(isSupportedArchiveEntry('manual_spo2.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_hr.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('signal.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('other.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('pwv.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('manual_spo2.csv'), true);
         assert.strictEqual(isSupportedArchiveEntry('aggregates_steps.csv'), true);
         assert.strictEqual(isSupportedArchiveEntry('aggregates_distance.csv'), true);
         assert.strictEqual(isSupportedArchiveEntry('aggregates_calories_earned.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_calories_passive.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_elevation.csv'), true);
         assert.strictEqual(isSupportedArchiveEntry('AccountHistory.csv'), true, 'SFCU AccountHistory.csv must remain supported');
 
-        const ordered = ['aggregates_calories_earned.csv', 'aggregates_distance.csv', 'aggregates_steps.csv', 'weight.csv']
+        const ordered = ['other.csv', 'aggregates_calories_earned.csv', 'aggregates_distance.csv', 'aggregates_steps.csv', 'weight.csv']
             .sort(compareArchiveEntryOrder);
         assert.strictEqual(ordered[0], 'aggregates_steps.csv');
     });
@@ -363,5 +372,141 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(result.table, 'sleep');
             assert.strictEqual(result.data.duration_hours, 8);
         });
+    });
+
+    await t.test('Cardiovascular, Body Scan, Fitness, Elevation & Raw Physiology (Groups 1, 2 & 3)', async () => {
+        await dbService.connectBytes(null);
+
+        // 1. Primary weight, activities, and daily steps
+        await DataImporter.import('weight.csv', [
+            'Date,"Weight (kg)","Fat mass (kg)","Bone mass (kg)","Muscle mass (kg)","Hydration (kg)",Comments',
+            '"2025-06-15 08:00:00",74.2,11.8,3.2,59.2,43.4,Morning weigh-in'
+        ].join('\n'));
+
+        await DataImporter.import('activities.csv', [
+            'from,to,"from (manual)","to (manual)",Timezone,"Activity type",Data,GPS,Modified',
+            '2025-06-15T09:00:00Z,2025-06-15T09:42:00Z,,,UTC,Running,"{""calories"":420,""steps"":6200,""distance"":7100,""elevation"":55,""hr_average"":154}",,2025-06-15T10:00:00Z'
+        ].join('\n'));
+
+        await DataImporter.import('aggregates_steps.csv', 'date,value\n2025-06-15,11400\n');
+        await DataImporter.import('aggregates_elevation.csv', 'date,value\n2025-06-15,84.5\n');
+        await DataImporter.import('aggregates_calories_passive.csv', 'date,value\n2025-06-15,1755.4\n');
+        await DataImporter.import('aggregates_calories_earned.csv', 'date,value\n2025-06-15,512.6\n');
+
+        // 2. ECG signal.csv (ignoring ADC pressure & stripping raw voltage arrays) + pwv.csv + manual_spo2.csv
+        await DataImporter.import('signal.csv', [
+            'date,type,frequency,duration,wearposition,signal,doctor_assessment,doctor_name,checkup_date',
+            '2025-06-15T11:00:00Z,"ADC pressure",64,12,,"[1,2,3]",,,',
+            '2025-06-15T11:30:00Z,"Electrocardiogram [Lead DI]",300,30,1,"[10,20,-15,8]","Normal sinus rhythm observed.",Dr. Example,2025-06-15T11:35:00Z'
+        ].join('\n'));
+
+        await DataImporter.import('pwv.csv', 'date,value\n"2025-06-15 08:00:00",6.7\n');
+        await DataImporter.import('manual_spo2.csv', 'date,value\n"2025-06-15 08:05:00",98\n');
+
+        // 3. Multi-metric other.csv (Body Scan BMR with comma, Visceral Fat, Vascular Age, ECG intervals, VO2MAX, ignoring Impedence)
+        const otherRes = await DataImporter.import('other.csv', [
+            'type,date,value,unit,position',
+            'Visceral Fat,"2025-06-15 08:00:00",1.9,',
+            'Basal Metabolic Rate (BMR),"2025-06-15 08:00:00","1,760",',
+            'Metabolic Age,"2025-06-15 08:00:00",33,',
+            'FAT_FREE_MASS,"2025-06-15 08:00:00",62.4,',
+            'Extracellular Water,"2025-06-15 08:00:00",18.1,',
+            'Intracellular Water,"2025-06-15 08:00:00",25.3,',
+            'Max Nerve Response Score (NRS) feet,"2025-06-15 08:00:00",76,',
+            'Muscle Mass for segments,"2025-06-15 08:00:00",27.8,kg,Torso',
+            'Impedence 50kHz for segments,"2025-06-15 08:00:00",315,,Left leg',
+            'Vascular age,"2025-06-15 08:00:00",36,',
+            'Atrial fibrillation result,2025-06-15T11:30:00Z,0,',
+            'HR ECG,2025-06-15T11:30:00Z,63,',
+            'QRS interval duration,2025-06-15T11:30:00Z,88,',
+            'PR interval duration,2025-06-15T11:30:00Z,146,',
+            'Corrected QT interval duration,2025-06-15T11:30:00Z,401,',
+            'VO2MAX,2025-06-15T09:42:00Z,44,',
+            'Training load,2025-06-15T09:42:00Z,86,'
+        ].join('\n'));
+        assert.strictEqual(otherRes.errors, 0);
+
+        // 4. Raw physiology streams (continuous HR, HRV, core temp, and benign empty zero-only skin temp & note.csv)
+        await DataImporter.import('raw_hr_hr.csv', [
+            'start,duration,value',
+            '2025-06-15T12:00:00Z,"[300,300,300,300]","[52,60,74,66]"'
+        ].join('\n'));
+        await DataImporter.import('raw_heart_rate_variability_HR RMS SD.csv', [
+            'start,duration,value',
+            '2025-06-15T12:00:00Z,"[300,300]","[50,58]"'
+        ].join('\n'));
+        await DataImporter.import('raw_heart_rate_variability_HR SD NN.csv', [
+            'start,duration,value',
+            '2025-06-15T12:00:00Z,"[300,300]","[64,72]"'
+        ].join('\n'));
+        await DataImporter.import('raw_core_body_temperature_Core body temperature.csv', [
+            'start,duration,value',
+            '2025-06-15T12:00:00Z,"[600,600,600]","[36.5,36.8,37.1]"'
+        ].join('\n'));
+
+        const benignSkinRes = await DataImporter.import('raw_hr_skin temperature.csv', [
+            'start,duration,value',
+            '2025-06-15T12:00:00Z,"[60,60]","[0,0]"'
+        ].join('\n'));
+        assert.strictEqual(benignSkinRes.benignEmpty, true);
+
+        const benignNoteRes = await DataImporter.import('note.csv', 'date,medicines,symptoms,texts\n');
+        assert.strictEqual(benignNoteRes.benignEmpty, true);
+
+        // Verify weight merged Body Scan fields cleanly without overwriting weight_kg or note
+        const wt = dbService.query('SELECT * FROM weight')[0];
+        assert.strictEqual(wt.weight_kg, 74.2);
+        assert.strictEqual(wt.visceral_fat_index, 1.9);
+        assert.strictEqual(wt.bmr_kcal, 1760);
+        assert.strictEqual(wt.metabolic_age_years, 33);
+        assert.strictEqual(wt.fat_free_mass_kg, 62.4);
+        assert.strictEqual(wt.extracellular_water_kg, 18.1);
+        assert.strictEqual(wt.intracellular_water_kg, 25.3);
+        assert.strictEqual(wt.nerve_health_score, 76);
+        assert.strictEqual(wt.note, 'Morning weigh-in');
+        assert.deepStrictEqual(JSON.parse(wt.extra_json).segments.torso, { muscle_kg: 27.8 });
+
+        // Verify daily steps merged elevation + active & passive calories
+        const st = dbService.query('SELECT * FROM steps WHERE date = ?', ['2025-06-15'])[0];
+        assert.strictEqual(st.count, 11400);
+        assert.strictEqual(st.elevation_meters, 84.5);
+        assert.strictEqual(st.calories_kcal, 512.6);
+        assert.strictEqual(st.passive_calories_kcal, 1755.4);
+
+        // Verify Running workout received VO2MAX & Training load
+        const act = dbService.query("SELECT * FROM activities WHERE type = 'Running'")[0];
+        assert.strictEqual(act.vo2_max, 44);
+        assert.strictEqual(act.training_load, 86);
+
+        // Verify ECG row merged signal.csv metadata + other.csv intervals without storing raw signal waveform
+        const ecg = dbService.query('SELECT * FROM heart WHERE ecg_afib_result IS NOT NULL')[0];
+        assert.strictEqual(ecg.ecg_afib_result, 'Sinus Rhythm');
+        assert.strictEqual(ecg.heart_rate_bpm, 63);
+        const ecgExtra = JSON.parse(ecg.extra_json);
+        assert.strictEqual(ecgExtra.ecg_leads, 'Lead DI');
+        assert.strictEqual(ecgExtra.qrs_ms, 88);
+        assert.strictEqual(ecgExtra.pr_ms, 146);
+        assert.strictEqual(ecgExtra.qtc_ms, 401);
+        assert.strictEqual(ecgExtra.signal, undefined);
+
+        // Verify PWV + Vascular Age merged on the same morning scale timestamp
+        const pwvRow = dbService.query('SELECT * FROM heart WHERE pwv_meters_per_second IS NOT NULL')[0];
+        assert.strictEqual(pwvRow.pwv_meters_per_second, 6.7);
+        assert.strictEqual(pwvRow.vascular_age_years, 36);
+
+        // Verify daily continuous HR & HRV summary row
+        const dailyHr = dbService.query("SELECT * FROM heart WHERE source = 'withings_daily'")[0];
+        assert.strictEqual(dailyHr.heart_rate_bpm, 63);
+        assert.strictEqual(dailyHr.hr_min_bpm, 52);
+        assert.strictEqual(dailyHr.hr_max_bpm, 74);
+        assert.strictEqual(dailyHr.hr_resting_bpm, 52);
+        assert.strictEqual(dailyHr.hrv_rmssd_ms, 54);
+        assert.strictEqual(dailyHr.hrv_sdnn_ms, 68);
+
+        // Verify daily core temperature summary
+        const coreTemp = dbService.query("SELECT * FROM body_temperature WHERE source = 'withings_core'")[0];
+        assert.strictEqual(coreTemp.temperature_c, 36.8);
+        assert.strictEqual(coreTemp.temperature_min_c, 36.5);
+        assert.strictEqual(coreTemp.temperature_max_c, 37.1);
     });
 });

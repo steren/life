@@ -41,18 +41,24 @@ export function formatStageShortDuration(seconds) {
     return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
-export function extractSleepStages(extraJson) {
+function parseSleepExtraObject(extraJson) {
     if (!extraJson) return null;
-    let parsed = extraJson;
+    if (typeof extraJson === 'object' && !Array.isArray(extraJson)) return extraJson;
     if (typeof extraJson === 'string') {
-        if (!extraJson.includes('"stages"')) return null;
         try {
-            parsed = JSON.parse(extraJson);
+            const parsed = JSON.parse(extraJson);
+            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
         } catch {
             return null;
         }
     }
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.stages) || parsed.stages.length === 0) {
+    return null;
+}
+
+export function extractSleepStages(extraJson) {
+    if (typeof extraJson === 'string' && !extraJson.includes('"stages"')) return null;
+    const parsed = parseSleepExtraObject(extraJson);
+    if (!parsed || !Array.isArray(parsed.stages) || parsed.stages.length === 0) {
         return null;
     }
     const valid = [];
@@ -66,6 +72,45 @@ export function extractSleepStages(extraJson) {
         }
     }
     return valid.length > 0 ? valid : null;
+}
+
+function buildSleepPhysiologyStripHtml(sleep, extraObj) {
+    const pills = [];
+    const avgHr = Number(sleep.average_heart_rate_bpm);
+    if (Number.isFinite(avgHr) && avgHr > 0) {
+        const minHr = Number(sleep.heart_rate_min_bpm);
+        const maxHr = Number(sleep.heart_rate_max_bpm);
+        const range = (Number.isFinite(minHr) && minHr > 0 && Number.isFinite(maxHr) && maxHr > 0)
+            ? ` (${Math.round(minHr)}–${Math.round(maxHr)})`
+            : '';
+        pills.push(`<span class="sleep-physiology-pill">HR <strong>${Math.round(avgHr)} bpm</strong>${escapeHtml(range)}</span>`);
+    }
+    const hrv = Number(sleep.hrv_rmssd_ms);
+    if (Number.isFinite(hrv) && hrv > 0) {
+        pills.push(`<span class="sleep-physiology-pill">HRV <strong>${Math.round(hrv)} ms</strong></span>`);
+    }
+    const resp = Number(sleep.respiratory_rate_bpm);
+    if (Number.isFinite(resp) && resp > 0) {
+        pills.push(`<span class="sleep-physiology-pill">Resp <strong>${resp.toFixed(1)} br/min</strong></span>`);
+    }
+    const ahi = sleep.apnea_hypopnea_index;
+    if (ahi !== null && ahi !== undefined && Number.isFinite(Number(ahi)) && Number(ahi) >= 0) {
+        pills.push(`<span class="sleep-physiology-pill">AHI <strong>${Number(ahi).toFixed(1)} /h</strong></span>`);
+    }
+    const spo2 = Number(sleep.spo2_percent);
+    if (Number.isFinite(spo2) && spo2 > 0) {
+        pills.push(`<span class="sleep-physiology-pill">SpO2 <strong>${spo2.toFixed(1)}%</strong></span>`);
+    }
+    const snoreSec = Number(sleep.snoring_seconds);
+    if (Number.isFinite(snoreSec) && snoreSec >= 60) {
+        pills.push(`<span class="sleep-physiology-pill">Snoring <strong>${escapeHtml(formatStageShortDuration(snoreSec))}</strong></span>`);
+    } else if (extraObj && Array.isArray(extraObj.snoring_runs) && extraObj.snoring_runs.length > 0) {
+        const totalRunSec = extraObj.snoring_runs.reduce((s, r) => s + (Number(r?.[1]) || 0), 0);
+        if (totalRunSec >= 60) {
+            pills.push(`<span class="sleep-physiology-pill">Snoring <strong>${escapeHtml(formatStageShortDuration(totalRunSec))}</strong></span>`);
+        }
+    }
+    return pills.length > 0 ? `<div class="sleep-physiology-strip">${pills.join('')}</div>` : '';
 }
 
 /**
@@ -102,7 +147,15 @@ export function buildSleepNightBreakdownHtml(sleep) {
         2: deepSec
     };
 
-    const stages = extractSleepStages(sleep.extra_json);
+    const extraObj = parseSleepExtraObject(sleep.extra_json);
+    const stages = extractSleepStages(extraObj || sleep.extra_json);
+    const hrSeries = (extraObj && Array.isArray(extraObj.hr_series) && extraObj.hr_series.length >= 2)
+        ? extraObj.hr_series.filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+        : null;
+    const snoringRuns = (extraObj && Array.isArray(extraObj.snoring_runs) && extraObj.snoring_runs.length > 0)
+        ? extraObj.snoring_runs.filter(r => Array.isArray(r) && Number.isFinite(Number(r[0])) && Number(r[1]) > 0)
+        : null;
+    const physiologyStripHtml = buildSleepPhysiologyStripHtml(sleep, extraObj);
     const legendHtml = `
         <div class="sleep-hypnogram-legend">
             ${LEGEND_ORDER.map(st => {
@@ -118,11 +171,14 @@ export function buildSleepNightBreakdownHtml(sleep) {
     `;
 
     if (stages && Number.isFinite(startTs) && Number.isFinite(endTs) && endTs > startTs) {
+        const hasSubTrack = Boolean((hrSeries && hrSeries.length >= 2) || (snoringRuns && snoringRuns.length > 0));
         const W = 600;
-        const H = 170;
+        const H = hasSubTrack ? 222 : 170;
         const yTop = 28;
         const yBase = 143;
         const stepH = 23; // 5 levels * 23 = 115px (yTop=28 .. yBase=143)
+        const axisHourY = hasSubTrack ? 215 : 161;
+        const boundBottomY = hasSubTrack ? 202 : 150;
 
         const rawSpanSec = Math.max(60, Math.round((endTs - startTs) / 1000));
         const maxStageEnd = stages.reduce((m, s) => Math.max(m, s[0] + s[1]), 0);
@@ -166,7 +222,7 @@ export function buildSleepNightBreakdownHtml(sleep) {
             const x = xOfSec(relSec);
             if (x >= 0 && x <= W) {
                 vHourLines.push(
-                    `<line x1="${fmtX(x)}" y1="${yTop}" x2="${fmtX(x)}" y2="${yBase}" class="sleep-grid-vline" />`
+                    `<line x1="${fmtX(x)}" y1="${yTop}" x2="${fmtX(x)}" y2="${hasSubTrack ? 196 : yBase}" class="sleep-grid-vline" />`
                 );
             }
             if (hourStep === 1 || (new Date(wMs).getUTCHours() % stepMs === 0) || (hourIdx % hourStep === 0)) {
@@ -174,7 +230,7 @@ export function buildSleepNightBreakdownHtml(sleep) {
                 const labelX = x + 4;
                 if (labelX >= 1 && labelX <= W - 16) {
                     hourLabels.push(
-                        `<text x="${fmtX(labelX)}" y="161" class="sleep-axis-hour">${hh}</text>`
+                        `<text x="${fmtX(labelX)}" y="${axisHourY}" class="sleep-axis-hour">${hh}</text>`
                     );
                 }
             }
@@ -202,6 +258,45 @@ export function buildSleepNightBreakdownHtml(sleep) {
             );
         }
 
+        // Optional overnight Heart Rate curve & Snoring markers aligned on the same X-axis (y=154..196)
+        const subTrackParts = [];
+        if (hasSubTrack) {
+            subTrackParts.push(`<line x1="0" y1="196" x2="${W}" y2="196" class="sleep-grid-hline" />`);
+            if (snoringRuns && snoringRuns.length > 0) {
+                for (const [off, dur] of snoringRuns) {
+                    const sx1 = xOfSec(Number(off));
+                    const sx2 = xOfSec(Number(off) + Number(dur));
+                    const sw = Math.max(1.4, sx2 - sx1);
+                    const sClock = formatWallClockHHMM(startTs + Number(off) * 1000, tzOff);
+                    subTrackParts.push(
+                        `<rect x="${fmtX(sx1)}" y="147" width="${fmtX(sw)}" height="5" rx="1" class="sleep-snoring-tick"><title>${escapeHtml(`${sClock} · Snoring (${formatStageShortDuration(dur)})`)}</title></rect>`
+                    );
+                }
+            }
+            if (hrSeries && hrSeries.length >= 2) {
+                let hrLo = Infinity;
+                let hrHi = -Infinity;
+                for (const [, bpm] of hrSeries) {
+                    const b = Number(bpm);
+                    if (b < hrLo) hrLo = b;
+                    if (b > hrHi) hrHi = b;
+                }
+                const padBpm = Math.max(2, (hrHi - hrLo) * 0.12);
+                const lo = hrLo - padBpm;
+                const hi = Math.max(lo + 4, hrHi + padBpm);
+                const yHrTop = 156;
+                const yHrBot = 193;
+                const pts = hrSeries.map(([off, bpm]) => {
+                    const px = xOfSec(Number(off));
+                    const py = yHrBot - ((Number(bpm) - lo) / (hi - lo)) * (yHrBot - yHrTop);
+                    return `${fmtX(px)},${fmtX(py)}`;
+                }).join(' ');
+                subTrackParts.push(`<polyline points="${pts}" class="sleep-hr-curve" />`);
+                subTrackParts.push(`<text x="2" y="${yHrTop + 7}" class="sleep-subtrack-label">${Math.round(hrHi)} bpm</text>`);
+                subTrackParts.push(`<text x="2" y="${yHrBot}" class="sleep-subtrack-label">${Math.round(hrLo)}</text>`);
+            }
+        }
+
         const ariaDesc = `Sleep stages from ${startClock} to ${endClock} (${centerDuration})`;
 
         return `
@@ -210,14 +305,16 @@ export function buildSleepNightBreakdownHtml(sleep) {
                     ${hLines.join('')}
                     ${vHourLines.join('')}
                     ${rects.join('')}
-                    <line x1="${fmtX(xStart)}" y1="20" x2="${fmtX(xStart)}" y2="150" class="sleep-bound-line" />
-                    <line x1="${fmtX(xEnd)}" y1="20" x2="${fmtX(xEnd)}" y2="150" class="sleep-bound-line" />
+                    ${subTrackParts.join('')}
+                    <line x1="${fmtX(xStart)}" y1="20" x2="${fmtX(xStart)}" y2="${boundBottomY}" class="sleep-bound-line" />
+                    <line x1="${fmtX(xEnd)}" y1="20" x2="${fmtX(xEnd)}" y2="${boundBottomY}" class="sleep-bound-line" />
                     <text x="${fmtX(Math.max(22, xStart))}" y="14" text-anchor="middle" class="sleep-bound-time">${escapeHtml(startClock)}</text>
                     <text x="${W / 2}" y="14" text-anchor="middle" class="sleep-total-label">${escapeHtml(centerDuration)}</text>
                     <text x="${fmtX(Math.min(W - 22, xEnd))}" y="14" text-anchor="middle" class="sleep-bound-time">${escapeHtml(endClock)}</text>
                     ${hourLabels.join('')}
                 </svg>
                 ${legendHtml}
+                ${physiologyStripHtml}
             </div>
         `;
     }
@@ -248,6 +345,7 @@ export function buildSleepNightBreakdownHtml(sleep) {
             ${headerRowHtml}
             ${summarySegmentsHtml}
             ${legendHtml}
+            ${physiologyStripHtml}
         </div>
     `;
 }

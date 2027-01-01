@@ -16,20 +16,39 @@ after(() => {
 });
 
 describe('Sleep hypnogram import & Timeline night breakdown', () => {
-    it('allows Withings raw_bed_sleep-state.csv and raw_tracker_sleep-state.csv while blocking other raw_* streams and orders sleep.csv first', () => {
+    it('allows supported Withings physiology raw streams while blocking redundant Group 4 raw streams and orders primary CSVs first', () => {
         assert.strictEqual(isSupportedArchiveEntry('raw_bed_sleep-state.csv'), true);
         assert.strictEqual(isSupportedArchiveEntry('raw_tracker_sleep-state.csv'), true);
-        assert.strictEqual(isSupportedArchiveEntry('raw_bed_snoring.csv'), false);
-        assert.strictEqual(isSupportedArchiveEntry('raw_bed_hr.csv'), false);
-        assert.strictEqual(isSupportedArchiveEntry('raw_tracker_hr.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_snoring.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_hr.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_respiratory-rate.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_Apnea Hypopnea Index.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_heart_rate_variability_HR RMS SD.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_hr_hr.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_spo2_auto_spo2.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('raw_core_body_temperature_Core body temperature.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('signal.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('other.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('pwv.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('manual_spo2.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_elevation.csv'), true);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_calories_passive.csv'), true);
 
-        const entries = ['raw_bed_sleep-state.csv', 'raw_tracker_sleep-state.csv', 'sleep.csv'];
+        // Group 4 redundant / internal calibration / PII files stay ignored
+        assert.strictEqual(isSupportedArchiveEntry('raw_tracker_steps.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_tracker_distance.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_location_latitude.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('raw_bed_Pressure.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('aggregates_manual_spo2.csv'), false);
+        assert.strictEqual(isSupportedArchiveEntry('account.csv'), false);
+
+        const entries = ['other.csv', 'raw_bed_sleep-state.csv', 'raw_tracker_sleep-state.csv', 'sleep.csv'];
         entries.sort(compareArchiveEntryOrder);
         assert.strictEqual(entries[0], 'sleep.csv');
 
-        // Rejects raw_bed_snoring.csv even if passed directly to WithingsImporter
-        const snoringRows = CSVParser.parse('start,duration,value\n2025-05-01T00:00:00Z,"[60,60]","[0,0]"');
-        assert.strictEqual(WithingsImporter.detect(snoringRows, { filename: 'raw_bed_snoring.csv' }), false);
+        // Rejects unsupported Group 4 raw_tracker_steps.csv even if passed directly to WithingsImporter
+        const trackerStepRows = CSVParser.parse('start,duration,value\n2025-05-01T00:00:00Z,"[60,60]","[12,18]"');
+        assert.strictEqual(WithingsImporter.detect(trackerStepRows, { filename: 'raw_tracker_steps.csv' }), false);
     });
 
     it('attaches coalesced hypnogram stages to sleep rows, picks the matching device stream, and preserves stages across sleep.csv re-imports', async () => {
@@ -63,11 +82,31 @@ describe('Sleep hypnogram import & Timeline night breakdown', () => {
         ].join('\n');
         await DataImporter.import('raw_tracker_sleep-state.csv', mismatchedTrackerCsv);
 
-        // Re-importing sleep.csv must preserve attached `stages`
+        // Attach overnight HR curve, snoring intervals, respiratory rate, and AHI
+        await DataImporter.import('raw_bed_hr.csv', [
+            'start,duration,value',
+            '2025-03-10T23:00:00-08:00,"[1800,1800,1800]","[62,55,58]"'
+        ].join('\n'));
+        await DataImporter.import('raw_bed_snoring.csv', [
+            'start,duration,value',
+            '2025-03-11T01:00:00-08:00,"[180,120]","[1,1]"'
+        ].join('\n'));
+        await DataImporter.import('raw_bed_respiratory-rate.csv', [
+            'start,duration,value',
+            '2025-03-10T23:00:00-08:00,"[600,600,600]","[14,15,13]"'
+        ].join('\n'));
+        await DataImporter.import('raw_bed_Apnea Hypopnea Index.csv', [
+            'start,duration,value',
+            '2025-03-10T23:00:00-08:00,"[600,1200,1200]","[-3,2,4]"'
+        ].join('\n'));
+
+        // Re-importing sleep.csv must preserve attached `stages`, `hr_series`, and `snoring_runs`
         await DataImporter.import('sleep.csv', sleepCsv);
 
         const stored = dbService.query('SELECT * FROM sleep');
         assert.strictEqual(stored.length, 1);
+        assert.strictEqual(stored[0].respiratory_rate_bpm, 14);
+        assert.strictEqual(stored[0].apnea_hypopnea_index, 3);
         const stages = extractSleepStages(stored[0].extra_json);
         assert.ok(stages && stages.length === 9, `Expected 9 stage runs, got ${stages?.length}`);
         assert.deepStrictEqual(stages[0], [0, 240, 0]);
@@ -80,6 +119,11 @@ describe('Sleep hypnogram import & Timeline night breakdown', () => {
 
         const html = buildSleepNightBreakdownHtml(stored[0]);
         assert.ok(html.includes('<svg class="sleep-hypnogram-svg"'));
+        assert.ok(html.includes('sleep-hr-curve'));
+        assert.ok(html.includes('sleep-snoring-tick'));
+        assert.ok(html.includes('sleep-physiology-strip'));
+        assert.ok(html.includes('14.0 br/min'));
+        assert.ok(html.includes('3.0 /h'));
         assert.ok(html.includes('>22:51<'));
         assert.ok(html.includes('>9 h 03<'));
         assert.ok(html.includes('>08:02<'));

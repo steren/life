@@ -169,13 +169,13 @@ function classifyImportResult(result) {
         if (typeMatch) provider = formatProviderLabel(typeMatch[1]);
     }
 
-    if (result.skippedUnchanged) {
+    if (result.skippedUnchanged || result.benignEmpty) {
         return {
             kind: 'skipped',
-            badge: 'Unchanged',
+            badge: result.benignEmpty ? 'No Readings' : 'Unchanged',
             provider,
             rows: 0,
-            detail: result.message || 'Skipped unchanged file.'
+            detail: result.message || (result.benignEmpty ? 'No active measurements recorded.' : 'Skipped unchanged file.')
         };
     }
 

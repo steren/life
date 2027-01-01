@@ -4,7 +4,7 @@ This document outlines the expected database schema for the Life Dashboard appli
 
 ## Conventions
 
-- **SQLite Header Versioning & Migrations**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 2`. Sequential schema upgrades run inside atomic per-version transactions via `SCHEMA_MIGRATIONS` in `src/db.js`. If a database carries a higher `user_version` than the running app supports, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
+- **SQLite Header Versioning & Migrations**: Every database stamps `PRAGMA application_id = 0x4C494645` (`'LIFE'`) and `PRAGMA user_version = 3`. Sequential schema upgrades run inside atomic per-version transactions via `SCHEMA_MIGRATIONS` in `src/db.js`. If a database carries a higher `user_version` than the running app supports, the app opens it in **read-only mode** so older clients never corrupt or downgrade newer files.
 - **Foreign Keys & Domain Constraints**: Connections enforce `PRAGMA foreign_keys = ON`. `account_balances.account_id` and `transactions.account_id` reference `accounts(id) ON DELETE CASCADE`, and `import_batch_id` across all 21 data tables references `import_batches(id) ON DELETE SET NULL` (backed by partial indexes `WHERE import_batch_id IS NOT NULL` for fast batch rollbacks). Domain `CHECK` constraints enforce valid latitude (`[-90, 90]`), longitude (`[-180, 180]`), ISO `YYYY-MM-DD` calendar dates, valid `music.content_type` values, and non-negative physical measurements.
 - **Instants vs. Calendar Days**: Point-in-time events and intervals store `timestamp` (and optional `end_timestamp` / `start_timestamp`) as Unix milliseconds (`INTEGER`), plus optional `tz_offset_minutes` (`INTEGER`) or `tzid` (`TEXT`) where original wall-clock timezone matters across future moves/travel. Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) store `date` as an ISO calendar date string `'YYYY-MM-DD'` (`TEXT`) so daily records remain invariant across timezones.
 - **Units & Multi-Currency Minor Units**: Numeric measurement and monetary columns include their unit in the column name (e.g., `distance_meters`, `calories_kcal`, `amount_cents`, `cost_usd`, `vitamin_d_ug`). Monetary `balance_cents` and `amount_cents` columns store exact integer minor units scaled by each row's ISO 4217 `currency` exponent (e.g., `10^2` for `USD`/`EUR`, `10^0` for `JPY`, `10^3` for `KWD`).
@@ -60,6 +60,14 @@ Stores body weight and composition measurements.
 | `bone_mass_kg` | REAL | Bone mass (kg) |
 | `muscle_mass_kg` | REAL | Muscle mass (kg) |
 | `hydration_kg` | REAL | Hydration (kg) |
+| `visceral_fat_index` | REAL | Visceral fat index |
+| `bmr_kcal` | REAL | Basal Metabolic Rate (kcal/day) |
+| `metabolic_age_years` | REAL | Estimated metabolic age (years) |
+| `fat_free_mass_kg` | REAL | Fat-free mass (kg) |
+| `extracellular_water_kg` | REAL | Extracellular water mass (kg) |
+| `intracellular_water_kg` | REAL | Intracellular water mass (kg) |
+| `nerve_health_score` | REAL | Foot nerve response / electrodermal activity score |
+| `extra_json` | TEXT | JSON object of segmental body composition & foot EDA fields |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -85,6 +93,10 @@ Stores sleep duration and detailed sleep metrics.
 | `average_heart_rate_bpm` | INTEGER | Average heart rate during sleep (bpm) |
 | `heart_rate_min_bpm` | INTEGER | Minimum heart rate during sleep (bpm) |
 | `heart_rate_max_bpm` | INTEGER | Maximum heart rate during sleep (bpm) |
+| `respiratory_rate_bpm` | REAL | Average respiratory rate during sleep (breaths/min) |
+| `apnea_hypopnea_index` | REAL | Nightly Apnea-Hypopnea Index AHI (events/hour) |
+| `spo2_percent` | REAL | Average blood oxygen saturation SpO2 during sleep (%) |
+| `hrv_rmssd_ms` | REAL | Average heart rate variability RMSSD during sleep (ms) |
 | `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes (e.g. `-480` for PST) |
 | `extra_json` | TEXT | JSON object of additional sleep sensor fields |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
@@ -101,7 +113,9 @@ Stores daily step count aggregates keyed by calendar date.
 | `count` | INTEGER | Total steps for the day |
 | `type` | TEXT | Measurement type (e.g. `"Daily Aggregate"`) |
 | `distance_meters` | REAL | Distance covered (meters) |
-| `calories_kcal` | REAL | Calories burned (kcal) |
+| `calories_kcal` | REAL | Active calories burned (kcal) |
+| `passive_calories_kcal` | REAL | Passive / basal calories burned (kcal) |
+| `elevation_meters` | REAL | Daily elevation climbed (meters) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -120,6 +134,8 @@ Stores workout and activity sessions (Running, Cycling, Swimming, Walking, etc.)
 | `steps` | INTEGER | Steps taken |
 | `elevation_meters` | REAL | Elevation gain (meters) |
 | `hr_average_bpm` | INTEGER | Average heart rate (bpm) |
+| `vo2_max` | REAL | Estimated VO2 max (mL/kg/min) |
+| `training_load` | REAL | Workout training load score |
 | `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes |
 | `extra_json` | TEXT | JSON object of additional workout metrics |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
@@ -136,7 +152,16 @@ Stores heart measurements: blood pressure and heart rate. Heart-rate-only measur
 | `systolic_mmhg` | INTEGER | Systolic pressure (mmHg) |
 | `diastolic_mmhg` | INTEGER | Diastolic pressure (mmHg) |
 | `heart_rate_bpm` | INTEGER | Heart rate (bpm) |
-| `extra_json` | TEXT | JSON object of additional cardiovascular metrics |
+| `hr_min_bpm` | INTEGER | Minimum heart rate (bpm) |
+| `hr_max_bpm` | INTEGER | Maximum heart rate (bpm) |
+| `hr_resting_bpm` | INTEGER | Resting heart rate (bpm) |
+| `hrv_rmssd_ms` | REAL | Heart rate variability RMSSD (ms) |
+| `hrv_sdnn_ms` | REAL | Heart rate variability SDNN (ms) |
+| `spo2_percent` | REAL | Blood oxygen saturation SpO2 (%) |
+| `pwv_meters_per_second` | REAL | Arterial Pulse Wave Velocity (m/s) |
+| `vascular_age_years` | REAL | Estimated vascular age (years) |
+| `ecg_afib_result` | TEXT | ECG rhythm / atrial fibrillation classification |
+| `extra_json` | TEXT | JSON object of additional cardiovascular & ECG interval metrics |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -149,6 +174,9 @@ Stores body temperature measurements.
 | `id` | INTEGER | Primary Key |
 | `timestamp` | INTEGER | Date/Time of measurement (Unix ms) |
 | `temperature_c` | REAL | Temperature (°C) |
+| `temperature_min_c` | REAL | Minimum temperature (°C) |
+| `temperature_max_c` | REAL | Maximum temperature (°C) |
+| `extra_json` | TEXT | JSON object of additional temperature & symptom notes |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |

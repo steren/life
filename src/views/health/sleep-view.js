@@ -37,15 +37,36 @@ export class HealthSleepView extends DataView {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
+        const hasResp = dataRepository.tableHasNonNull('sleep', 'respiratory_rate_bpm');
+        const hasAhi = dataRepository.tableHasNonNull('sleep', 'apnea_hypopnea_index');
+        const hasSleepHrv = dataRepository.tableHasNonNull('sleep', 'hrv_rmssd_ms');
+        const hasSleepSpo2 = dataRepository.tableHasNonNull('sleep', 'spo2_percent');
+
         this.innerHTML = `
             <div class="dashboard-grid">
                 <chart-card title="Sleep Duration" chart-id="sleep-duration-chart" y-min="5" y-max="10"></chart-card>
                 <chart-card title="Sleep Schedule" chart-id="sleep-schedule-chart"></chart-card>
+                ${hasResp ? '<chart-card title="Respiratory Rate" chart-id="sleep-resp-chart"></chart-card>' : ''}
+                ${hasAhi ? '<chart-card title="Sleep Apnea (AHI)" chart-id="sleep-ahi-chart"></chart-card>' : ''}
+                ${hasSleepHrv ? '<chart-card title="Overnight HRV (RMSSD)" chart-id="sleep-hrv-chart"></chart-card>' : ''}
+                ${hasSleepSpo2 ? '<chart-card title="Overnight Blood Oxygen (SpO2)" chart-id="sleep-spo2-chart" y-min="90" y-max="100"></chart-card>' : ''}
             </div>
         `;
 
         this.createChart('sleep-duration-chart', 'Duration', 'sleep', 'duration_hours', ChartColors.Magenta, startDate, endDate, 'h');
         this.renderScheduleChart('sleep-schedule-chart', startDate, endDate);
+        if (hasResp) {
+            this.createChart('sleep-resp-chart', 'Respiratory Rate', 'sleep', 'respiratory_rate_bpm', ChartColors.Cyan, startDate, endDate, 'br/min');
+        }
+        if (hasAhi) {
+            this.createChart('sleep-ahi-chart', 'AHI', 'sleep', 'apnea_hypopnea_index', ChartColors.Orange, startDate, endDate, '/h');
+        }
+        if (hasSleepHrv) {
+            this.createChart('sleep-hrv-chart', 'HRV (RMSSD)', 'sleep', 'hrv_rmssd_ms', ChartColors.Green, startDate, endDate, 'ms');
+        }
+        if (hasSleepSpo2) {
+            this.createChart('sleep-spo2-chart', 'SpO2', 'sleep', 'spo2_percent', ChartColors.Blue, startDate, endDate, '%');
+        }
     }
 
     async renderScheduleChart(chartId, startDate, endDate) {

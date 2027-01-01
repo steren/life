@@ -1697,6 +1697,7 @@ timeline-view {
 .icon-post { --icon-url: url('icons/post.svg'); }
 .icon-place { --icon-url: url('icons/place.svg'); }
 .icon-finance { --icon-url: url('icons/finance.svg'); }
+.icon-heart { --icon-url: url('icons/heart.svg'); }
 .icon-search { --icon-url: url('icons/search.svg'); }
 .icon-note { --icon-url: url('icons/note.svg'); }
 
@@ -1800,6 +1801,50 @@ timeline-view {
     font-family: var(--font-ui);
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
+}
+
+.sleep-hr-curve {
+    fill: none;
+    stroke: var(--accent-color);
+    stroke-width: 1.8;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+
+.sleep-snoring-tick {
+    fill: var(--secondary-color);
+    opacity: 0.85;
+}
+
+.sleep-subtrack-label {
+    fill: var(--text-muted);
+    font-family: var(--font-ui);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.sleep-physiology-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.7rem;
+    margin-top: 0.4rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--hairline-color);
+    font-size: 0.84em;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.sleep-physiology-pill strong {
+    color: var(--text-color);
+    font-weight: var(--weight-strong);
+}
+
+.ecg-note-text {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    margin-top: 0.15rem;
+    line-height: 1.35;
 }
 
 .sleep-hypnogram-legend {

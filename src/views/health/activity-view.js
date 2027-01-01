@@ -39,10 +39,19 @@ export class HealthActivityView extends DataView {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
+        const hasPassiveCalories = dataRepository.tableHasNonNull('steps', 'passive_calories_kcal');
+        const hasActiveCalories = dataRepository.tableHasNonNull('steps', 'calories_kcal');
+        const hasDailyCalories = hasPassiveCalories || hasActiveCalories;
+        const hasDailyElevation = dataRepository.tableHasNonNull('steps', 'elevation_meters');
+        const hasVo2Max = dataRepository.tableHasNonNull('activities', 'vo2_max');
+
         this.innerHTML = `
             <div class="dashboard-grid">
                 <chart-card title="Steps" chart-id="activity-steps-chart"></chart-card>
                 <chart-card title="Active Time (7-day total)" chart-id="activity-active-time-chart"></chart-card>
+                ${hasDailyCalories ? '<chart-card title="Daily Calories Burned" chart-id="activity-calories-chart"></chart-card>' : ''}
+                ${hasDailyElevation ? '<chart-card title="Daily Elevation Climbed" chart-id="activity-elevation-chart"></chart-card>' : ''}
+                ${hasVo2Max ? '<chart-card title="VO2 Max" chart-id="activity-vo2-chart"></chart-card>' : ''}
             </div>
             <div class="list-container">
                 <div class="list-header">
@@ -56,7 +65,39 @@ export class HealthActivityView extends DataView {
 
         this.createChart('activity-steps-chart', 'Steps', 'steps', 'count', ChartColors.Green, startDate, endDate, 'steps');
         this.createActiveTimeChart(startDate, endDate);
+        if (hasDailyCalories) {
+            this.createDailyCaloriesChart(startDate, endDate, { hasActiveCalories, hasPassiveCalories });
+        }
+        if (hasDailyElevation) {
+            this.createChart('activity-elevation-chart', 'Elevation', 'steps', 'elevation_meters', ChartColors.Cyan, startDate, endDate, 'm');
+        }
+        if (hasVo2Max) {
+            this.createChart('activity-vo2-chart', 'VO2 Max', 'activities', 'vo2_max', ChartColors.Magenta, startDate, endDate, 'mL/kg/min');
+        }
         this.renderActivityList(startDate, endDate);
+    }
+
+    createDailyCaloriesChart(startDate, endDate, { hasActiveCalories, hasPassiveCalories }) {
+        const chartCard = this.querySelector('chart-card[chart-id="activity-calories-chart"]');
+        if (!chartCard || !dataRepository.getTables().includes('steps')) return;
+        const data = dataRepository.getTimeSeriesData('steps', startDate, endDate, 'ASC');
+        const series = [];
+        if (hasPassiveCalories) {
+            series.push({ label: 'Passive', key: 'passive_calories_kcal', color: ChartColors.Blue });
+        }
+        if (hasActiveCalories) {
+            series.push({ label: 'Active', key: 'calories_kcal', color: ChartColors.Orange });
+        }
+        chartCard.setDateRange(startDate, endDate);
+        chartCard.setTimeSeriesData(data, {
+            series,
+            unit: 'kcal',
+            startDate,
+            endDate,
+            interval: 'daily',
+            stacked: series.length > 1,
+            fill: series.length > 1
+        });
     }
 
     /**
@@ -167,6 +208,8 @@ export class HealthActivityView extends DataView {
             const steps = item.steps > 0 ? `${item.steps.toLocaleString()} steps` : '';
             const calories = item.calories_kcal > 0 ? `${Math.round(item.calories_kcal)} kcal` : '';
             const hr = item.hr_average_bpm > 0 ? `${item.hr_average_bpm} bpm` : '';
+            const vo2 = item.vo2_max > 0 ? `VO2 ${item.vo2_max}` : '';
+            const load = item.training_load > 0 ? `Load ${Math.round(item.training_load)}` : '';
             const type = item.type || 'Activity';
 
             return `
@@ -181,6 +224,8 @@ export class HealthActivityView extends DataView {
                         ${steps ? `<span>${escapeHtml(steps)}</span>` : ''}
                         ${calories ? `<span>${escapeHtml(calories)}</span>` : ''}
                         ${hr ? `<span>${escapeHtml(hr)}</span>` : ''}
+                        ${vo2 ? `<span>${escapeHtml(vo2)}</span>` : ''}
+                        ${load ? `<span>${escapeHtml(load)}</span>` : ''}
                     </div>
                 </li>
             `;

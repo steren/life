@@ -2,7 +2,7 @@ export const SUPPORTED_SOURCE_GROUPS = [
     {
         category: 'Health & Fitness',
         sources: [
-            { name: 'Withings', detail: 'Weight, sleep, steps, workouts, BP, temp (.zip / .csv)' },
+            { name: 'Withings', detail: 'Weight, Body Scan, sleep, AHI, steps, workouts, VO2 max, ECG, HRV, SpO2, BP, PWV & temp (.zip / .csv)' },
             { name: 'Cronometer', detail: 'Daily nutrition & food entries (dailysummary.csv, servings.csv)' }
         ]
     },

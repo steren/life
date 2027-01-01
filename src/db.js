@@ -1,10 +1,10 @@
 // SQLite magic header ID ('LIFE' in ASCII) and current schema version.
 export const APP_APPLICATION_ID = 0x4c494645;
-export const APP_SCHEMA_VERSION = 2;
+export const APP_SCHEMA_VERSION = 4;
 
 const EXPECTED_SCHEMA_TABLES = [
     'import_batches', 'location', 'place_visits', 'weight', 'sleep', 'steps',
-    'activities', 'accounts', 'account_balances', 'transactions',
+    'activities', 'balances', 'transactions',
     'electricity_hourly', 'gas_daily', 'heart', 'body_temperature', 'height',
     'water_daily', 'nutrition_daily', 'nutrition_servings', 'music', 'posts',
     'calendar_events', 'dives'
@@ -53,6 +53,206 @@ export const SCHEMA_MIGRATIONS = {
         }
         if (service.tables.includes('water_daily')) {
             service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_water_daily_date_loc_source ON water_daily (date, IFNULL(location, ''), IFNULL(source, ''))");
+        }
+        service.refreshTables();
+    },
+    3(service) {
+        service.refreshTables();
+        const additions = {
+            weight: [
+                ['visceral_fat_index', 'REAL'],
+                ['bmr_kcal', 'REAL'],
+                ['metabolic_age_years', 'REAL'],
+                ['fat_free_mass_kg', 'REAL'],
+                ['extracellular_water_kg', 'REAL'],
+                ['intracellular_water_kg', 'REAL'],
+                ['nerve_health_score', 'REAL'],
+                ['extra_json', 'TEXT']
+            ],
+            sleep: [
+                ['respiratory_rate_bpm', 'REAL'],
+                ['apnea_hypopnea_index', 'REAL'],
+                ['spo2_percent', 'REAL'],
+                ['hrv_rmssd_ms', 'REAL']
+            ],
+            steps: [
+                ['passive_calories_kcal', 'REAL'],
+                ['elevation_meters', 'REAL']
+            ],
+            activities: [
+                ['vo2_max', 'REAL'],
+                ['training_load', 'REAL']
+            ],
+            heart: [
+                ['hr_min_bpm', 'INTEGER'],
+                ['hr_max_bpm', 'INTEGER'],
+                ['hr_resting_bpm', 'INTEGER'],
+                ['hrv_rmssd_ms', 'REAL'],
+                ['hrv_sdnn_ms', 'REAL'],
+                ['spo2_percent', 'REAL'],
+                ['pwv_meters_per_second', 'REAL'],
+                ['vascular_age_years', 'REAL'],
+                ['ecg_afib_result', 'TEXT']
+            ],
+            body_temperature: [
+                ['temperature_min_c', 'REAL'],
+                ['temperature_max_c', 'REAL'],
+                ['extra_json', 'TEXT']
+            ]
+        };
+        for (const [table, colsToAdd] of Object.entries(additions)) {
+            if (!service.tables.includes(table)) continue;
+            const existingCols = new Set(service.driver.queryAll(`PRAGMA table_info("${table}")`).map(c => c.name));
+            for (const [colName, colType] of colsToAdd) {
+                if (!existingCols.has(colName)) {
+                    service.driver.run(`ALTER TABLE "${table}" ADD COLUMN "${colName}" ${colType}`);
+                }
+            }
+        }
+        service.refreshTables();
+    },
+    4(service) {
+        service.refreshTables();
+        const hasAccounts = service.tables.includes('accounts');
+        const hasAccountBalances = service.tables.includes('account_balances');
+        const hasTransactions = service.tables.includes('transactions');
+
+        const accountLabelById = new Map();
+        const accountRows = hasAccounts
+            ? service.driver.queryAll('SELECT id, name, account_number, currency, balance_cents, import_batch_id, source, note FROM accounts ORDER BY id ASC')
+            : [];
+        if (accountRows.length > 0) {
+            const nameCounts = new Map();
+            for (const a of accountRows) {
+                const nm = a.name ? String(a.name).trim() : '';
+                if (nm) nameCounts.set(nm.toLowerCase(), (nameCounts.get(nm.toLowerCase()) || 0) + 1);
+            }
+            for (const a of accountRows) {
+                const nm = a.name ? String(a.name).trim() : '';
+                const num = a.account_number ? String(a.account_number).trim() : '';
+                let label = nm || num || null;
+                if (nm && num && (nameCounts.get(nm.toLowerCase()) || 0) > 1 && !nm.includes(num)) {
+                    label = `${nm} (${num})`;
+                }
+                accountLabelById.set(a.id, { label, currency: a.currency || 'USD', row: a });
+            }
+        }
+
+        service.driver.run(
+            'CREATE TABLE IF NOT EXISTS balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)'
+        );
+        service.driver.run('CREATE INDEX IF NOT EXISTS idx_balances_timestamp ON balances (timestamp)');
+        service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_balances_acc_ts ON balances (IFNULL(account, ''), timestamp)");
+
+        const accountsWithSnapshots = new Set();
+        if (hasAccountBalances) {
+            const snapRows = service.driver.queryAll(
+                'SELECT timestamp, account_id, balance_cents, currency, import_batch_id, source, note FROM account_balances ORDER BY timestamp ASC, id ASC'
+            );
+            for (const s of snapRows) {
+                const meta = s.account_id != null ? accountLabelById.get(s.account_id) : null;
+                if (s.account_id != null) accountsWithSnapshots.add(s.account_id);
+                const acct = meta ? meta.label : null;
+                const cur = s.currency || (meta ? meta.currency : 'USD');
+                service.driver.run(
+                    'INSERT OR REPLACE INTO balances (timestamp, account, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [s.timestamp, acct, s.balance_cents, cur, s.import_batch_id ?? null, s.source ?? null, s.note ?? null]
+                );
+            }
+        }
+
+        if (hasTransactions) {
+            const txCols = new Set(service.driver.queryAll('PRAGMA table_info("transactions")').map(c => c.name));
+            if (txCols.has('account_id') || txCols.has('balance_cents')) {
+                if (txCols.has('balance_cents')) {
+                    const txBalRows = service.driver.queryAll(
+                        `SELECT timestamp, ${txCols.has('account_id') ? 'account_id' : 'NULL AS account_id'}, ${txCols.has('account') ? 'account' : 'NULL AS account'}, balance_cents, currency, import_batch_id, source
+                         FROM transactions
+                         WHERE balance_cents IS NOT NULL AND timestamp IS NOT NULL
+                         ORDER BY timestamp ASC, id ASC`
+                    );
+                    for (const tb of txBalRows) {
+                        const meta = tb.account_id != null ? accountLabelById.get(tb.account_id) : null;
+                        if (tb.account_id != null) accountsWithSnapshots.add(tb.account_id);
+                        const acct = tb.account ?? (meta ? meta.label : null);
+                        const cur = tb.currency || (meta ? meta.currency : 'USD');
+                        service.driver.run(
+                            'INSERT OR IGNORE INTO balances (timestamp, account, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, NULL)',
+                            [tb.timestamp, acct, tb.balance_cents, cur, tb.import_batch_id ?? null, tb.source ?? null]
+                        );
+                    }
+                }
+
+                service.driver.run(
+                    'CREATE TABLE transactions_v4 (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)'
+                );
+                const oldTxRows = service.driver.queryAll('SELECT * FROM transactions ORDER BY id ASC');
+                for (const t of oldTxRows) {
+                    const meta = t.account_id != null ? accountLabelById.get(t.account_id) : null;
+                    const acct = t.account !== undefined ? t.account : (meta ? meta.label : null);
+                    const cur = t.currency || (meta ? meta.currency : 'USD');
+                    service.driver.run(
+                        'INSERT INTO transactions_v4 (id, timestamp, account, amount_cents, currency, description, category, status, transaction_id, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        [
+                            t.id,
+                            t.timestamp ?? null,
+                            acct,
+                            t.amount_cents ?? null,
+                            cur,
+                            t.description ?? null,
+                            t.category ?? null,
+                            t.status ?? null,
+                            t.transaction_id ?? null,
+                            t.import_batch_id ?? null,
+                            t.source ?? null,
+                            t.note ?? null
+                        ]
+                    );
+                }
+                service.driver.run('DROP TABLE transactions');
+                service.driver.run('ALTER TABLE transactions_v4 RENAME TO transactions');
+            }
+        }
+
+        if (accountRows.length > 0) {
+            const fallbackTsRows = service.driver.queryAll(
+                'SELECT COALESCE((SELECT MAX(timestamp) FROM balances), (SELECT MAX(timestamp) FROM transactions)) AS max_ts'
+            );
+            const fallbackTs = Number(fallbackTsRows[0]?.max_ts) || 1735689600000;
+            for (const a of accountRows) {
+                if (accountsWithSnapshots.has(a.id)) continue;
+                if (a.balance_cents === null || a.balance_cents === undefined) continue;
+                if (Number(a.balance_cents) === 0 && service.tables.includes('transactions')) {
+                    const meta = accountLabelById.get(a.id);
+                    const txCheck = service.driver.queryAll(
+                        "SELECT COUNT(*) AS cnt FROM transactions WHERE IFNULL(account, '') = ?",
+                        [meta?.label ?? '']
+                    );
+                    if (Number(txCheck[0]?.cnt || 0) > 0) continue;
+                }
+                const meta = accountLabelById.get(a.id);
+                let snapTs = fallbackTs;
+                if (a.import_batch_id && service.tables.includes('import_batches')) {
+                    const bRows = service.driver.queryAll('SELECT timestamp FROM import_batches WHERE id = ?', [a.import_batch_id]);
+                    if (bRows.length > 0 && bRows[0].timestamp) snapTs = bRows[0].timestamp;
+                }
+                service.driver.run(
+                    'INSERT OR IGNORE INTO balances (timestamp, account, balance_cents, currency, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    [snapTs, meta ? meta.label : null, a.balance_cents, a.currency || 'USD', a.import_batch_id ?? null, a.source ?? null, a.note ?? null]
+                );
+            }
+        }
+
+        if (hasAccountBalances) {
+            service.driver.run('DROP TABLE IF EXISTS account_balances');
+        }
+        if (hasAccounts) {
+            service.driver.run('DROP TABLE IF EXISTS accounts');
+        }
+        if (service.tables.includes('transactions')) {
+            service.driver.run('CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON transactions (timestamp)');
+            service.driver.run('CREATE INDEX IF NOT EXISTS idx_transactions_account_ts ON transactions (account, timestamp)');
+            service.driver.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_txid_source ON transactions (IFNULL(account, ''), transaction_id, IFNULL(source, '')) WHERE transaction_id IS NOT NULL");
         }
         service.refreshTables();
     }
@@ -675,17 +875,16 @@ class DatabaseService {
             )`,
             `CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), altitude_meters REAL, accuracy_meters REAL, activity_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS place_visits (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), place_id TEXT, name TEXT, address TEXT, semantic_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS weight (id INTEGER PRIMARY KEY, timestamp INTEGER, weight_kg REAL CHECK(weight_kg IS NULL OR weight_kg > 0), fat_mass_kg REAL, bone_mass_kg REAL, muscle_mass_kg REAL, hydration_kg REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS sleep (id INTEGER PRIMARY KEY, timestamp INTEGER, start_timestamp INTEGER, duration_hours REAL CHECK(duration_hours IS NULL OR duration_hours >= 0), light_seconds INTEGER, deep_seconds INTEGER, rem_seconds INTEGER, awake_seconds INTEGER, wake_up_seconds INTEGER, duration_to_sleep_seconds INTEGER, duration_to_wake_up_seconds INTEGER, snoring_seconds INTEGER, snoring_episodes INTEGER, average_heart_rate_bpm INTEGER, heart_rate_min_bpm INTEGER, heart_rate_max_bpm INTEGER, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), count INTEGER CHECK(count IS NULL OR count >= 0), type TEXT, distance_meters REAL, calories_kcal REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS activities (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, type TEXT, calories_kcal REAL, distance_meters REAL, steps INTEGER, elevation_meters REAL, hr_average_bpm INTEGER, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, name TEXT, account_number TEXT, type TEXT, currency TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS account_balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, balance_cents INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS weight (id INTEGER PRIMARY KEY, timestamp INTEGER, weight_kg REAL CHECK(weight_kg IS NULL OR weight_kg > 0), fat_mass_kg REAL, bone_mass_kg REAL, muscle_mass_kg REAL, hydration_kg REAL, visceral_fat_index REAL, bmr_kcal REAL, metabolic_age_years REAL, fat_free_mass_kg REAL, extracellular_water_kg REAL, intracellular_water_kg REAL, nerve_health_score REAL, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS sleep (id INTEGER PRIMARY KEY, timestamp INTEGER, start_timestamp INTEGER, duration_hours REAL CHECK(duration_hours IS NULL OR duration_hours >= 0), light_seconds INTEGER, deep_seconds INTEGER, rem_seconds INTEGER, awake_seconds INTEGER, wake_up_seconds INTEGER, duration_to_sleep_seconds INTEGER, duration_to_wake_up_seconds INTEGER, snoring_seconds INTEGER, snoring_episodes INTEGER, average_heart_rate_bpm INTEGER, heart_rate_min_bpm INTEGER, heart_rate_max_bpm INTEGER, respiratory_rate_bpm REAL, apnea_hypopnea_index REAL, spo2_percent REAL, hrv_rmssd_ms REAL, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), count INTEGER CHECK(count IS NULL OR count >= 0), type TEXT, distance_meters REAL, calories_kcal REAL, passive_calories_kcal REAL, elevation_meters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS activities (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, type TEXT, calories_kcal REAL, distance_meters REAL, steps INTEGER, elevation_meters REAL, hr_average_bpm INTEGER, vo2_max REAL, training_load REAL, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, location TEXT, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, hr_min_bpm INTEGER, hr_max_bpm INTEGER, hr_resting_bpm INTEGER, hrv_rmssd_ms REAL, hrv_sdnn_ms REAL, spo2_percent REAL, pwv_meters_per_second REAL, vascular_age_years REAL, ecg_afib_result TEXT, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, temperature_min_c REAL, temperature_max_c REAL, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS height (id INTEGER PRIMARY KEY, timestamp INTEGER, height_m REAL CHECK(height_m IS NULL OR height_m > 0), import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_liters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS nutrition_daily (
@@ -874,12 +1073,11 @@ class DatabaseService {
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_weight_ts_source ON weight (timestamp, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_sleep_timestamp ON sleep (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_sleep_ts_source ON sleep (timestamp, IFNULL(source, ''))`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_number_source ON accounts (account_number, IFNULL(source, '')) WHERE account_number IS NOT NULL`,
-            `CREATE INDEX IF NOT EXISTS idx_account_balances_timestamp ON account_balances (timestamp)`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_account_balances_acc_ts ON account_balances (account_id, timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_balances_timestamp ON balances (timestamp)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_balances_acc_ts ON balances (IFNULL(account, ''), timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON transactions (timestamp)`,
-            `CREATE INDEX IF NOT EXISTS idx_transactions_account_ts ON transactions (account_id, timestamp)`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_txid_source ON transactions (account_id, transaction_id, IFNULL(source, '')) WHERE transaction_id IS NOT NULL`,
+            `CREATE INDEX IF NOT EXISTS idx_transactions_account_ts ON transactions (account, timestamp)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_txid_source ON transactions (IFNULL(account, ''), transaction_id, IFNULL(source, '')) WHERE transaction_id IS NOT NULL`,
             `CREATE INDEX IF NOT EXISTS idx_electricity_hourly_timestamp ON electricity_hourly (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_electricity_hourly_ts_loc ON electricity_hourly (timestamp, IFNULL(location, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_gas_daily_date ON gas_daily (date)`,

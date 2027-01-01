@@ -38,4 +38,6 @@ test('renames legacy blood_pressure table to heart without losing data', async (
     assert.strictEqual(rows.length, 1, 'Existing measurement should survive the rename');
     assert.strictEqual(rows[0].systolic_mmhg, 120);
     assert.strictEqual(rows[0].heart_rate_bpm, 65);
+    assert.ok('hrv_rmssd_ms' in rows[0], 'v3 cardiovascular columns should be migrated onto heart');
+    assert.ok('ecg_afib_result' in rows[0], 'v3 ECG columns should be migrated onto heart');
 });

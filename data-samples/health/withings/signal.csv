@@ -1,0 +1,4 @@
+date,type,frequency,duration,wearposition,signal,doctor_assessment,doctor_name,checkup_date
+2025-02-14T09:15:00-08:00,"ADC pressure",64,12,,"[10,12,11]",,,
+2025-05-10T10:12:00-07:00,"Electrocardiogram [Lead DI]",300,30,1,"[12,18,24,-10,5,14]","Normal sinus rhythm observed with regular R-R intervals.",,2025-05-10T10:15:00-07:00
+2025-11-30T08:20:00-08:00,"Electrocardiogram [[Lead DII], [Lead DIII]]",500,30,,"[8,15,29,-14,4,11]",,,

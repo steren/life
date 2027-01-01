@@ -1,10 +1,15 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
+import { formatLocalDateTime } from '../../utils/day-range.js';
+import { escapeHtml } from '../../utils/html.js';
+
+const ECG_PAGE_STEP = 30;
 
 export class HealthHeartView extends DataView {
     constructor() {
         super();
+        this.ecgLimit = ECG_PAGE_STEP;
     }
 
     connectedCallback() {
@@ -13,6 +18,7 @@ export class HealthHeartView extends DataView {
     }
 
     onDateRangeChanged() {
+        this.ecgLimit = ECG_PAGE_STEP;
         this.render();
     }
 
@@ -20,74 +26,168 @@ export class HealthHeartView extends DataView {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
+        const hasRestingHr = dataRepository.tableHasNonNull('heart', 'hr_resting_bpm');
+        const hasHrv = dataRepository.tableHasNonNull('heart', ['hrv_rmssd_ms', 'hrv_sdnn_ms']);
+        const hasSpo2 = dataRepository.tableHasNonNull('heart', 'spo2_percent');
+        const hasPwv = dataRepository.tableHasNonNull('heart', 'pwv_meters_per_second');
+        const hasVascularAge = dataRepository.tableHasNonNull('heart', 'vascular_age_years');
+        const hasEcg = dataRepository.tableHasNonNull('heart', 'ecg_afib_result');
+
         this.innerHTML = `
             <div class="dashboard-grid">
                 <chart-card title="Blood Pressure" chart-id="bp-chart"></chart-card>
                 <chart-card title="Heart Rate" chart-id="hr-chart"></chart-card>
+                ${hasHrv ? '<chart-card title="Heart Rate Variability" chart-id="hrv-chart"></chart-card>' : ''}
+                ${hasSpo2 ? '<chart-card title="Blood Oxygen (SpO2)" chart-id="spo2-chart" y-min="90" y-max="100"></chart-card>' : ''}
+                ${hasPwv ? '<chart-card title="Pulse Wave Velocity" chart-id="pwv-chart"></chart-card>' : ''}
+                ${hasVascularAge ? '<chart-card title="Vascular Age" chart-id="vascular-age-chart"></chart-card>' : ''}
             </div>
+            ${hasEcg ? `
+                <div class="list-container">
+                    <div class="list-header">
+                        <h3>ECG Recordings</h3>
+                    </div>
+                    <ul id="ecg-list" class="data-list"></ul>
+                    <div id="ecg-more-container" class="table-pagination" hidden></div>
+                </div>
+            ` : ''}
         `;
 
-        this.createMultiSeriesChart('bp-chart', [
+        const valid = dataRepository.getTables().includes('heart');
+        if (!valid) return;
+
+        const data = dataRepository.getTimeSeriesData('heart', startDate, endDate, 'ASC');
+
+        this.bindSeries('bp-chart', data, [
             { label: 'Systolic', key: 'systolic_mmhg', color: ChartColors.Red },
             { label: 'Diastolic', key: 'diastolic_mmhg', color: ChartColors.Blue }
-        ], 'heart', startDate, endDate, 'mmHg');
+        ], startDate, endDate, 'mmHg');
 
-        this.createChart('hr-chart', 'Heart Rate', 'heart', 'heart_rate_bpm', ChartColors.Red, startDate, endDate, 'bpm');
-    }
+        const hrSeries = [{ label: 'Heart Rate', key: 'heart_rate_bpm', color: ChartColors.Red }];
+        if (hasRestingHr) {
+            hrSeries.push({ label: 'Resting HR', key: 'hr_resting_bpm', color: ChartColors.Cyan });
+        }
+        this.bindSeries('hr-chart', data, hrSeries, startDate, endDate, 'bpm');
 
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
-        const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
-        if (!chartCard) return;
-
-        const valid = await this.checkTable(tableName);
-        if (!valid) {
-            chartCard.innerHTML += `<p>Table "${tableName}" not found.</p>`;
-            return;
+        if (hasHrv) {
+            const hrvSeries = [];
+            if (dataRepository.tableHasNonNull('heart', 'hrv_rmssd_ms')) {
+                hrvSeries.push({ label: 'RMSSD', key: 'hrv_rmssd_ms', color: ChartColors.Green });
+            }
+            if (dataRepository.tableHasNonNull('heart', 'hrv_sdnn_ms')) {
+                hrvSeries.push({ label: 'SDNN', key: 'hrv_sdnn_ms', color: ChartColors.Blue });
+            }
+            this.bindSeries('hrv-chart', data, hrvSeries, startDate, endDate, 'ms');
         }
 
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
+        if (hasSpo2) {
+            this.bindSeries('spo2-chart', data, [
+                { label: 'SpO2', key: 'spo2_percent', color: ChartColors.Cyan }
+            ], startDate, endDate, '%');
+        }
 
+        if (hasPwv) {
+            this.bindSeries('pwv-chart', data, [
+                { label: 'PWV', key: 'pwv_meters_per_second', color: ChartColors.Orange }
+            ], startDate, endDate, 'm/s');
+        }
+
+        if (hasVascularAge) {
+            this.bindSeries('vascular-age-chart', data, [
+                { label: 'Vascular Age', key: 'vascular_age_years', color: ChartColors.Magenta }
+            ], startDate, endDate, 'yr');
+        }
+
+        if (hasEcg) {
+            this.renderEcgList(startDate, endDate);
+        }
+    }
+
+    bindSeries(chartId, data, series, startDate, endDate, unit = '') {
+        const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
+        if (!chartCard) return;
         chartCard.setDateRange(startDate, endDate);
-
         chartCard.setTimeSeriesData(data, {
-            series: [{
-                label: label,
-                key: valueCol || 'value',
-                color: color
-            }],
+            series,
             unit,
-            startDate: startDate,
-            endDate: endDate,
+            startDate,
+            endDate,
             interval: 'daily'
         });
     }
 
-    async createMultiSeriesChart(chartId, seriesConfig, tableName, startDate, endDate, unit = '') {
-        const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
-        if (!chartCard) return;
+    renderEcgList(startDate, endDate) {
+        const listEl = this.querySelector('#ecg-list');
+        const moreEl = this.querySelector('#ecg-more-container');
+        if (!listEl) return;
 
-        const valid = await this.checkTable(tableName);
-        if (!valid) {
-            chartCard.innerHTML += `<p>Table "${tableName}" not found.</p>`;
+        const rows = dataRepository.getEcgRecordings({
+            startDate,
+            endDate,
+            limit: this.ecgLimit + 1
+        });
+        const hasMore = rows.length > this.ecgLimit;
+        const visible = hasMore ? rows.slice(0, this.ecgLimit) : rows;
+
+        if (visible.length === 0) {
+            listEl.innerHTML = '<li>No ECG recordings in this date range.</li>';
+            if (moreEl) {
+                moreEl.hidden = true;
+                moreEl.innerHTML = '';
+            }
             return;
         }
 
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
+        listEl.innerHTML = visible.map(item => {
+            const when = formatLocalDateTime(item.timestamp, { omitMidnight: false }) || '';
+            let extra = {};
+            if (item.extra_json) {
+                try {
+                    extra = JSON.parse(item.extra_json) || {};
+                } catch {
+                    extra = {};
+                }
+            }
+            const details = [];
+            if (item.heart_rate_bpm > 0) details.push(`${item.heart_rate_bpm} bpm`);
+            if (extra.qrs_ms > 0) details.push(`QRS ${Math.round(extra.qrs_ms)} ms`);
+            if (extra.pr_ms > 0) details.push(`PR ${Math.round(extra.pr_ms)} ms`);
+            if (extra.qtc_ms > 0) details.push(`QTc ${Math.round(extra.qtc_ms)} ms`);
+            if (extra.ecg_leads) details.push(String(extra.ecg_leads));
+            const note = item.note || extra.doctor_assessment || '';
 
-        chartCard.setDateRange(startDate, endDate);
+            return `
+                <li class="activity-item">
+                    <div class="activity-header">
+                        <span class="activity-type">${escapeHtml(item.ecg_afib_result || 'ECG')}</span>
+                        <span class="activity-date tabular-date">${escapeHtml(when)}</span>
+                    </div>
+                    ${details.length > 0 ? `
+                        <div class="activity-details">
+                            ${details.map(d => `<span>${escapeHtml(d)}</span>`).join('')}
+                        </div>
+                    ` : ''}
+                    ${note ? `<div class="ecg-note-text">${escapeHtml(note)}</div>` : ''}
+                </li>
+            `;
+        }).join('');
 
-        chartCard.setTimeSeriesData(data, {
-            series: seriesConfig,
-            unit,
-            startDate: startDate,
-            endDate: endDate,
-            interval: 'daily'
-        });
-    }
-
-    async checkTable(tableName) {
-        const tables = dataRepository.getTables();
-        return tables.includes(tableName);
+        if (moreEl) {
+            if (hasMore) {
+                moreEl.hidden = false;
+                moreEl.innerHTML = '<button type="button" id="ecg-show-more-btn" class="secondary-btn">Show More</button>';
+                const btn = moreEl.querySelector('#ecg-show-more-btn');
+                if (btn) {
+                    btn.addEventListener('click', () => {
+                        this.ecgLimit += ECG_PAGE_STEP;
+                        this.renderEcgList(this.startDate, this.endDate);
+                    });
+                }
+            } else {
+                moreEl.hidden = true;
+                moreEl.innerHTML = '';
+            }
+        }
     }
 }
 

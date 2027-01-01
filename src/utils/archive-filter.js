@@ -12,31 +12,46 @@ const BINARY_EXTENSIONS = new Set([
 ]);
 
 const IGNORED_PROVIDER_ARCHIVE_BASENAMES = new Set([
-    // Withings Health Mate export account/profile/order/device metadata & raw ECG/BIA dumps
+    // Withings Health Mate export account/profile/order/device metadata & unnormalized daily SpO2 sum
     'account.csv',
     'user.csv',
     'devices.csv',
     'orders.csv',
     'user_survey.csv',
     'health_assistant_conversations.csv',
-    'signal.csv',
-    'other.csv',
-    'note.csv',
-    'pwv.csv',
-    'manual_spo2.csv',
-    'aggregates_manual_spo2.csv',
-    'aggregates_calories_passive.csv',
-    'aggregates_elevation.csv'
+    'aggregates_manual_spo2.csv'
 ]);
 
 const WITHINGS_RAW_STREAM_RE = /^raw_(?:apnea|bed|core_body_temperature|elevation|heart_rate_variability|hr|import|location|pause|spo2|swim|tracker)_.*\.csv$/i;
-const WITHINGS_SLEEP_STATE_RE = /^raw_(?:bed|tracker)_sleep[-_]state\.csv$/i;
+const WITHINGS_SUPPORTED_RAW_STREAM_RE = /^raw_(?:(?:bed|tracker)_sleep[-_]state|(?:heart_rate_variability|bed)_hr (?:rms sd|sd nn)|hr_hr|bed_respiratory-rate|import_respiratory rate|(?:bed|apnea)_apnea hypopnea index|spo2_auto_spo2|bed_(?:hr|snoring)|core_body_temperature_core body temperature|hr_skin temperature)\.csv$/i;
+
+const WITHINGS_PRIMARY_BASENAMES = new Set([
+    'aggregates_steps.csv',
+    'sleep.csv',
+    'weight.csv',
+    'bp.csv',
+    'activities.csv',
+    'body_temperature.csv',
+    'height.csv',
+    'signal.csv'
+]);
+
+const WITHINGS_ENRICHMENT_BASENAMES = new Set([
+    'aggregates_distance.csv',
+    'aggregates_calories_earned.csv',
+    'aggregates_calories_passive.csv',
+    'aggregates_elevation.csv',
+    'pwv.csv',
+    'manual_spo2.csv',
+    'note.csv',
+    'other.csv'
+]);
 
 /**
  * Filters archive or folder file entries to text-based data files (.csv, .json, .ics, .js,
  * `.csv.gz` / `.json.gz`, or extensionless exports like Tesla's `data`), skipping media/binary
- * assets, plain-text READMEs, and unimported high-frequency raw waveform streams (while keeping
- * `raw_bed_sleep-state.csv` and `raw_tracker_sleep-state.csv` for sleep hypnograms).
+ * assets, plain-text READMEs, and redundant/internal raw sensor streams while allowing supported
+ * Withings cardiovascular, sleep physiology, SpO2, HRV, and core-temperature raw streams.
  */
 export function isSupportedArchiveEntry(entryName) {
     if (!entryName) return false;
@@ -53,7 +68,7 @@ export function isSupportedArchiveEntry(entryName) {
 
     const effectiveLowerBase = base.toLowerCase();
     if (IGNORED_PROVIDER_ARCHIVE_BASENAMES.has(effectiveLowerBase)) return false;
-    if (WITHINGS_RAW_STREAM_RE.test(effectiveLowerBase) && !WITHINGS_SLEEP_STATE_RE.test(effectiveLowerBase)) {
+    if (WITHINGS_RAW_STREAM_RE.test(effectiveLowerBase) && !WITHINGS_SUPPORTED_RAW_STREAM_RE.test(effectiveLowerBase)) {
         return false;
     }
 
@@ -67,13 +82,12 @@ export function isSupportedArchiveEntry(entryName) {
 
 function archiveEntryPriority(name) {
     const norm = String(name || '').replace(/\\/g, '/').toLowerCase();
-    const base = norm.split('/').pop() || '';
-    // Ensure primary daily steps create the `steps` row (and own `import_batch_id`)
-    // before auxiliary distance / active-calories aggregates enrich it, and ensure
-    // `sleep.csv` creates `sleep` rows before `raw_*_sleep-state.csv` attaches hypnograms.
-    if (base === 'aggregates_steps.csv' || base === 'sleep.csv') return 0;
-    if (base === 'aggregates_distance.csv' || base === 'aggregates_calories_earned.csv') return 2;
-    if (WITHINGS_SLEEP_STATE_RE.test(base.replace(/\.gz$/, ''))) return 2;
+    const base = (norm.split('/').pop() || '').replace(/\.gz$/, '');
+    // Ensure primary Withings tables (`steps`, `sleep`, `weight`, `heart`, `activities`,
+    // `body_temperature`) are created before enrichment CSVs (`other.csv`, `pwv.csv`,
+    // `aggregates_distance/elevation/calories_*`, `raw_*` physiology streams) attach to them.
+    if (WITHINGS_PRIMARY_BASENAMES.has(base)) return 0;
+    if (WITHINGS_ENRICHMENT_BASENAMES.has(base) || WITHINGS_SUPPORTED_RAW_STREAM_RE.test(base)) return 2;
     // Import location-bearing providers (Google Timeline, PG&E with service Address preamble)
     // before locationless energy/water exports (Tesla, Flume) so the latest-location heuristic
     // resolves immediately in a single pass.
