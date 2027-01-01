@@ -14,7 +14,7 @@ import { TwitterImporter } from '../importers/social/twitter.js';
 import { GoogleCalendarImporter } from '../importers/calendar/google-calendar.js';
 import { mapCustomCsvRows } from '../utils/custom-csv-mapper.js';
 import { ICSParser } from '../utils/ics-parser.js';
-import { parseLocalDate } from '../utils/day-range.js';
+import { formatLocalDate, parseLocalDate } from '../utils/day-range.js';
 
 const DAILY_UNIQUE_TABLES = ['steps', 'nutrition_daily', 'gas_daily', 'water_daily'];
 const ENERGY_LOCATION_TABLES = new Set(['electricity_hourly', 'gas_daily', 'water_daily']);
@@ -805,6 +805,45 @@ export class DataImporter {
                 errorCount = 0;
             }
 
+            const importedTables = [];
+            let minTs = Infinity;
+            let maxTs = -Infinity;
+            let minDateStr = null;
+            let maxDateStr = null;
+            for (const [tbl, list] of Object.entries(itemsByTable)) {
+                if (!Array.isArray(list) || list.length === 0 || tbl.startsWith('_')) continue;
+                if (tbl === 'account_balances' && hasCompanionTransactions) continue;
+                importedTables.push({ table: tbl, count: list.length });
+                for (const item of list) {
+                    if (!item || typeof item !== 'object') continue;
+                    if (typeof item.date === 'string' && item.date.length >= 10) {
+                        const dk = item.date.slice(0, 10);
+                        if (!minDateStr || dk < minDateStr) minDateStr = dk;
+                        if (!maxDateStr || dk > maxDateStr) maxDateStr = dk;
+                    } else if (typeof item.timestamp === 'number' && Number.isFinite(item.timestamp)) {
+                        if (item.timestamp < minTs) minTs = item.timestamp;
+                        if (item.timestamp > maxTs) maxTs = item.timestamp;
+                    }
+                }
+            }
+            if (Number.isFinite(minTs)) {
+                const dMin = formatLocalDate(minTs);
+                const dMax = formatLocalDate(maxTs);
+                if (dMin && (!minDateStr || dMin < minDateStr)) minDateStr = dMin;
+                if (dMax && (!maxDateStr || dMax > maxDateStr)) maxDateStr = dMax;
+            }
+
+            const accountNames = [];
+            const seenAcctNames = new Set();
+            for (const accountId of touchedAccountIds) {
+                const accRows = scope.queryAll('SELECT name FROM accounts WHERE id = ? LIMIT 1', [accountId]);
+                const nm = accRows.length > 0 && accRows[0].name ? String(accRows[0].name).trim() : '';
+                if (nm && !seenAcctNames.has(nm)) {
+                    seenAcctNames.add(nm);
+                    accountNames.push(nm);
+                }
+            }
+
             if (batchId !== null) {
                 scope.run(
                     'UPDATE import_batches SET rows_processed = ?, errors_count = ? WHERE id = ?',
@@ -813,6 +852,30 @@ export class DataImporter {
             }
 
             dbService.query('COMMIT');
+
+            const skipInvalidMsg = skippedInvalidRows > 0
+                ? ` (${skippedInvalidRows.toLocaleString()} invalid row${skippedInvalidRows === 1 ? '' : 's'} skipped)`
+                : '';
+
+            if (!options.suppressNotify) {
+                dbService.notifyModification();
+            }
+
+            return {
+                batchId,
+                importerName,
+                importerSource,
+                success: successCount,
+                skipped: skippedCount,
+                skippedInvalidRows,
+                errors: errorCount,
+                errorDetails,
+                importedTables,
+                accountNames,
+                minDate: minDateStr,
+                maxDate: maxDateStr,
+                message: `Type: ${importerName}. Processed: ${successCount}.${skipInvalidMsg} Errors: ${errorCount}`
+            };
         } catch (e) {
             dbService.query('ROLLBACK');
             console.error('Import transaction failed', e);
@@ -821,25 +884,6 @@ export class DataImporter {
             scope.close();
             dbService.suppressModificationEvents = prevSuppress;
         }
-        if (!options.suppressNotify) {
-            dbService.notifyModification();
-        }
-
-        const skipInvalidMsg = skippedInvalidRows > 0
-            ? ` (${skippedInvalidRows.toLocaleString()} invalid row${skippedInvalidRows === 1 ? '' : 's'} skipped)`
-            : '';
-
-        return {
-            batchId,
-            importerName,
-            importerSource,
-            success: successCount,
-            skipped: skippedCount,
-            skippedInvalidRows,
-            errors: errorCount,
-            errorDetails,
-            message: `Type: ${importerName}. Processed: ${successCount}.${skipInvalidMsg} Errors: ${errorCount}`
-        };
     }
 
     static _inferTransactionsNewestFirst(txItems) {

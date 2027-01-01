@@ -50,7 +50,6 @@ function saveCsvMappingTemplate(headers, config) {
             defaultCurrency: config.defaultCurrency,
             accountName: config.accountName,
             defaultLocation: config.defaultLocation,
-            source: config.source,
             columnMap: config.columnMap,
             savedAt: Date.now()
         };
@@ -114,18 +113,22 @@ function splitFilePath(fullPath) {
     };
 }
 
-function renderRowErrorListHtml(errorDetails = [], totalErrors = 0, { inlineLimit = 3 } = {}) {
+function renderRowErrorListHtml(errorDetails = [], totalErrors = 0, { inlineLimit = 3, skippedMode = false } = {}) {
     if (!Array.isArray(errorDetails) || errorDetails.length === 0) return '';
 
     const visible = errorDetails.slice(0, inlineLimit);
     const overflow = errorDetails.slice(inlineLimit);
     const uncapturedCount = Math.max(0, Number(totalErrors || 0) - errorDetails.length);
+    const noun = skippedMode ? 'skipped invalid row' : 'row error';
+    const moreWord = visible.length > 0 ? ' more' : '';
 
-    const visibleListHtml = `
+    const visibleListHtml = visible.length > 0
+        ? `
         <ul class="import-row-errors">
             ${visible.map(msg => `<li>${escapeHtml(msg)}</li>`).join('')}
         </ul>
-    `;
+    `
+        : '';
 
     let moreHtml = '';
     if (overflow.length > 0 || uncapturedCount > 0) {
@@ -133,17 +136,17 @@ function renderRowErrorListHtml(errorDetails = [], totalErrors = 0, { inlineLimi
         moreHtml = overflow.length > 0
             ? `
                 <details class="import-row-errors-more">
-                    <summary>Show ${extraTotal.toLocaleString()} more row error${extraTotal === 1 ? '' : 's'}</summary>
+                    <summary>Show ${extraTotal.toLocaleString()}${moreWord} ${noun}${extraTotal === 1 ? '' : 's'}</summary>
                     <ul class="import-row-errors">
                         ${overflow.map(msg => `<li>${escapeHtml(msg)}</li>`).join('')}
-                        ${uncapturedCount > 0 ? `<li class="text-muted">…and ${uncapturedCount.toLocaleString()} additional row error${uncapturedCount === 1 ? '' : 's'}.</li>` : ''}
+                        ${uncapturedCount > 0 ? `<li class="text-muted">…and ${uncapturedCount.toLocaleString()} additional ${noun}${uncapturedCount === 1 ? '' : 's'}.</li>` : ''}
                     </ul>
                 </details>
             `
-            : `<div class="import-row-errors-cap">…and ${uncapturedCount.toLocaleString()} additional row error${uncapturedCount === 1 ? '' : 's'}.</div>`;
+            : `<div class="import-row-errors-cap">…and ${uncapturedCount.toLocaleString()} additional ${noun}${uncapturedCount === 1 ? '' : 's'}.</div>`;
     }
 
-    return `<div class="import-row-errors-block">${visibleListHtml}${moreHtml}</div>`;
+    return `<div class="import-row-errors-block${skippedMode ? ' is-skipped' : ''}">${visibleListHtml}${moreHtml}</div>`;
 }
 
 function classifyImportResult(result) {
@@ -200,16 +203,30 @@ function classifyImportResult(result) {
 
     if (result.success > 0) {
         const skippedInvalid = Number(result.skippedInvalidRows || 0);
-        const detail = skippedInvalid > 0
-            ? `Imported ${result.success.toLocaleString()} valid row${result.success === 1 ? '' : 's'} (${skippedInvalid.toLocaleString()} invalid row${skippedInvalid === 1 ? '' : 's'} skipped)`
-            : '';
+        const importedTables = Array.isArray(result.importedTables) ? result.importedTables : [];
+        const accountNames = Array.isArray(result.accountNames) ? result.accountNames : [];
+        const detailParts = [];
+        if (importedTables.length > 0) {
+            const tableLabel = importedTables.map(t => t.table).join(', ');
+            const acctSuffix = accountNames.length > 0 ? ` (${accountNames.join(', ')})` : '';
+            detailParts.push(`→ ${tableLabel}${acctSuffix}`);
+        }
+        if (result.minDate && result.maxDate) {
+            detailParts.push(result.minDate === result.maxDate ? result.minDate : `${result.minDate} – ${result.maxDate}`);
+        }
+        if (skippedInvalid > 0) {
+            detailParts.push(`${skippedInvalid.toLocaleString()} invalid row${skippedInvalid === 1 ? '' : 's'} skipped`);
+        }
         return {
             kind: 'success',
             badge: 'Imported',
             provider,
             rows: result.success,
             skippedInvalidRows: skippedInvalid,
-            detail,
+            primaryTable: importedTables.length > 0 ? importedTables[0].table : '',
+            minDate: result.minDate || null,
+            maxDate: result.maxDate || null,
+            detail: detailParts.join(' · '),
             errorDetails: skippedInvalid > 0 ? errorDetails : []
         };
     }
@@ -503,6 +520,27 @@ export class ImportView extends HTMLElement {
                     this.retryImportValidRows(key);
                     return;
                 }
+                const exploreBtn = e.target.closest('[data-explore-table]');
+                if (exploreBtn) {
+                    const targetTable = exploreBtn.dataset.exploreTable;
+                    const minD = exploreBtn.dataset.minDate || '';
+                    const maxD = exploreBtn.dataset.maxDate || '';
+                    const picker = document.getElementById('global-date-picker');
+                    if (picker && typeof picker.applyPreset === 'function' && picker.startDate && picker.endDate) {
+                        if ((minD && minD < picker.startDate) || (maxD && maxD > picker.endDate)) {
+                            const bounds = dataRepository.getDataDateBounds();
+                            if (bounds && bounds.minDate && bounds.maxDate) {
+                                picker.setDataBounds(bounds.minDate, bounds.maxDate);
+                            }
+                            picker.applyPreset('all');
+                        }
+                    }
+                    const hostRawView = this.closest('raw-data-view');
+                    if (hostRawView && typeof hostRawView.selectTable === 'function') {
+                        hostRawView.selectTable(targetTable);
+                    }
+                    return;
+                }
                 const mapBtn = e.target.closest('[data-map-file]');
                 if (!mapBtn) return;
                 const key = mapBtn.dataset.mapFile;
@@ -676,7 +714,7 @@ export class ImportView extends HTMLElement {
         } else {
             fileName = ext === '.json'
                 ? 'pasted-data.json'
-                : (ext === '.ics' ? 'pasted-calendar.ics' : 'pasted-sheet.csv');
+                : (ext === '.ics' ? 'pasted-calendar.ics' : 'pasted.csv');
         }
 
         const file = new File([rawText], fileName, { type: 'text/plain' });
@@ -934,7 +972,7 @@ export class ImportView extends HTMLElement {
                 defaultCurrency: useSaved ? (savedTemplate.defaultCurrency || analysis.detectedCurrency) : analysis.detectedCurrency,
                 accountName: useSaved ? (savedTemplate.accountName || '') : '',
                 defaultLocation: useSaved ? (savedTemplate.defaultLocation || '') : '',
-                source: useSaved ? (savedTemplate.source || analysis.suggestedSource) : analysis.suggestedSource,
+                source: analysis.suggestedSource,
                 columnMap: initialMap
             };
 
@@ -1175,6 +1213,7 @@ export class ImportView extends HTMLElement {
                 st.restoredFromSaved = false;
                 st.dateOrder = 'auto';
                 st.defaultCurrency = fresh.detectedCurrency;
+                st.source = fresh.suggestedSource;
                 st.columnMap = fresh.suggestedColumnMap;
                 this.renderCustomCsvMapper();
             });
@@ -1507,6 +1546,7 @@ export class ImportView extends HTMLElement {
                 </div>
                 <div id="import-kpi-grid" class="import-kpi-grid"></div>
                 <div id="import-save-banner" class="import-save-banner" hidden></div>
+                <div id="import-range-banner" class="import-save-banner import-range-banner is-warning" hidden></div>
             </div>
 
             <div id="import-issues-stack" class="import-issues-stack"></div>
@@ -1526,6 +1566,7 @@ export class ImportView extends HTMLElement {
         const progressFill = status.querySelector('#import-progress-fill');
         const kpiGrid = status.querySelector('#import-kpi-grid');
         const saveBanner = status.querySelector('#import-save-banner');
+        const rangeBanner = status.querySelector('#import-range-banner');
         const issuesStack = status.querySelector('#import-issues-stack');
         const resultsCard = status.querySelector('#import-results-card');
         const filterBar = status.querySelector('#import-filter-bar');
@@ -1549,6 +1590,9 @@ export class ImportView extends HTMLElement {
         let totalFiles = files.length;
         let processedFiles = 0;
         let currentHeading = '';
+        let batchMinDate = null;
+        let batchMaxDate = null;
+        const canExploreInRawView = Boolean(this.closest('raw-data-view'));
 
         const errorRecords = [];
         const warningRecords = [];
@@ -1700,7 +1744,25 @@ export class ImportView extends HTMLElement {
             });
         };
 
-        const queueFileRow = ({ kind, badge, base, dir, fullName, canMapCsv, canImportValid, validRows = 0, provider, rows, detail, errorDetails = [], totalErrors = 0 }) => {
+        const queueFileRow = ({
+            kind,
+            badge,
+            base,
+            dir,
+            fullName,
+            canMapCsv,
+            canImportValid,
+            validRows = 0,
+            primaryTable = '',
+            minDate = '',
+            maxDate = '',
+            skippedMode = false,
+            provider,
+            rows,
+            detail,
+            errorDetails = [],
+            totalErrors = 0
+        }) => {
             const li = document.createElement('li');
             li.className = `import-file-row is-${kind}`;
             li.dataset.kind = kind;
@@ -1710,17 +1772,19 @@ export class ImportView extends HTMLElement {
 
             const rowCountText = rows > 0 ? `${rows.toLocaleString()} row${rows === 1 ? '' : 's'}` : '';
             const inlineErrLimit = kind === 'success' ? 0 : 2;
+            const showExploreBtn = Boolean(kind === 'success' && primaryTable && canExploreInRawView);
             li.innerHTML = `
                 <span class="import-status-badge is-${kind}">${escapeHtml(badge)}</span>
                 <div class="import-file-main">
                     <span class="import-file-name" title="${escapeHtml(dir ? `${dir}/${base}` : base)}">${escapeHtml(base)}</span>
                     ${dir ? `<span class="import-file-dir" title="${escapeHtml(dir)}">${escapeHtml(dir)}</span>` : ''}
                     ${detail ? `<span class="import-file-detail">${escapeHtml(detail)}</span>` : ''}
-                    ${renderRowErrorListHtml(errorDetails, totalErrors, { inlineLimit: inlineErrLimit })}
+                    ${renderRowErrorListHtml(errorDetails, totalErrors, { inlineLimit: inlineErrLimit, skippedMode })}
                 </div>
                 <div class="import-file-meta">
                     ${canMapCsv ? `<button type="button" class="secondary-btn text-small" data-map-file="${escapeHtml(fullName)}">${kind === 'error' ? 'Edit Mapping…' : 'Map Columns…'}</button>` : ''}
                     ${canImportValid ? `<button type="button" class="primary-btn text-small" data-import-valid-file="${escapeHtml(fullName)}">Import ${validRows.toLocaleString()} valid row${validRows === 1 ? '' : 's'}</button>` : ''}
+                    ${showExploreBtn ? `<button type="button" class="btn-small" data-explore-table="${escapeHtml(primaryTable)}" data-min-date="${escapeHtml(minDate || '')}" data-max-date="${escapeHtml(maxDate || '')}">View rows</button>` : ''}
                     ${provider ? `<span class="import-provider-badge">${escapeHtml(provider)}</span>` : ''}
                     ${rowCountText ? `<span class="import-row-count">${escapeHtml(rowCountText)}</span>` : ''}
                 </div>
@@ -1764,6 +1828,12 @@ export class ImportView extends HTMLElement {
             } else {
                 successFiles++;
                 importedRows += classified.rows;
+                if (classified.minDate && (!batchMinDate || classified.minDate < batchMinDate)) {
+                    batchMinDate = classified.minDate;
+                }
+                if (classified.maxDate && (!batchMaxDate || classified.maxDate > batchMaxDate)) {
+                    batchMaxDate = classified.maxDate;
+                }
             }
 
             queueFileRow({
@@ -1775,6 +1845,10 @@ export class ImportView extends HTMLElement {
                 canMapCsv,
                 canImportValid,
                 validRows: classified.validRows || 0,
+                primaryTable: classified.primaryTable || '',
+                minDate: classified.minDate || '',
+                maxDate: classified.maxDate || '',
+                skippedMode: classified.kind === 'success' && (classified.skippedInvalidRows || 0) > 0,
                 provider: classified.provider,
                 rows: classified.rows,
                 detail: classified.detail,
@@ -2099,6 +2173,29 @@ export class ImportView extends HTMLElement {
 
         if (successFiles > 0 || importedRows > 0 || dbWasMutated) {
             this.dispatchEvent(new CustomEvent('data-imported', { bubbles: true }));
+
+            const globalPicker = document.getElementById('global-date-picker');
+            if (
+                rangeBanner &&
+                globalPicker &&
+                globalPicker.startDate &&
+                globalPicker.endDate &&
+                batchMinDate &&
+                batchMaxDate &&
+                (batchMinDate < globalPicker.startDate || batchMaxDate > globalPicker.endDate)
+            ) {
+                const allOutside = batchMaxDate < globalPicker.startDate || batchMinDate > globalPicker.endDate;
+                const spanLabel = batchMinDate === batchMaxDate ? batchMinDate : `${batchMinDate} – ${batchMaxDate}`;
+                const filterLabel = `${globalPicker.startDate} – ${globalPicker.endDate}`;
+                const msg = allOutside
+                    ? `All imported rows (${spanLabel}) fall outside the active date filter (${filterLabel}).`
+                    : `Some imported rows (${spanLabel}) fall outside the active date filter (${filterLabel}).`;
+                rangeBanner.innerHTML = `
+                    <span>${escapeHtml(msg)}</span>
+                    <button type="button" class="${allOutside ? 'primary-btn' : 'secondary-btn'} text-small" data-action="show-all-time">Show All Time</button>
+                `;
+                rangeBanner.hidden = false;
+            }
 
             saveBanner.hidden = false;
             if (dataRepository.hasFileHandle()) {

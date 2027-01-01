@@ -12,6 +12,7 @@ import {
     analyzeCustomCsv,
     buildTableMappingConfigForCsv,
     CUSTOM_CSV_TABLES,
+    slugifySourceName,
     suggestColumnMapping,
     validateCustomCsvMapping
 } from '../src/utils/custom-csv-mapper.js';
@@ -59,6 +60,15 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(analysis.bestTable, 'dives');
         assert.strictEqual(analysis.isAutoConfident, true);
         assert.strictEqual(analysis.detectedDateOrder, 'dmy');
+        assert.strictEqual(analysis.suggestedSource, 'my_personal_dives_csv');
+        assert.strictEqual(
+            slugifySourceName('Comptes Société Générale - Societe Generale - Compte Courant.csv'),
+            'comptes_societe_generale_societe_generale_compte_courant_csv'
+        );
+        assert.strictEqual(slugifySourceName('2025-10 sg.csv'), '2025_10_sg_csv');
+        assert.strictEqual(slugifySourceName('hilo-solar.csv.gz'), 'hilo_solar_csv');
+        assert.strictEqual(slugifySourceName('-'), 'custom_csv');
+        assert.strictEqual(slugifySourceName(''), 'custom_csv');
 
         const map = analysis.suggestedColumnMap;
         assert.strictEqual(map['Date'], 'timestamp');

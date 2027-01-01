@@ -13,7 +13,10 @@ import {
     getEnergyLocations,
     getEnergyOldestDate,
     getPlaceVisitsInRange,
-    getTablePage
+    getAccountTransactionCounts,
+    getTablePage,
+    getTableRowCounts,
+    getTransactionsPage
 } from '../src/services/data-repository.js';
 import { buildTableMappingConfigForCsv } from '../src/utils/custom-csv-mapper.js';
 import { formatDurationBreakdown } from '../src/utils/math.js';
@@ -415,10 +418,15 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             '2025-09-12;Missing data;;'
         ].join('\n');
         const sgCfg = buildTableMappingConfigForCsv(sgSheetCsv, 'transactions', {
+            filename: 'Comptes Société Générale - Societe Generale - Compte Courant.csv',
             defaultCurrency: 'EUR',
             accountName: 'SG Checking'
         });
         assert.strictEqual(sgCfg.ok, true);
+        assert.strictEqual(
+            sgCfg.config.source,
+            'comptes_societe_generale_societe_generale_compte_courant_csv'
+        );
         assert.strictEqual(sgCfg.config.columnMap["Détail de l'écriture"], 'description', 'Should prefer Détail de l\'écriture over Libellé as description');
 
         // Default atomic validation: when 1 row fails, 0 rows are committed and validRows count is returned
@@ -439,6 +447,28 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(validOnlyRes.success, 2);
         assert.strictEqual(validOnlyRes.skippedInvalidRows, 1);
         assert.strictEqual(validOnlyRes.errors, 0);
+        assert.deepStrictEqual(validOnlyRes.importedTables, [{ table: 'transactions', count: 2 }]);
+        assert.deepStrictEqual(validOnlyRes.accountNames, ['SG Checking']);
+        assert.strictEqual(validOnlyRes.minDate, '2025-09-10');
+        assert.strictEqual(validOnlyRes.maxDate, '2025-09-11');
+
+        // Out-of-range queries report allTimeRows + span so Finance & Data Explorer never appear empty silently
+        const futureTxPage = getTransactionsPage({ startDate: '2026-01-01', endDate: '2026-12-31' });
+        assert.strictEqual(futureTxPage.totalRows, 0);
+        assert.strictEqual(futureTxPage.allTimeRows, 2);
+        assert.strictEqual(futureTxPage.allTimeMinDate, '2025-09-10');
+        assert.strictEqual(futureTxPage.allTimeMaxDate, '2025-09-11');
+
+        const futureRawPage = getTablePage('transactions', { startDate: '2026-01-01', endDate: '2026-12-31' });
+        assert.strictEqual(futureRawPage.totalRows, 0);
+        assert.strictEqual(futureRawPage.allTimeRows, 2);
+        assert.strictEqual(futureRawPage.allTimeMinDate, '2025-09-10');
+        assert.strictEqual(futureRawPage.allTimeMaxDate, '2025-09-11');
+
+        const tableCounts = getTableRowCounts();
+        assert.strictEqual(tableCounts.transactions, 2);
+        const acctCounts = getAccountTransactionCounts();
+        assert.strictEqual(Array.from(acctCounts.values())[0], 2);
 
         const sortedAsc = getTablePage('transactions', { sortBy: 'amount_cents', sortDir: 'ASC' });
         assert.strictEqual(sortedAsc.rows[0].amount_cents, -1250);

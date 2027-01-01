@@ -552,6 +552,19 @@ function setupEventListeners() {
             if (e.target.closest('[data-action="close-db"]')) {
                 e.preventDefault();
                 await closeDatabase();
+            } else if (e.target.closest('[data-action="show-all-time"]')) {
+                e.preventDefault();
+                if (elements.datePicker && typeof elements.datePicker.applyPreset === 'function') {
+                    const bounds = dataRepository.getDataDateBounds();
+                    if (bounds && bounds.minDate && bounds.maxDate) {
+                        elements.datePicker.setDataBounds(bounds.minDate, bounds.maxDate);
+                    }
+                    elements.datePicker.applyPreset('all');
+                }
+                const rangeBanner = document.getElementById('import-range-banner');
+                if (rangeBanner) {
+                    rangeBanner.hidden = true;
+                }
             } else if (e.target.id === 'load-demo-btn') {
                 e.preventDefault();
                 await loadDemoDatabase();

@@ -62,7 +62,7 @@ node life.js import <db_path> <file_or_dir_or_-> [options]
 
 Options:
 - `--table <name>`: Import CSV/TSV directly into any of the 21 SQLite tables (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
-- `--source <slug>`: Provenance `source` tag for `--table` imports (defaults to the filename slug).
+- `--source <slug>`: Provenance `source` tag for `--table` imports (defaults to `<csv_name>_csv`).
 - `--map <col=field,...>`: Override or bind CSV columns for `--table` imports (repeatable; pass `col=ignore` to skip a column).
 - `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
 - `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance `--table` imports (`transactions`, `account_balances`, `accounts`).

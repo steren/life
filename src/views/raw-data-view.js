@@ -323,9 +323,36 @@ export class RawDataView extends DataView {
         }
 
         const selected = this.currentTable;
+        const rowCounts = dataRepository.getTableRowCounts();
         select.innerHTML = '<option value="" disabled selected>Select Table</option>' +
-            tables.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+            tables.map(t => {
+                const cnt = rowCounts[t];
+                const label = typeof cnt === 'number' ? `${t} (${cnt.toLocaleString()})` : t;
+                return `<option value="${escapeHtml(t)}">${escapeHtml(label)}</option>`;
+            }).join('');
         if (selected && tables.includes(selected)) select.value = selected;
+    }
+
+    selectTable(tableName) {
+        const tables = dataRepository.getTables();
+        if (!tableName || !tables.includes(tableName)) return;
+        const select = this.querySelector('#data-table-select');
+        const searchInput = this.querySelector('#data-search-input');
+        this.currentTable = tableName;
+        this.searchQuery = '';
+        this.sortColumn = null;
+        this.sortDir = 'DESC';
+        if (select) select.value = tableName;
+        if (searchInput) {
+            searchInput.value = '';
+            searchInput.disabled = false;
+        }
+        this.page = 1;
+        this.resetAddRow();
+        this.loadTableData();
+        if (select && typeof select.scrollIntoView === 'function') {
+            select.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
     }
 
     resetAddRow() {
@@ -415,6 +442,7 @@ export class RawDataView extends DataView {
         try {
             dataRepository.insertRecord(this.currentTable, data);
             this.resetAddRow();
+            this.refreshTableOptions();
             this.setAddRowStatus('success', `Row added to ${this.currentTable}.`);
             await this.loadTableData();
         } catch (err) {
@@ -460,6 +488,7 @@ export class RawDataView extends DataView {
     async handleDeleteRow(row) {
         try {
             dataRepository.deleteRecord(this.currentTable, row.id);
+            this.refreshTableOptions();
             this.setAddRowStatus('success', `Deleted row #${row.id} from ${this.currentTable}.`);
             await this.loadTableData();
         } catch (err) {
@@ -474,6 +503,7 @@ export class RawDataView extends DataView {
                 await this.refreshSnapshotOptions();
             }
             const res = dataRepository.rollbackImportBatch(row.id);
+            this.refreshTableOptions();
             this.setAddRowStatus('success', `Rolled back batch #${res.batchId} (${res.filename}): removed ${res.deletedRows} rows.`);
             await this.loadTableData();
         } catch (err) {
@@ -579,6 +609,9 @@ export class RawDataView extends DataView {
                 sortColumn,
                 sortDir,
                 totalRows,
+                allTimeRows = totalRows,
+                allTimeMinDate = null,
+                allTimeMaxDate = null,
                 page,
                 pageCount,
                 offset
@@ -611,10 +644,26 @@ export class RawDataView extends DataView {
             countSpan.textContent = '';
 
             if (data.length === 0) {
-                const emptyText = searchTokens.length > 0 ? 'No matching rows found' : 'No data found';
-                tbody.innerHTML = `<tr><td class="table-empty-message">${escapeHtml(emptyText)}</td></tr>`;
-                if (searchTokens.length > 0) {
-                    countSpan.textContent = '0 matching rows';
+                if (allTimeRows > 0 && this.startDate && this.endDate) {
+                    const spanHint = allTimeMinDate && allTimeMaxDate
+                        ? ` from ${allTimeMinDate === allTimeMaxDate ? allTimeMinDate : `${allTimeMinDate} to ${allTimeMaxDate}`}`
+                        : '';
+                    const noun = searchTokens.length > 0 ? 'matching row' : 'row';
+                    tbody.innerHTML = `
+                        <tr>
+                            <td class="table-empty-message">
+                                <span>No ${searchTokens.length > 0 ? 'matching ' : ''}rows in ${escapeHtml(this.startDate)} – ${escapeHtml(this.endDate)} (${allTimeRows.toLocaleString()} ${noun}${allTimeRows === 1 ? '' : 's'}${escapeHtml(spanHint)} outside this date range).</span>
+                                <button type="button" class="secondary-btn text-small empty-range-action-btn" data-action="show-all-time">Show All Time</button>
+                            </td>
+                        </tr>
+                    `;
+                    countSpan.innerHTML = `${escapeHtml(`0 in date range (${allTimeRows.toLocaleString()} all time)`)} <button type="button" class="link-action-btn" data-action="show-all-time">Show all time</button>`;
+                } else {
+                    const emptyText = searchTokens.length > 0 ? 'No matching rows found' : 'No data found';
+                    tbody.innerHTML = `<tr><td class="table-empty-message">${escapeHtml(emptyText)}</td></tr>`;
+                    if (searchTokens.length > 0) {
+                        countSpan.textContent = '0 matching rows';
+                    }
                 }
                 this.renderPagination(1);
                 return;
@@ -623,8 +672,14 @@ export class RawDataView extends DataView {
             const firstRow = offset + 1;
             const lastRow = offset + data.length;
             const rowNoun = searchTokens.length > 0 ? ' matching' : '';
-            countSpan.textContent = `Showing rows ${firstRow}-${lastRow} of ${totalRows}${rowNoun}` +
-                (sortColumn ? ` (sorted by ${sortColumn} ${sortDir.toLowerCase()})` : '');
+            if (allTimeRows > totalRows) {
+                const rangeText = `Showing rows ${firstRow}-${lastRow} of ${totalRows.toLocaleString()}${rowNoun} in date range (${allTimeRows.toLocaleString()} all time)` +
+                    (sortColumn ? ` (sorted by ${sortColumn} ${sortDir.toLowerCase()})` : '');
+                countSpan.innerHTML = `${escapeHtml(rangeText)} <button type="button" class="link-action-btn" data-action="show-all-time">Show all time</button>`;
+            } else {
+                countSpan.textContent = `Showing rows ${firstRow}-${lastRow} of ${totalRows.toLocaleString()}${rowNoun}` +
+                    (sortColumn ? ` (sorted by ${sortColumn} ${sortDir.toLowerCase()})` : '');
+            }
             this.renderPagination(pageCount);
 
             const columns = Object.keys(data[0]);

@@ -2525,6 +2525,40 @@ chart-card canvas {
     font-weight: var(--weight-strong);
 }
 
+.import-range-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.import-range-banner[hidden] {
+    display: none;
+}
+
+.empty-range-action-btn {
+    margin-left: 0.5rem;
+    vertical-align: middle;
+}
+
+.link-action-btn {
+    appearance: none;
+    background: none;
+    border: none;
+    padding: 0;
+    margin-left: 0.35rem;
+    font: inherit;
+    color: var(--primary-color);
+    text-decoration: underline;
+    cursor: pointer;
+    font-weight: var(--weight-strong);
+}
+
+.link-action-btn:hover {
+    color: var(--text-color);
+}
+
 /* Prominent Top Callouts for Errors & Warnings */
 .import-issues-stack {
     display: flex;
@@ -2973,6 +3007,10 @@ chart-card canvas {
     margin-top: 0.25rem;
 }
 
+.import-row-errors-block.is-skipped .import-row-errors {
+    color: var(--text-muted);
+}
+
 .import-row-errors-cap {
     margin-top: 0.2rem;
     font-size: 0.75rem;
@@ -3141,9 +3179,13 @@ chart-card canvas {
 
 .import-file-detail {
     font-size: 0.8rem;
-    color: var(--status-error);
+    color: var(--text-muted);
     font-family: var(--font-mono);
     word-break: break-word;
+}
+
+.import-file-row.is-error .import-file-detail {
+    color: var(--status-error);
 }
 
 .import-file-row.is-warning .import-file-detail {

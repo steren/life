@@ -40,7 +40,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 
 ## Finance
 
-### SFCU (Stanford Federal Credit Union & Compatible Bank CSVs)
+### SFCU (Stanford Federal Credit Union)
 *   **File Type**: CSV
 *   **Detection**: Checks for `Account Number`, `Post Date`, and `Description`, or compatible bank headers (`Post Date` / `Posting Date` / `Transaction Date` + `Description` + `Debit`/`Credit` or `Amount` with `Balance`/`Account Number`/`Status`).
 *   **Data Processed**:

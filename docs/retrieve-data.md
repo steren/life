@@ -139,7 +139,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 
 ## Finance
 
-### SFCU (Stanford Federal Credit Union & Compatible Banks)
+### SFCU (Stanford Federal Credit Union)
 * **Mode**: Direct web download
 * **Steps**:
   1. Navigate to `https://e.sfcu.org/sfcuonline/uux.aspx#/account/<ACCOUNT_ID>` (replace `<ACCOUNT_ID>` with the target account ID, or sign in at `https://e.sfcu.org/sfcuonline/uux.aspx` and click the target Checking/Savings account; pause for any 2FA prompt).

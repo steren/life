@@ -650,16 +650,16 @@ function normalizeHeaderToken(str) {
 }
 
 export function slugifySourceName(filename) {
-    const base = String(filename || 'custom_csv')
+    const base = String(filename || '')
         .replace(/^.*[/\\]/, '')
         .replace(/\.(?:csv|tsv|txt)(?:\.gz)?$/i, '')
-        .replace(/^\d{4}[-_+]\d{2}(?:[-_+]\d{2})?\s*/, '')
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '_')
         .replace(/^_+|_+$/g, '');
-    return base || 'custom_csv';
+    if (!base) return 'custom_csv';
+    return base.endsWith('_csv') ? base : `${base}_csv`;
 }
 
 /**

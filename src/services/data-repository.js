@@ -25,6 +25,20 @@ export function getTables() {
     return dbService.getTables();
 }
 
+export function getTableRowCounts() {
+    const counts = {};
+    if (!dbService.driver) return counts;
+    for (const table of getTables()) {
+        try {
+            const res = dbService.query(`SELECT COUNT(*) AS count FROM "${table}"`);
+            counts[table] = res.length > 0 ? Number(res[0].count || 0) : 0;
+        } catch {
+            counts[table] = 0;
+        }
+    }
+    return counts;
+}
+
 export function executeQuery(query, params = []) {
     return dbService.query(query, params);
 }
@@ -175,7 +189,19 @@ export function getTablePage(tableName, {
     const dateColumn = DATE_COLUMNS.find(col => columnNames.includes(col)) || null;
 
     if (columnNames.length === 0) {
-        return { rows: [], dateColumn: null, sortColumn: null, sortDir: 'DESC', totalRows: 0, page: 1, pageCount: 1, offset: 0 };
+        return {
+            rows: [],
+            dateColumn: null,
+            sortColumn: null,
+            sortDir: 'DESC',
+            totalRows: 0,
+            allTimeRows: 0,
+            allTimeMinDate: null,
+            allTimeMaxDate: null,
+            page: 1,
+            pageCount: 1,
+            offset: 0
+        };
     }
 
     const hasRequestedSort = Boolean(sortBy && columnNames.includes(sortBy));
@@ -184,18 +210,8 @@ export function getTablePage(tableName, {
         : (dateColumn || (columnNames.includes('id') ? 'id' : columnNames[0]));
     const effectiveSortDir = String(sortDir || 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
 
-    const conditions = [];
-    const params = [];
-    if (dateColumn && startDate && endDate) {
-        conditions.push(`"${dateColumn}" >= ? AND "${dateColumn}" <= ?`);
-        if (dateColumn === 'date') {
-            params.push(startDate, endDate);
-        } else {
-            params.push(new Date(startDate + 'T00:00:00').getTime());
-            params.push(new Date(endDate + 'T23:59:59.999').getTime());
-        }
-    }
-
+    const nonDateConditions = [];
+    const nonDateParams = [];
     const tokens = tokenizeSearchQuery(search);
     if (tokens.length > 0) {
         const tsCols = columnNames
@@ -205,14 +221,52 @@ export function getTablePage(tableName, {
             timestampColumns: tsCols
         });
         if (tokenClause.sql) {
-            conditions.push(tokenClause.sql);
-            params.push(...tokenClause.params);
+            nonDateConditions.push(tokenClause.sql);
+            nonDateParams.push(...tokenClause.params);
+        }
+    }
+
+    const conditions = [...nonDateConditions];
+    const params = [...nonDateParams];
+    const hasDateFilter = Boolean(dateColumn && startDate && endDate);
+    if (hasDateFilter) {
+        conditions.unshift(`"${dateColumn}" >= ? AND "${dateColumn}" <= ?`);
+        if (dateColumn === 'date') {
+            params.unshift(startDate, endDate);
+        } else {
+            params.unshift(
+                new Date(startDate + 'T00:00:00').getTime(),
+                new Date(endDate + 'T23:59:59.999').getTime()
+            );
         }
     }
 
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
     const countRows = dbService.query(`SELECT COUNT(*) AS count FROM "${tableName}"${where}`, params);
-    const totalRows = countRows.length > 0 ? countRows[0].count : 0;
+    const totalRows = countRows.length > 0 ? Number(countRows[0].count || 0) : 0;
+
+    let allTimeRows = totalRows;
+    let allTimeMinDate = null;
+    let allTimeMaxDate = null;
+    if (hasDateFilter) {
+        const nonDateWhere = nonDateConditions.length > 0 ? ` WHERE ${nonDateConditions.join(' AND ')}` : '';
+        const allTimeRes = dbService.query(
+            `SELECT COUNT(*) AS count, MIN("${dateColumn}") AS min_v, MAX("${dateColumn}") AS max_v FROM "${tableName}"${nonDateWhere}`,
+            nonDateParams
+        );
+        if (allTimeRes.length > 0) {
+            allTimeRows = Number(allTimeRes[0].count || 0);
+            const minV = allTimeRes[0].min_v;
+            const maxV = allTimeRes[0].max_v;
+            if (dateColumn === 'date') {
+                allTimeMinDate = minV ? String(minV).slice(0, 10) : null;
+                allTimeMaxDate = maxV ? String(maxV).slice(0, 10) : null;
+            } else {
+                allTimeMinDate = minV !== null && minV !== undefined ? formatLocalDate(Number(minV)) : null;
+                allTimeMaxDate = maxV !== null && maxV !== undefined ? formatLocalDate(Number(maxV)) : null;
+            }
+        }
+    }
 
     const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
@@ -240,6 +294,9 @@ export function getTablePage(tableName, {
         sortColumn,
         sortDir: effectiveSortDir,
         totalRows,
+        allTimeRows,
+        allTimeMinDate,
+        allTimeMaxDate,
         page: currentPage,
         pageCount,
         offset
@@ -250,6 +307,19 @@ export function getTablePage(tableName, {
 
 export function getAccounts() {
     return dbService.query('SELECT * FROM accounts');
+}
+
+export function getAccountTransactionCounts() {
+    const counts = new Map();
+    const tables = getTables();
+    if (!tables.includes('transactions')) return counts;
+    const rows = dbService.query(
+        'SELECT account_id, COUNT(*) AS count FROM transactions WHERE account_id IS NOT NULL GROUP BY account_id'
+    );
+    for (const r of rows) {
+        counts.set(Number(r.account_id), Number(r.count || 0));
+    }
+    return counts;
 }
 
 export function getAccountBalances({ accountId, startDate, endDate } = {}) {
@@ -359,26 +429,30 @@ export function getTransactionsPage({
 } = {}) {
     const tables = getTables();
     if (!tables.includes('transactions')) {
-        return { rows: [], totalRows: 0, page: 1, pageCount: 1, offset: 0, netByCurrency: [] };
+        return {
+            rows: [],
+            totalRows: 0,
+            allTimeRows: 0,
+            allTimeMinDate: null,
+            allTimeMaxDate: null,
+            page: 1,
+            pageCount: 1,
+            offset: 0,
+            netByCurrency: []
+        };
     }
 
-    const params = [];
-    const conditions = [];
+    const nonDateParams = [];
+    const nonDateConditions = [];
 
     if (accountId) {
-        conditions.push('account_id = ?');
-        params.push(accountId);
+        nonDateConditions.push('account_id = ?');
+        nonDateParams.push(accountId);
     }
 
     if (category && category !== 'All') {
-        conditions.push('category = ?');
-        params.push(category);
-    }
-
-    if (startDate && endDate) {
-        conditions.push('timestamp >= ? AND timestamp <= ?');
-        params.push(new Date(startDate + 'T00:00:00').getTime());
-        params.push(new Date(endDate + 'T23:59:59.999').getTime());
+        nonDateConditions.push('category = ?');
+        nonDateParams.push(category);
     }
 
     const tokens = tokenizeSearchQuery(search);
@@ -394,9 +468,20 @@ export function getTransactionsPage({
             'CAST(ABS(COALESCE(amount_cents, 0)) AS TEXT)'
         ], tokens, { timestampColumns: ['timestamp'] });
         if (tokenClause.sql) {
-            conditions.push(tokenClause.sql);
-            params.push(...tokenClause.params);
+            nonDateConditions.push(tokenClause.sql);
+            nonDateParams.push(...tokenClause.params);
         }
+    }
+
+    const conditions = [...nonDateConditions];
+    const params = [...nonDateParams];
+    const hasDateFilter = Boolean(startDate && endDate);
+    if (hasDateFilter) {
+        conditions.unshift('timestamp >= ? AND timestamp <= ?');
+        params.unshift(
+            new Date(startDate + 'T00:00:00').getTime(),
+            new Date(endDate + 'T23:59:59.999').getTime()
+        );
     }
 
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
@@ -421,6 +506,26 @@ export function getTransactionsPage({
         };
     });
 
+    let allTimeRows = totalRows;
+    let allTimeMinDate = null;
+    let allTimeMaxDate = null;
+    if (hasDateFilter) {
+        const nonDateWhere = nonDateConditions.length > 0 ? ` WHERE ${nonDateConditions.join(' AND ')}` : '';
+        const allTimeRes = dbService.query(
+            `SELECT COUNT(*) AS count, MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM transactions${nonDateWhere}`,
+            nonDateParams
+        );
+        if (allTimeRes.length > 0) {
+            allTimeRows = Number(allTimeRes[0].count || 0);
+            allTimeMinDate = allTimeRes[0].min_ts !== null && allTimeRes[0].min_ts !== undefined
+                ? formatLocalDate(Number(allTimeRes[0].min_ts))
+                : null;
+            allTimeMaxDate = allTimeRes[0].max_ts !== null && allTimeRes[0].max_ts !== undefined
+                ? formatLocalDate(Number(allTimeRes[0].max_ts))
+                : null;
+        }
+    }
+
     const pageCount = Math.max(1, Math.ceil(totalRows / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
     const offset = (currentPage - 1) * pageSize;
@@ -430,7 +535,17 @@ export function getTransactionsPage({
         [...params, pageSize, offset]
     );
 
-    return { rows, totalRows, page: currentPage, pageCount, offset, netByCurrency };
+    return {
+        rows,
+        totalRows,
+        allTimeRows,
+        allTimeMinDate,
+        allTimeMaxDate,
+        page: currentPage,
+        pageCount,
+        offset,
+        netByCurrency
+    };
 }
 
 // --- Energy ---

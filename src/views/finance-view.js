@@ -178,10 +178,13 @@ export class FinanceView extends DataView {
             this.updateMultiCurrencyAmount('sell-money', sellByCurrency);
 
             const select = this.querySelector('#finance-account-select');
+            const txCounts = dataRepository.getAccountTransactionCounts();
             accounts.forEach(acc => {
                 const opt = document.createElement('option');
                 opt.value = acc.id;
-                opt.textContent = acc.account_number ? `${acc.name} (${acc.account_number})` : acc.name;
+                const baseLabel = acc.account_number ? `${acc.name} (${acc.account_number})` : acc.name;
+                const txCount = txCounts.get(Number(acc.id)) || 0;
+                opt.textContent = txCount > 0 ? `${baseLabel} · ${txCount.toLocaleString()}` : baseLabel;
                 select.appendChild(opt);
             });
 
@@ -348,7 +351,16 @@ export class FinanceView extends DataView {
                 return;
             }
 
-            const { rows: transactions, totalRows, page, pageCount, netByCurrency = [] } = dataRepository.getTransactionsPage({
+            const {
+                rows: transactions,
+                totalRows,
+                allTimeRows = totalRows,
+                allTimeMinDate = null,
+                allTimeMaxDate = null,
+                page,
+                pageCount,
+                netByCurrency = []
+            } = dataRepository.getTransactionsPage({
                 accountId: this.currentAccount,
                 category: this.currentCategory,
                 search: this.searchQuery,
@@ -363,9 +375,14 @@ export class FinanceView extends DataView {
             this.renderPagination(pageCount);
 
             const isFiltered = Boolean(this.searchQuery.trim() || this.currentCategory);
+            const hasOutOfRange = allTimeRows > totalRows;
             if (summaryEl) {
                 if (totalRows === 0) {
-                    summaryEl.textContent = isFiltered ? '0 matching transactions' : '';
+                    if (hasOutOfRange) {
+                        summaryEl.innerHTML = `${escapeHtml(`0 in date range (${allTimeRows.toLocaleString()} all time)`)} <button type="button" class="link-action-btn" data-action="show-all-time">Show all time</button>`;
+                    } else {
+                        summaryEl.textContent = isFiltered ? '0 matching transactions' : '';
+                    }
                 } else if (isFiltered && netByCurrency.length > 0) {
                     const netStr = netByCurrency
                         .map(({ currency, netCents }) => {
@@ -374,15 +391,40 @@ export class FinanceView extends DataView {
                             return `${sign}${this.formatCurrency(major, currency)}`;
                         })
                         .join(' / ');
-                    summaryEl.textContent = `${totalRows.toLocaleString()} matching · Net ${netStr}`;
+                    const baseSummary = `${totalRows.toLocaleString()} matching${hasOutOfRange ? ` (${allTimeRows.toLocaleString()} all time)` : ''} · Net ${netStr}`;
+                    if (hasOutOfRange) {
+                        summaryEl.innerHTML = `${escapeHtml(baseSummary)} <button type="button" class="link-action-btn" data-action="show-all-time">Show all time</button>`;
+                    } else {
+                        summaryEl.textContent = baseSummary;
+                    }
                 } else {
-                    summaryEl.textContent = `${totalRows.toLocaleString()} transaction${totalRows === 1 ? '' : 's'}`;
+                    const baseSummary = `${totalRows.toLocaleString()} transaction${totalRows === 1 ? '' : 's'}${hasOutOfRange ? ` in range (${allTimeRows.toLocaleString()} all time)` : ''}`;
+                    if (hasOutOfRange) {
+                        summaryEl.innerHTML = `${escapeHtml(baseSummary)} <button type="button" class="link-action-btn" data-action="show-all-time">Show all time</button>`;
+                    } else {
+                        summaryEl.textContent = baseSummary;
+                    }
                 }
             }
 
             if (transactions.length === 0) {
-                const msg = isFiltered ? 'No matching transactions found' : 'No transactions found';
-                tbody.innerHTML = `<tr><td colspan="3" class="text-center p-1">${escapeHtml(msg)}</td></tr>`;
+                if (allTimeRows > 0 && this.startDate && this.endDate) {
+                    const spanHint = allTimeMinDate && allTimeMaxDate
+                        ? ` from ${allTimeMinDate === allTimeMaxDate ? allTimeMinDate : `${allTimeMinDate} to ${allTimeMaxDate}`}`
+                        : '';
+                    const noun = isFiltered ? 'matching transaction' : 'transaction';
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="3" class="text-center p-1">
+                                <span>No ${isFiltered ? 'matching ' : ''}transactions in ${escapeHtml(this.startDate)} – ${escapeHtml(this.endDate)} (${allTimeRows.toLocaleString()} ${noun}${allTimeRows === 1 ? '' : 's'}${escapeHtml(spanHint)} outside this date range).</span>
+                                <button type="button" class="secondary-btn text-small empty-range-action-btn" data-action="show-all-time">Show All Time</button>
+                            </td>
+                        </tr>
+                    `;
+                } else {
+                    const msg = isFiltered ? 'No matching transactions found' : 'No transactions found';
+                    tbody.innerHTML = `<tr><td colspan="3" class="text-center p-1">${escapeHtml(msg)}</td></tr>`;
+                }
                 return;
             }
 
