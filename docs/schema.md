@@ -135,7 +135,7 @@ Stores workout and activity sessions (Running, Cycling, Swimming, Walking, etc.)
 | `note` | TEXT | User-attached note |
 
 ### `heart`
-Stores heart measurements: blood pressure and heart rate. Heart-rate-only measurements have `NULL` systolic/diastolic values.
+Stores heart and cardiovascular measurements: blood pressure, heart rate, HRV, SpO2, pulse wave velocity, and ECG recordings/intervals. Heart-rate-only and ECG measurements have `NULL` systolic/diastolic values.
 
 | Column | Type | Description |
 | :--- | :--- | :--- |
@@ -153,7 +153,16 @@ Stores heart measurements: blood pressure and heart rate. Heart-rate-only measur
 | `pwv_meters_per_second` | REAL | Arterial Pulse Wave Velocity (m/s) |
 | `vascular_age_years` | REAL | Estimated vascular age (years) |
 | `ecg_afib_result` | TEXT | ECG rhythm / atrial fibrillation classification |
-| `extra_json` | TEXT | JSON object of additional cardiovascular & ECG interval metrics |
+| `ecg_afib_code` | INTEGER | Provider ECG rhythm / AFib classification code |
+| `ecg_leads` | TEXT | ECG lead configuration (e.g. `"Lead DI"`, `"Lead DII, Lead DIII"`) |
+| `ecg_frequency_hz` | REAL | ECG sampling frequency (Hz) |
+| `ecg_duration_seconds` | REAL | ECG recording duration (seconds) |
+| `ecg_wear_position` | TEXT | Device wear position during ECG (e.g. `"left_wrist"`) |
+| `ecg_pr_ms` | REAL | ECG PR interval duration (ms) |
+| `ecg_qrs_ms` | REAL | ECG QRS complex duration (ms) |
+| `ecg_qt_ms` | REAL | ECG QT interval duration (ms) |
+| `ecg_qtc_ms` | REAL | ECG corrected QT (QTc) interval duration (ms) |
+| `extra_json` | TEXT | JSON object of additional cardiovascular fields |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |

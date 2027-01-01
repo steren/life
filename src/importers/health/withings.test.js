@@ -397,7 +397,8 @@ test('WithingsImporter', async (t) => {
         await DataImporter.import('signal.csv', [
             'date,type,frequency,duration,wearposition,signal,doctor_assessment,doctor_name,checkup_date',
             '2025-06-15T11:00:00Z,"ADC pressure",64,12,,"[1,2,3]",,,',
-            '2025-06-15T11:30:00Z,"Electrocardiogram [Lead DI]",300,30,1,"[10,20,-15,8]","Normal sinus rhythm observed.",Dr. Example,2025-06-15T11:35:00Z'
+            '2025-06-15T11:30:00Z,"Electrocardiogram [Lead DI]",300,30,1,"[10,20,-15,8]","Normal sinus rhythm observed.",Dr. Example,2025-06-15T11:35:00Z',
+            '2025-06-16T07:00:00Z,"Electrocardiogram [[Lead DII], [Lead DIII]]",500,30,,"[8,14,-11,6]",,,'
         ].join('\n'));
 
         await DataImporter.import('pwv.csv', 'date,value\n"2025-06-15 08:00:00",6.7\n');
@@ -420,7 +421,13 @@ test('WithingsImporter', async (t) => {
             'HR ECG,2025-06-15T11:30:00Z,63,',
             'QRS interval duration,2025-06-15T11:30:00Z,88,',
             'PR interval duration,2025-06-15T11:30:00Z,146,',
+            'QT interval duration,2025-06-15T11:30:00Z,372,',
             'Corrected QT interval duration,2025-06-15T11:30:00Z,401,',
+            'Atrial fibrillation result,2025-06-16T07:00:00Z,0,',
+            'QRS interval duration,2025-06-16T07:00:00Z,100,',
+            'PR interval duration,2025-06-16T07:00:00Z,128,',
+            'QT interval duration,2025-06-16T07:00:00Z,328,',
+            'Corrected QT interval duration,2025-06-16T07:00:00Z,385,',
             'VO2MAX,2025-06-15T09:42:00Z,44,',
             'Training load,2025-06-15T09:42:00Z,86,'
         ].join('\n'));
@@ -478,16 +485,37 @@ test('WithingsImporter', async (t) => {
         assert.strictEqual(act.vo2_max, 44);
         assert.strictEqual(act.training_load, 86);
 
-        // Verify ECG row merged signal.csv metadata + other.csv intervals without storing raw signal waveform
-        const ecg = dbService.query('SELECT * FROM heart WHERE ecg_afib_result IS NOT NULL')[0];
+        // Verify ECG rows store dedicated ECG columns without leftover ECG fields or raw signal waveform in extra_json
+        const ecgRows = dbService.query('SELECT * FROM heart WHERE ecg_afib_result IS NOT NULL ORDER BY timestamp ASC');
+        assert.strictEqual(ecgRows.length, 2);
+
+        const ecg = ecgRows[0];
         assert.strictEqual(ecg.ecg_afib_result, 'Sinus Rhythm');
+        assert.strictEqual(ecg.ecg_afib_code, 0);
         assert.strictEqual(ecg.heart_rate_bpm, 63);
-        const ecgExtra = JSON.parse(ecg.extra_json);
-        assert.strictEqual(ecgExtra.ecg_leads, 'Lead DI');
-        assert.strictEqual(ecgExtra.qrs_ms, 88);
-        assert.strictEqual(ecgExtra.pr_ms, 146);
-        assert.strictEqual(ecgExtra.qtc_ms, 401);
-        assert.strictEqual(ecgExtra.signal, undefined);
+        assert.strictEqual(ecg.ecg_leads, 'Lead DI');
+        assert.strictEqual(ecg.ecg_frequency_hz, 300);
+        assert.strictEqual(ecg.ecg_duration_seconds, 30);
+        assert.strictEqual(ecg.ecg_wear_position, 'left_wrist');
+        assert.strictEqual(ecg.ecg_qrs_ms, 88);
+        assert.strictEqual(ecg.ecg_pr_ms, 146);
+        assert.strictEqual(ecg.ecg_qt_ms, 372);
+        assert.strictEqual(ecg.ecg_qtc_ms, 401);
+        assert.strictEqual(ecg.note, 'Normal sinus rhythm observed.');
+        assert.deepStrictEqual(JSON.parse(ecg.extra_json), { checkup_date: '2025-06-15T11:35:00Z' });
+
+        const bodyScanEcg = ecgRows[1];
+        assert.strictEqual(bodyScanEcg.ecg_afib_result, 'Sinus Rhythm');
+        assert.strictEqual(bodyScanEcg.ecg_afib_code, 0);
+        assert.strictEqual(bodyScanEcg.ecg_leads, 'Lead DII, Lead DIII');
+        assert.strictEqual(bodyScanEcg.ecg_frequency_hz, 500);
+        assert.strictEqual(bodyScanEcg.ecg_duration_seconds, 30);
+        assert.strictEqual(bodyScanEcg.ecg_wear_position, null);
+        assert.strictEqual(bodyScanEcg.ecg_qrs_ms, 100);
+        assert.strictEqual(bodyScanEcg.ecg_pr_ms, 128);
+        assert.strictEqual(bodyScanEcg.ecg_qt_ms, 328);
+        assert.strictEqual(bodyScanEcg.ecg_qtc_ms, 385);
+        assert.strictEqual(bodyScanEcg.extra_json, null);
 
         // Verify PWV + Vascular Age merged on the same morning scale timestamp
         const pwvRow = dbService.query('SELECT * FROM heart WHERE pwv_meters_per_second IS NOT NULL')[0];

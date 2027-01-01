@@ -483,26 +483,21 @@ export class WithingsImporter extends BaseImporter {
 
             const extra = {};
             const leadsMatch = /\[(.*)\]/.exec(sigType);
-            extra.ecg_leads = leadsMatch
+            const ecgLeads = leadsMatch
                 ? leadsMatch[1].replace(/[[\]]/g, '').trim()
                 : sigType;
             const freq = parseOptionalFloat(row.frequency);
-            if (freq !== null && freq > 0) extra.ecg_frequency_hz = freq;
+            const ecgFrequencyHz = freq !== null && freq > 0 ? freq : null;
             const dur = parseOptionalFloat(row.duration);
-            if (dur !== null && dur > 0) extra.ecg_duration_s = dur;
+            const ecgDurationSeconds = dur !== null && dur > 0 ? dur : null;
             const wearPos = String(row.wearposition ?? '').trim();
-            if (WEAR_POSITIONS[wearPos]) {
-                extra.wear_position = WEAR_POSITIONS[wearPos];
-            } else if (wearPos) {
-                extra.wear_position = wearPos;
-            }
+            const ecgWearPosition = WEAR_POSITIONS[wearPos] || (wearPos || null);
             const checkupDate = String(row.checkup_date ?? '').trim();
             if (checkupDate) extra.checkup_date = checkupDate;
 
             const assessment = String(row.doctor_assessment ?? '').trim();
             let ecgAfibResult = 'Recorded';
             if (assessment) {
-                extra.doctor_assessment = assessment;
                 if (/atrial fibrillation|\bafib\b/i.test(assessment) && !/no sign|no atrial|without atrial/i.test(assessment)) {
                     ecgAfibResult = 'Atrial Fibrillation';
                 } else if (/sinus rhythm|normal/i.test(assessment)) {
@@ -515,7 +510,11 @@ export class WithingsImporter extends BaseImporter {
                 data: {
                     timestamp: ts,
                     ecg_afib_result: ecgAfibResult,
-                    extra_json: JSON.stringify(extra),
+                    ecg_leads: ecgLeads || null,
+                    ecg_frequency_hz: ecgFrequencyHz,
+                    ecg_duration_seconds: ecgDurationSeconds,
+                    ecg_wear_position: ecgWearPosition,
+                    extra_json: Object.keys(extra).length > 0 ? JSON.stringify(extra) : null,
                     note: assessment || null
                 }
             };
@@ -607,21 +606,21 @@ export class WithingsImporter extends BaseImporter {
                     data: {
                         timestamp: ts,
                         ecg_afib_result: label,
-                        extra: { afib_code: Math.round(num) }
+                        ecg_afib_code: Math.round(num)
                     }
                 };
             }
             if (metricType === 'QRS interval duration' && num > 0) {
-                return { table: '_other_heart', data: { timestamp: ts, extra: { qrs_ms: roundTo(num, 1) } } };
+                return { table: '_other_heart', data: { timestamp: ts, ecg_qrs_ms: roundTo(num, 1) } };
             }
             if (metricType === 'PR interval duration' && num > 0) {
-                return { table: '_other_heart', data: { timestamp: ts, extra: { pr_ms: roundTo(num, 1) } } };
+                return { table: '_other_heart', data: { timestamp: ts, ecg_pr_ms: roundTo(num, 1) } };
             }
             if (metricType === 'QT interval duration' && num > 0) {
-                return { table: '_other_heart', data: { timestamp: ts, extra: { qt_ms: roundTo(num, 1) } } };
+                return { table: '_other_heart', data: { timestamp: ts, ecg_qt_ms: roundTo(num, 1) } };
             }
             if (metricType === 'Corrected QT interval duration' && num > 0) {
-                return { table: '_other_heart', data: { timestamp: ts, extra: { qtc_ms: roundTo(num, 1) } } };
+                return { table: '_other_heart', data: { timestamp: ts, ecg_qtc_ms: roundTo(num, 1) } };
             }
 
             // 3c. Fitness metrics (`VO2MAX`, `Training load`, `Training Duration`) -> attached to `activities`
@@ -1043,7 +1042,10 @@ export class WithingsImporter extends BaseImporter {
                     rec = { timestamp: item.timestamp, extraObj: {} };
                     byTs.set(item.timestamp, rec);
                 }
-                for (const col of ['vascular_age_years', 'heart_rate_bpm', 'ecg_afib_result']) {
+                for (const col of [
+                    'vascular_age_years', 'heart_rate_bpm', 'ecg_afib_result', 'ecg_afib_code',
+                    'ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms'
+                ]) {
                     if (item[col] !== undefined && item[col] !== null) {
                         rec[col] = item[col];
                     }

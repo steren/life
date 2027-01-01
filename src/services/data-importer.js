@@ -1918,24 +1918,6 @@ export class DataImporter {
             );
             return res.length > 0 ? res[0].id : null;
         }
-        if (table === 'sleep') {
-            return dbService.query(
-                'SELECT id, timestamp, extra_json, source, note FROM sleep WHERE timestamp >= ? AND timestamp <= ?',
-                [minTime, maxTime]
-            );
-        }
-        if (table === 'heart') {
-            return dbService.query(
-                'SELECT id, timestamp, ecg_afib_result, extra_json, source, note FROM heart WHERE timestamp >= ? AND timestamp <= ?',
-                [minTime, maxTime]
-            );
-        }
-        if (table === 'weight' || table === 'body_temperature') {
-            return dbService.query(
-                `SELECT id, timestamp, extra_json, source, note FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`,
-                [minTime, maxTime]
-            );
-        }
         if (INSTANT_UNIQUE_TABLES.includes(table)) {
             const res = dbService.query(
                 `SELECT id FROM "${table}" WHERE timestamp = ? AND IFNULL(source, '') = ?`,
@@ -2205,7 +2187,7 @@ export class DataImporter {
             );
         } else if (table === 'heart') {
             execRun(
-                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, hr_min_bpm, hr_max_bpm, hr_resting_bpm, hrv_rmssd_ms, hrv_sdnn_ms, spo2_percent, pwv_meters_per_second, vascular_age_years, ecg_afib_result, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, hr_min_bpm, hr_max_bpm, hr_resting_bpm, hrv_rmssd_ms, hrv_sdnn_ms, spo2_percent, pwv_meters_per_second, vascular_age_years, ecg_afib_result, ecg_afib_code, ecg_leads, ecg_frequency_hz, ecg_duration_seconds, ecg_wear_position, ecg_pr_ms, ecg_qrs_ms, ecg_qt_ms, ecg_qtc_ms, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.systolic_mmhg ?? null,
@@ -2220,6 +2202,15 @@ export class DataImporter {
                     data.pwv_meters_per_second ?? null,
                     data.vascular_age_years ?? null,
                     data.ecg_afib_result || null,
+                    data.ecg_afib_code ?? null,
+                    data.ecg_leads || null,
+                    data.ecg_frequency_hz ?? null,
+                    data.ecg_duration_seconds ?? null,
+                    data.ecg_wear_position || null,
+                    data.ecg_pr_ms ?? null,
+                    data.ecg_qrs_ms ?? null,
+                    data.ecg_qt_ms ?? null,
+                    data.ecg_qtc_ms ?? null,
                     data.extra_json || null,
                     batchId,
                     data.source,

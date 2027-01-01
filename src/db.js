@@ -11,6 +11,18 @@ const EXPECTED_SCHEMA_TABLES = [
 ];
 const EXPECTED_MIN_INDEX_COUNT = 60;
 
+const HEART_ECG_COLUMNS = [
+    ['ecg_afib_code', 'INTEGER'],
+    ['ecg_leads', 'TEXT'],
+    ['ecg_frequency_hz', 'REAL'],
+    ['ecg_duration_seconds', 'REAL'],
+    ['ecg_wear_position', 'TEXT'],
+    ['ecg_pr_ms', 'REAL'],
+    ['ecg_qrs_ms', 'REAL'],
+    ['ecg_qt_ms', 'REAL'],
+    ['ecg_qtc_ms', 'REAL']
+];
+
 export class DiskConflictError extends Error {
     constructor(message) {
         super(message);
@@ -546,6 +558,15 @@ class DatabaseService {
         for (const expected of EXPECTED_SCHEMA_TABLES) {
             if (!tableSet.has(expected)) return false;
         }
+        const heartCols = new Set(this.getTableColumns('heart').map(c => c.name));
+        for (const [colName] of HEART_ECG_COLUMNS) {
+            if (!heartCols.has(colName)) return false;
+        }
+        const legacyEcgJsonRows = this.driver.queryAll(
+            "SELECT 1 AS hit FROM heart WHERE extra_json IS NOT NULL AND (extra_json LIKE '%\"ecg_leads\"%' OR extra_json LIKE '%\"ecg_frequency_hz\"%' OR extra_json LIKE '%\"ecg_duration_s\"%' OR extra_json LIKE '%\"afib_code\"%' OR extra_json LIKE '%\"qrs_ms\"%' OR extra_json LIKE '%\"pr_ms\"%' OR extra_json LIKE '%\"qt_ms\"%' OR extra_json LIKE '%\"qtc_ms\"%' OR extra_json LIKE '%\"wear_position\"%' OR extra_json LIKE '%\"doctor_assessment\"%') LIMIT 1"
+        );
+        if (legacyEcgJsonRows.length > 0) return false;
+
         const idxCountRows = this.driver.queryAll(
             "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
         );
@@ -593,7 +614,7 @@ class DatabaseService {
             `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, location TEXT, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, hr_min_bpm INTEGER, hr_max_bpm INTEGER, hr_resting_bpm INTEGER, hrv_rmssd_ms REAL, hrv_sdnn_ms REAL, spo2_percent REAL, pwv_meters_per_second REAL, vascular_age_years REAL, ecg_afib_result TEXT, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, hr_min_bpm INTEGER, hr_max_bpm INTEGER, hr_resting_bpm INTEGER, hrv_rmssd_ms REAL, hrv_sdnn_ms REAL, spo2_percent REAL, pwv_meters_per_second REAL, vascular_age_years REAL, ecg_afib_result TEXT, ecg_afib_code INTEGER, ecg_leads TEXT, ecg_frequency_hz REAL, ecg_duration_seconds REAL, ecg_wear_position TEXT, ecg_pr_ms REAL, ecg_qrs_ms REAL, ecg_qt_ms REAL, ecg_qtc_ms REAL, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS body_temperature (id INTEGER PRIMARY KEY, timestamp INTEGER, temperature_c REAL, temperature_min_c REAL, temperature_max_c REAL, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS height (id INTEGER PRIMARY KEY, timestamp INTEGER, height_m REAL CHECK(height_m IS NULL OR height_m > 0), import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS water_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_liters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
@@ -766,6 +787,7 @@ class DatabaseService {
 
         schemas.forEach(sql => this.driver.run(sql));
         this.refreshTables();
+        this._migrateHeartEcgColumns();
 
         const indexes = [
             `CREATE INDEX IF NOT EXISTS idx_location_timestamp ON location (timestamp)`,
@@ -837,6 +859,135 @@ class DatabaseService {
 
         this.refreshTables();
         this._schemaVerified = true;
+    }
+
+    _migrateHeartEcgColumns() {
+        if (!this.tables.includes('heart')) return;
+        const existingCols = new Set(
+            this.driver.queryAll('PRAGMA table_info("heart")').map(c => c.name)
+        );
+        let addedAny = false;
+        for (const [colName, colType] of HEART_ECG_COLUMNS) {
+            if (!existingCols.has(colName)) {
+                this.driver.run(`ALTER TABLE heart ADD COLUMN "${colName}" ${colType}`);
+                addedAny = true;
+            }
+        }
+        if (addedAny) {
+            this._tableColumnsCache.delete('heart');
+        }
+
+        const legacyRows = this.driver.queryAll(
+            'SELECT id, ecg_afib_code, ecg_leads, ecg_frequency_hz, ecg_duration_seconds, ecg_wear_position, ecg_pr_ms, ecg_qrs_ms, ecg_qt_ms, ecg_qtc_ms, extra_json, note FROM heart WHERE extra_json IS NOT NULL'
+        );
+        if (legacyRows.length === 0) return;
+
+        const toFiniteNum = (v) => {
+            if (v === null || v === undefined || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        };
+        const toPosNum = (v) => {
+            const n = toFiniteNum(v);
+            return n !== null && n > 0 ? n : null;
+        };
+        const toNonEmptyStr = (v) => {
+            if (v === null || v === undefined) return null;
+            const s = String(v).trim();
+            return s !== '' ? s : null;
+        };
+
+        const LEGACY_KEYS = [
+            'afib_code', 'ecg_afib_code',
+            'ecg_leads',
+            'ecg_frequency_hz',
+            'ecg_duration_s', 'ecg_duration_seconds',
+            'wear_position', 'ecg_wear_position',
+            'pr_ms', 'ecg_pr_ms',
+            'qrs_ms', 'ecg_qrs_ms',
+            'qt_ms', 'ecg_qt_ms',
+            'qtc_ms', 'ecg_qtc_ms',
+            'doctor_assessment'
+        ];
+
+        const scope = this.driver.createStatementScope();
+        try {
+            for (const r of legacyRows) {
+                let extra;
+                try {
+                    extra = JSON.parse(r.extra_json);
+                } catch {
+                    continue;
+                }
+                if (!extra || typeof extra !== 'object' || Array.isArray(extra)) continue;
+
+                const hasAnyLegacy = LEGACY_KEYS.some(k => k in extra);
+                if (!hasAnyLegacy) continue;
+
+                const afibCodeRaw = toFiniteNum(extra.ecg_afib_code ?? extra.afib_code);
+                const ecgAfibCode = r.ecg_afib_code ?? (afibCodeRaw !== null ? Math.round(afibCodeRaw) : null);
+                const ecgLeads = r.ecg_leads ?? toNonEmptyStr(extra.ecg_leads);
+                const ecgFreqHz = r.ecg_frequency_hz ?? toPosNum(extra.ecg_frequency_hz);
+                const ecgDurSec = r.ecg_duration_seconds ?? toPosNum(extra.ecg_duration_seconds ?? extra.ecg_duration_s);
+                const ecgWearPos = r.ecg_wear_position ?? toNonEmptyStr(extra.ecg_wear_position ?? extra.wear_position);
+                const ecgPrMs = r.ecg_pr_ms ?? toPosNum(extra.ecg_pr_ms ?? extra.pr_ms);
+                const ecgQrsMs = r.ecg_qrs_ms ?? toPosNum(extra.ecg_qrs_ms ?? extra.qrs_ms);
+                const ecgQtMs = r.ecg_qt_ms ?? toPosNum(extra.ecg_qt_ms ?? extra.qt_ms);
+                const ecgQtcMs = r.ecg_qtc_ms ?? toPosNum(extra.ecg_qtc_ms ?? extra.qtc_ms);
+
+                const assessment = toNonEmptyStr(extra.doctor_assessment);
+                let nextNote = r.note;
+                let keepDoctorAssessment = false;
+                if (assessment) {
+                    if (!nextNote || String(nextNote).trim() === '') {
+                        nextNote = assessment;
+                    } else if (String(nextNote).trim() !== assessment) {
+                        keepDoctorAssessment = true;
+                    }
+                }
+
+                const cleanedExtra = { ...extra };
+                for (const k of LEGACY_KEYS) {
+                    if (k === 'doctor_assessment' && keepDoctorAssessment) continue;
+                    delete cleanedExtra[k];
+                }
+                const nextExtraJson = Object.keys(cleanedExtra).length > 0
+                    ? JSON.stringify(cleanedExtra)
+                    : null;
+
+                scope.run(
+                    `UPDATE heart
+                     SET ecg_afib_code = ?,
+                         ecg_leads = ?,
+                         ecg_frequency_hz = ?,
+                         ecg_duration_seconds = ?,
+                         ecg_wear_position = ?,
+                         ecg_pr_ms = ?,
+                         ecg_qrs_ms = ?,
+                         ecg_qt_ms = ?,
+                         ecg_qtc_ms = ?,
+                         extra_json = ?,
+                         note = ?
+                     WHERE id = ?`,
+                    [
+                        ecgAfibCode,
+                        ecgLeads,
+                        ecgFreqHz,
+                        ecgDurSec,
+                        ecgWearPos,
+                        ecgPrMs,
+                        ecgQrsMs,
+                        ecgQtMs,
+                        ecgQtcMs,
+                        nextExtraJson,
+                        nextNote,
+                        r.id
+                    ]
+                );
+            }
+        } finally {
+            scope.close();
+        }
     }
 
     createStatementScope({ readOnly = false } = {}) {

@@ -1063,6 +1063,11 @@ export class TimelineView extends DataView {
                     type: 'ecg',
                     ecg_afib_result: row.ecg_afib_result,
                     heart_rate_bpm: row.heart_rate_bpm,
+                    ecg_leads: row.ecg_leads,
+                    ecg_pr_ms: row.ecg_pr_ms,
+                    ecg_qrs_ms: row.ecg_qrs_ms,
+                    ecg_qt_ms: row.ecg_qt_ms,
+                    ecg_qtc_ms: row.ecg_qtc_ms,
                     extra_json: row.extra_json,
                     note: row.note
                 });

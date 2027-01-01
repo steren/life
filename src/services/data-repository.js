@@ -82,8 +82,21 @@ export function tableHasNonNull(tableName, columnNames) {
 
 export function getEcgRecordings({ startDate, endDate, limit = 60 } = {}) {
     const tables = getTables();
-    if (!tables.includes('heart') || !tableHasColumn('heart', 'ecg_afib_result')) return [];
-    const conds = ['ecg_afib_result IS NOT NULL', "TRIM(ecg_afib_result) != ''"];
+    if (!tables.includes('heart')) return [];
+    const ecgParts = [];
+    if (tableHasColumn('heart', 'ecg_afib_result')) {
+        ecgParts.push("(ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != '')");
+    }
+    if (tableHasColumn('heart', 'ecg_leads')) {
+        ecgParts.push("(ecg_leads IS NOT NULL AND TRIM(ecg_leads) != '')");
+    }
+    for (const col of ['ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']) {
+        if (tableHasColumn('heart', col)) {
+            ecgParts.push(`${col} IS NOT NULL`);
+        }
+    }
+    if (ecgParts.length === 0) return [];
+    const conds = [`(${ecgParts.join(' OR ')})`];
     const params = [];
     if (startDate && endDate) {
         conds.push('timestamp >= ? AND timestamp <= ?');
@@ -1758,6 +1771,20 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
         ));
     }
 
+    if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
+        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note', 'extra_json']
+            .filter(c => tableHasColumn('heart', c));
+        const tc = buildSqlTokenClause(ecgCols, tokens);
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM heart
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != ''
+               AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
     return Array.from(days).sort().reverse();
 }
 
@@ -2635,7 +2662,9 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
     }
 
     if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
-        const tc = buildSqlTokenClause(['ecg_afib_result', 'note', 'extra_json'], tokens);
+        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note', 'extra_json']
+            .filter(c => tableHasColumn('heart', c));
+        const tc = buildSqlTokenClause(ecgCols, tokens);
         const conds = ["ecg_afib_result IS NOT NULL", "TRIM(ecg_afib_result) != ''", tc.sql];
         const params = [...tc.params];
         if (hasRange) {
@@ -2654,6 +2683,8 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
             for (const r of rows) {
                 const metaParts = [];
                 if (r.heart_rate_bpm > 0) metaParts.push(`${r.heart_rate_bpm} bpm`);
+                if (r.ecg_qtc_ms > 0) metaParts.push(`QTc ${Math.round(r.ecg_qtc_ms)} ms`);
+                if (r.ecg_leads) metaParts.push(r.ecg_leads);
                 healthItems.push({
                     id: `heart:${r.id}`,
                     category: 'health',

@@ -31,7 +31,8 @@ export class HealthHeartView extends DataView {
         const hasSpo2 = dataRepository.tableHasNonNull('heart', 'spo2_percent');
         const hasPwv = dataRepository.tableHasNonNull('heart', 'pwv_meters_per_second');
         const hasVascularAge = dataRepository.tableHasNonNull('heart', 'vascular_age_years');
-        const hasEcg = dataRepository.tableHasNonNull('heart', 'ecg_afib_result');
+        const hasEcgIntervals = dataRepository.tableHasNonNull('heart', ['ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']);
+        const hasEcg = dataRepository.tableHasNonNull('heart', ['ecg_afib_result', 'ecg_leads', 'ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']);
 
         this.innerHTML = `
             <div class="dashboard-grid">
@@ -41,6 +42,7 @@ export class HealthHeartView extends DataView {
                 ${hasSpo2 ? '<chart-card title="Blood Oxygen (SpO2)" chart-id="spo2-chart" y-min="90" y-max="100"></chart-card>' : ''}
                 ${hasPwv ? '<chart-card title="Pulse Wave Velocity" chart-id="pwv-chart"></chart-card>' : ''}
                 ${hasVascularAge ? '<chart-card title="Vascular Age" chart-id="vascular-age-chart"></chart-card>' : ''}
+                ${hasEcgIntervals ? '<chart-card title="ECG Intervals" chart-id="ecg-intervals-chart"></chart-card>' : ''}
             </div>
             ${hasEcg ? `
                 <div class="list-container">
@@ -98,6 +100,23 @@ export class HealthHeartView extends DataView {
             ], startDate, endDate, 'yr');
         }
 
+        if (hasEcgIntervals) {
+            const ecgSeries = [];
+            if (dataRepository.tableHasNonNull('heart', 'ecg_qtc_ms')) {
+                ecgSeries.push({ label: 'QTc', key: 'ecg_qtc_ms', color: ChartColors.Red });
+            }
+            if (dataRepository.tableHasNonNull('heart', 'ecg_qt_ms')) {
+                ecgSeries.push({ label: 'QT', key: 'ecg_qt_ms', color: ChartColors.Orange });
+            }
+            if (dataRepository.tableHasNonNull('heart', 'ecg_pr_ms')) {
+                ecgSeries.push({ label: 'PR', key: 'ecg_pr_ms', color: ChartColors.Blue });
+            }
+            if (dataRepository.tableHasNonNull('heart', 'ecg_qrs_ms')) {
+                ecgSeries.push({ label: 'QRS', key: 'ecg_qrs_ms', color: ChartColors.Green });
+            }
+            this.bindSeries('ecg-intervals-chart', data, ecgSeries, startDate, endDate, 'ms');
+        }
+
         if (hasEcg) {
             this.renderEcgList(startDate, endDate);
         }
@@ -148,12 +167,26 @@ export class HealthHeartView extends DataView {
                     extra = {};
                 }
             }
+            const prMs = item.ecg_pr_ms ?? extra.pr_ms;
+            const qrsMs = item.ecg_qrs_ms ?? extra.qrs_ms;
+            const qtMs = item.ecg_qt_ms ?? extra.qt_ms;
+            const qtcMs = item.ecg_qtc_ms ?? extra.qtc_ms;
+            const leads = item.ecg_leads || extra.ecg_leads;
+            const durationSec = item.ecg_duration_seconds ?? extra.ecg_duration_s;
+            const freqHz = item.ecg_frequency_hz ?? extra.ecg_frequency_hz;
+
             const details = [];
             if (item.heart_rate_bpm > 0) details.push(`${item.heart_rate_bpm} bpm`);
-            if (extra.qrs_ms > 0) details.push(`QRS ${Math.round(extra.qrs_ms)} ms`);
-            if (extra.pr_ms > 0) details.push(`PR ${Math.round(extra.pr_ms)} ms`);
-            if (extra.qtc_ms > 0) details.push(`QTc ${Math.round(extra.qtc_ms)} ms`);
-            if (extra.ecg_leads) details.push(String(extra.ecg_leads));
+            if (prMs > 0) details.push(`PR ${Math.round(prMs)} ms`);
+            if (qrsMs > 0) details.push(`QRS ${Math.round(qrsMs)} ms`);
+            if (qtMs > 0) details.push(`QT ${Math.round(qtMs)} ms`);
+            if (qtcMs > 0) details.push(`QTc ${Math.round(qtcMs)} ms`);
+            if (leads) details.push(String(leads));
+            if (durationSec > 0 && freqHz > 0) {
+                details.push(`${Math.round(durationSec)}s · ${Math.round(freqHz)} Hz`);
+            } else if (durationSec > 0) {
+                details.push(`${Math.round(durationSec)}s`);
+            }
             const note = item.note || extra.doctor_assessment || '';
 
             return `

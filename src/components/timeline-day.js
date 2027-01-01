@@ -205,10 +205,12 @@ export class TimelineDay extends HTMLElement {
                     extra = {};
                 }
             }
+            const qtcMs = e.ecg_qtc_ms ?? extra.qtc_ms;
+            const leads = e.ecg_leads || extra.ecg_leads;
             const subParts = [];
             if (e.heart_rate_bpm > 0) subParts.push(`${e.heart_rate_bpm} bpm`);
-            if (extra.qtc_ms > 0) subParts.push(`QTc ${Math.round(extra.qtc_ms)} ms`);
-            if (extra.ecg_leads) subParts.push(String(extra.ecg_leads));
+            if (qtcMs > 0) subParts.push(`QTc ${Math.round(qtcMs)} ms`);
+            if (leads) subParts.push(String(leads));
             stats.push({
                 icon: 'heart',
                 label: 'ECG',
