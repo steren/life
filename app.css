@@ -1,35 +1,177 @@
-/* app.css — structure and layout for Life Dashboard.
+/* app.css — layout, components, and design tokens for Life Dashboard.
  *
- * This file owns geometry only: boxes, flow, sizing, spacing and stacking.
- * Every colour, font, border weight, corner radius and shadow is read from a
- * custom property that a theme in themes/*.css defines. Adding a theme should
- * never require touching this file.
- *
- * Tokens a theme must define:
- *   Surfaces   --bg-color --card-bg --nav-bg --surface-muted --border-color
- *   Text       --text-color --text-muted
- *   Accents    --primary-color --primary-text --secondary-color --accent-color
- *   States     --hover-surface --row-hover-bg --row-hover-text
- *              --nav-active-bg --nav-active-text --focus-color
- *   Charts     --chart-red --chart-green --chart-blue --chart-cyan
- *              --chart-magenta --chart-yellow --chart-orange
- *   Notes      --note-color --note-bg --note-text --note-inline-color
- *   Type       --font-ui --font-display --font-mono --font-size-base
- *              --line-height --weight-heading --weight-strong
- *              --label-transform --label-tracking
- *   Shape      --radius --radius-lg --border-width --border-width-strong
- *              --card-shadow --shadow-pop
+ * All colours, fonts, radii, borders, and shadows are defined as CSS custom
+ * properties on :root (with automatic OS dark mode via prefers-color-scheme
+ * and color-scheme: light dark). Component rules read exclusively from these
+ * tokens — never hard-code hex or rgb()/hsl() colour literals outside :root.
  */
 
 :root {
-    /* Layout constants: shared by every theme, overridable by any of them. */
+    color-scheme: light dark;
+
+    /* Layout constants */
     --header-height: 48px;
     --spacing-unit: 8px;
     --control-height: 36px;
 
+    /* Surfaces & text */
+    --bg-color: #f7f6f5;
+    --text-color: #1f2e33;
+    --text-muted: #5c6c72;
+    --nav-bg: #efebe6;
+    --surface-muted: #efebe6;
+    --card-bg: #ffffff;
+    --border-color: #dbcec1;
+    --hairline-color: rgba(31, 46, 51, 0.08);
+
+    /* Accents: sea blues */
+    --primary-color: #487280;
+    --primary-text: #ffffff;
+    --primary-border: #487280;
+    --primary-hover: #3c606c;
+    --secondary-color: #3d7387;
+    --accent-color: #96d5eb;
+
+    /* States */
+    --hover-surface: #efebe6;
+    --row-hover-bg: #eff5f8;
+    --row-hover-text: inherit;
+    --nav-active-bg: #e4eff3;
+    --nav-active-text: #1f2e33;
+    --focus-color: #4f7f8f;
+    --scrollbar-thumb: #cfc4b8;
+    --overlay-bg: rgba(31, 46, 51, 0.4);
+
+    /* Chart palette */
+    --chart-blue: #4f7f8f;
+    --chart-cyan: #5199b2;
+    --chart-green: #5f8f76;
+    --chart-yellow: #b28f45;
+    --chart-orange: #b4764f;
+    --chart-red: #a85d57;
+    --chart-magenta: #7d719b;
+
+    /* Sleep hypnogram stages (Awake, REM, Light, Deep) */
+    --sleep-awake: #9d9994;
+    --sleep-rem: #a6c0fd;
+    --sleep-light: #5d84f8;
+    --sleep-deep: #344c8e;
+
+    /* Notes */
+    --note-color: #b08b5a;
+    --note-bg: #f5efe7;
+    --note-text: #5b4327;
+    --note-inline-color: #8a6733;
+
+    /* Semantic statuses (WCAG AA >= 5.5:1 on tinted & card surfaces) */
+    --status-error: #a62622;
+    --status-error-bg: #fdf2f2;
+    --status-error-border: #d97773;
+    --status-warning: #8f4e10;
+    --status-warning-bg: #fdf7ee;
+    --status-warning-border: #d6a46c;
+    --status-success: #256845;
+    --status-success-bg: #f0f8f4;
+    --status-success-border: #7cb697;
+
+    /* Type */
+    --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter,
+        'Helvetica Neue', Arial, sans-serif;
+    --font-display: ui-serif, Georgia, 'Iowan Old Style', 'Times New Roman', serif;
+    --font-mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+    --font-size-base: 15px;
+    --line-height: 1.5;
+    --weight-heading: 600;
+    --weight-strong: 500;
+    --label-transform: none;
+    --label-tracking: normal;
+
+    /* Shape: rounded, hairline, softly shadowed */
+    --radius: 6px;
+    --radius-lg: 12px;
+    --radius-pill: 999px;
+    --border-width: 1px;
+    --border-width-strong: 1px;
+    --table-cell-border: 0;
+    --control-shadow: 0 1px 2px rgba(31, 46, 51, 0.05);
+    --input-inset-shadow: inset 0 1px 2px rgba(31, 46, 51, 0.05);
+    --card-shadow: 0 1px 2px rgba(31, 46, 51, 0.05), 0 1px 3px rgba(31, 46, 51, 0.04);
+    --shadow-pop: 0 8px 24px rgba(31, 46, 51, 0.16);
+
+    /* Cards */
+    --card-padding: 1rem;
+    --card-border-width: 1px;
+    --card-radius: 10px;
+    --card-gap: 0.75rem;
+    --day-header-bg: transparent;
+    --map-bg: #f2efe9;
+
+    background-color: var(--bg-color);
+    color: var(--text-color);
     font-family: var(--font-ui);
     font-size: var(--font-size-base);
     line-height: var(--line-height);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg-color: #1a2124;
+        --map-bg: #000000;
+        --text-color: #e9eef0;
+        --text-muted: #9fb0b6;
+        --nav-bg: #263136;
+        --surface-muted: #263136;
+        --card-bg: #212a2e;
+        --border-color: #35434a;
+        --hairline-color: rgba(233, 238, 240, 0.09);
+
+        --primary-color: #96d5eb;
+        --primary-text: #12262e;
+        --primary-border: #96d5eb;
+        --primary-hover: #aee0f0;
+        --secondary-color: #96d5eb;
+        --accent-color: #dbcec1;
+
+        --hover-surface: #2a3539;
+        --row-hover-bg: #263136;
+        --row-hover-text: inherit;
+        --nav-active-bg: #2c383d;
+        --nav-active-text: #f2f7f9;
+        --focus-color: #96d5eb;
+        --scrollbar-thumb: #3e4c53;
+        --overlay-bg: rgba(0, 0, 0, 0.6);
+
+        --chart-blue: #7fb6c9;
+        --chart-cyan: #96d5eb;
+        --chart-green: #8fbfa4;
+        --chart-yellow: #d8bc7c;
+        --chart-orange: #ce9670;
+        --chart-red: #c98682;
+        --chart-magenta: #afa3c9;
+
+        --sleep-awake: #9da6ab;
+        --sleep-rem: #9dc0ff;
+        --sleep-light: #5b86f7;
+        --sleep-deep: #3856a3;
+
+        --note-color: #c9a577;
+        --note-bg: #33291d;
+        --note-text: #f0e2cd;
+        --note-inline-color: #c9a577;
+
+        --status-error: #f59894;
+        --status-error-bg: #342022;
+        --status-error-border: #a84d49;
+        --status-warning: #f0be78;
+        --status-warning-bg: #33291b;
+        --status-warning-border: #9e7133;
+        --status-success: #8ed6ad;
+        --status-success-bg: #1e3128;
+        --status-success-border: #478062;
+
+        --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+        --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
 }
 
 *,
@@ -41,22 +183,6 @@
 * {
     margin: 0;
     padding: 0;
-}
-
-/* Tells the browser which appearance its own widgets should render in: defaults
-   to following the OS (`light dark`), overridden when a scheme is explicitly pinned. */
-:root {
-    color-scheme: light dark;
-}
-
-:root[data-theme="light"],
-:root:has(> head > meta[name="color-scheme"][content="light"]) {
-    color-scheme: light;
-}
-
-:root[data-theme="dark"],
-:root:has(> head > meta[name="color-scheme"][content="dark"]) {
-    color-scheme: dark;
 }
 
 body {
@@ -74,25 +200,26 @@ body {
     color: var(--primary-text);
 }
 
-/* Scrollbars */
+/* Slim, borderless scrollbars that fade into the page */
 ::-webkit-scrollbar {
-    width: 12px;
-    height: 12px;
+    width: 10px;
+    height: 10px;
 }
 
 ::-webkit-scrollbar-track {
-    background: var(--nav-bg);
-    border-left: var(--border-width) solid var(--border-color);
+    background: transparent;
+    border-left: none;
 }
 
 ::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
-    border: var(--border-width) solid var(--nav-bg);
-    border-radius: var(--radius);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    border-radius: var(--radius-pill);
 }
 
 ::-webkit-scrollbar-corner {
-    background: var(--nav-bg);
+    background: transparent;
 }
 
 
@@ -117,7 +244,8 @@ body {
 
 .header-left h1 {
     font-family: var(--font-display);
-    font-size: 1rem;
+    font-size: 1.05rem;
+    letter-spacing: -0.01em;
     font-weight: var(--weight-heading);
     white-space: nowrap;
 }
@@ -125,14 +253,17 @@ body {
 .main-nav {
     display: flex;
     min-height: var(--header-height);
-    align-items: stretch;
+    gap: 2px;
+    align-items: center;
 }
 
 .nav-btn {
     background: none;
     border: none;
-    padding: 0 1.25rem;
-    color: var(--text-color);
+    height: auto;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    color: var(--text-muted);
     cursor: pointer;
     font-weight: var(--weight-strong);
     font-size: 0.9rem;
@@ -140,15 +271,18 @@ body {
     display: flex;
     align-items: center;
     white-space: nowrap;
+    transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .nav-btn:hover {
     background-color: var(--hover-surface);
+    color: var(--text-color);
 }
 
 .nav-btn.active {
     background-color: var(--nav-active-bg);
-    color: var(--nav-active-text);
+    color: var(--text-color);
+    font-weight: 600;
 }
 
 .header-right {
@@ -226,9 +360,11 @@ body {
     justify-content: center;
     text-transform: var(--label-transform);
     letter-spacing: var(--label-tracking);
-    background: var(--bg-color);
+    background: var(--card-bg);
     color: var(--text-color);
     vertical-align: middle;
+    box-shadow: var(--control-shadow);
+    transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
 .primary-btn {
@@ -237,7 +373,13 @@ body {
     border-color: var(--primary-border, var(--border-color));
 }
 
-.secondary-btn:hover {
+.primary-btn:hover {
+    background-color: var(--primary-hover);
+    border-color: var(--primary-hover);
+}
+
+.secondary-btn:hover,
+.icon-btn:hover {
     background-color: var(--hover-surface);
 }
 
@@ -252,15 +394,6 @@ body {
     width: var(--control-height);
     min-width: var(--control-height);
     min-height: var(--control-height);
-}
-
-/* Two-state header color-scheme toggle (shows current resolved scheme icon) */
-[data-theme="dark"] .theme-icon-light {
-    display: none;
-}
-
-:root:not([data-theme="dark"]) .theme-icon-dark {
-    display: none;
 }
 
 /* Form Elements */
@@ -287,6 +420,7 @@ select {
     font-size: 0.875rem;
     line-height: normal;
     vertical-align: middle;
+    box-shadow: var(--input-inset-shadow);
     transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
@@ -328,9 +462,11 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
     opacity: 1;
 }
 
-[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
-[data-theme="dark"] input[type="datetime-local"]::-webkit-calendar-picker-indicator {
-    filter: invert(1);
+@media (prefers-color-scheme: dark) {
+    input[type="date"]::-webkit-calendar-picker-indicator,
+    input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+        filter: invert(1);
+    }
 }
 
 /* Select dropdowns: vertically centered trigger & themed picker menu via modern
@@ -490,6 +626,7 @@ input[type="file"]::file-selector-button {
     text-transform: var(--label-transform);
     letter-spacing: var(--label-tracking);
     cursor: pointer;
+    box-shadow: var(--control-shadow);
     transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
@@ -597,6 +734,7 @@ input[type="file"]:focus-visible::file-selector-button {
     text-align: center;
     gap: 0.75rem;
     background: var(--card-bg);
+    color: var(--text-muted);
     border: var(--border-width) solid var(--border-color);
     border-radius: var(--radius-lg);
     box-shadow: var(--card-shadow);
@@ -620,28 +758,30 @@ input[type="file"]:focus-visible::file-selector-button {
 .generic-table {
     width: 100%;
     border-collapse: collapse;
-    border: var(--border-width) solid var(--border-color);
+    border: none;
     border-radius: var(--radius);
     font-size: 0.85rem;
 }
 
 .data-table th,
 .generic-table th {
-    background: var(--surface-muted);
-    border-bottom: var(--border-width-strong) solid var(--border-color);
-    border-right: var(--table-cell-border) solid var(--border-color);
+    background: transparent;
+    border-bottom: 1px solid var(--border-color);
+    border-right: none;
     padding: 8px;
     text-align: left;
     text-transform: var(--label-transform);
     letter-spacing: var(--label-tracking);
-    font-weight: var(--weight-heading);
+    color: var(--text-muted);
+    font-weight: 500;
+    font-size: 0.8rem;
 }
 
 .data-table td,
 .generic-table td {
-    border-bottom: var(--border-width) solid var(--border-color);
-    border-right: var(--table-cell-border) solid var(--border-color);
-    padding: 6px 8px;
+    border-bottom: 1px solid var(--hairline-color);
+    border-right: none;
+    padding: 8px;
 }
 
 .data-table tr:hover td,
@@ -844,18 +984,22 @@ map-view {
 }
 
 .card h3 {
-    border-bottom: var(--border-width) solid var(--border-color);
-    padding-bottom: 0.5rem;
-    margin-bottom: 0.5rem;
+    border-bottom: none;
+    padding-bottom: 0;
+    margin-bottom: 0.25rem;
+    color: var(--text-muted);
+    font-weight: 500;
     text-transform: var(--label-transform);
     letter-spacing: var(--label-tracking);
-    font-size: 0.9rem;
+    font-size: 0.85rem;
 }
 
 .amount {
     font-size: 1.5rem;
     font-weight: var(--weight-heading);
-    font-family: var(--font-mono);
+    font-family: var(--font-ui);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
 }
 
 /* Modals */
@@ -1665,6 +1809,7 @@ timeline-view {
 .timeline-content .no-data {
     border: var(--border-width) dashed var(--border-color);
     border-radius: var(--radius);
+    color: var(--text-muted);
     padding: 1rem;
     text-align: center;
 }
@@ -1690,12 +1835,13 @@ timeline-view {
 
 .day-header {
     background: var(--day-header-bg);
-    border-bottom: var(--border-width) solid var(--border-color);
+    border-bottom: 1px solid var(--hairline-color);
     padding: 0.75rem;
     font-family: var(--font-display);
     font-weight: var(--weight-heading);
     text-transform: var(--label-transform);
-    font-size: 1.3rem;
+    font-size: 1.25rem;
+    letter-spacing: -0.01em;
 }
 
 .day-stats-list {
@@ -2002,6 +2148,20 @@ timeline-view {
 html .leaflet-container {
     background: var(--map-bg);
     color: var(--text-color);
+    font-family: var(--font-ui) !important;
+}
+
+.leaflet-bar,
+.leaflet-control-zoom-in,
+.leaflet-control-zoom-out,
+.leaflet-touch .leaflet-bar,
+.leaflet-touch .leaflet-control-zoom-in,
+.leaflet-touch .leaflet-control-zoom-out {
+    border-radius: var(--radius) !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-color) !important;
+    background: var(--card-bg) !important;
+    box-shadow: var(--card-shadow);
 }
 
 html .leaflet-container .leaflet-control-attribution {
@@ -2029,8 +2189,10 @@ html .leaflet-container a.leaflet-popup-close-button:focus {
     color: var(--text-color);
 }
 
-[data-theme="dark"] .leaflet-tile-pane {
-    filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9);
+@media (prefers-color-scheme: dark) {
+    .leaflet-tile-pane {
+        filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9);
+    }
 }
 
 /* Chart Card specific */
@@ -2176,6 +2338,8 @@ chart-card canvas {
     min-width: 250px;
     height: 200px;
     background: var(--map-bg);
+    border-radius: var(--radius);
+    overflow: hidden;
     position: relative;
     z-index: 1;
 }
@@ -2274,15 +2438,17 @@ chart-card canvas {
     pointer-events: auto;
     transform: translateY(-50%);
     white-space: nowrap;
-    opacity: 0.85;
+    opacity: 0.82;
+    box-shadow: var(--card-shadow);
     transition: opacity 0.2s, background-color 0.15s, color 0.15s;
 }
 
 .scale-marker:hover,
 .scale-marker:focus-visible {
     opacity: 1;
-    background: var(--row-hover-bg);
-    color: var(--row-hover-text);
+    background: var(--primary-color);
+    color: var(--primary-text);
+    border-color: var(--primary-color);
     z-index: 1000;
 }
 
@@ -2299,7 +2465,7 @@ chart-card canvas {
     color: var(--primary-text);
     padding: 4px 8px;
     font-weight: var(--weight-strong);
-    border: var(--border-width-strong) solid var(--border-color);
+    border: var(--border-width-strong) solid var(--primary-color);
     border-radius: var(--radius);
     z-index: 10001;
     pointer-events: none;
@@ -2312,9 +2478,10 @@ chart-card canvas {
 .day-notes-section {
     margin-top: 1rem;
     padding: 0.75rem;
-    border: var(--border-width) dashed var(--border-color);
+    border: var(--border-width) solid var(--note-color);
     border-radius: var(--radius);
-    background: var(--surface-muted);
+    background: var(--note-bg);
+    color: var(--note-text);
 }
 
 .day-notes-header {
@@ -3539,6 +3706,7 @@ date-range-picker {
     font-size: 0.84rem;
     text-align: left;
     cursor: pointer;
+    box-shadow: var(--control-shadow);
     transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
@@ -4385,7 +4553,7 @@ input[type="search"].search-dialog-input:focus-visible {
     }
 
     .app-header:has(date-range-picker:not([hidden])) #db-status:not(:empty),
-    .app-header:has(date-range-picker:not([hidden])) #db-status:empty + #theme-toggle-btn {
+    .app-header:has(date-range-picker:not([hidden])) #db-status:empty + #settings-btn {
         margin-left: auto;
     }
 }

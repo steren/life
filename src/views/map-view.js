@@ -84,7 +84,7 @@ export class MapView extends DataView {
 
     initMap() {
         this.map = L.map('leaflet-map', { preferCanvas: true }).setView([0, 0], 2);
-        this.updateTheme(document.documentElement.getAttribute('data-theme') || 'light');
+        this.updateTheme();
     }
 
     refreshTileLayer() {

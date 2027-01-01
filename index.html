@@ -37,7 +37,6 @@
         content="Life Dashboard preview showing map route, daily timeline, sleep and heart rate, solar energy, and account balance cards.">
     <link rel="stylesheet" href="vendor/leaflet.css" />
     <link rel="stylesheet" href="app.css">
-    <link rel="stylesheet" id="theme-stylesheet" href="themes/cozy.css">
 
     <script src="vendor/sql-wasm.js"></script>
     <script type="importmap">
@@ -78,18 +77,6 @@
             </button>
             <date-range-picker id="global-date-picker"></date-range-picker>
             <div id="db-status" class="status-indicator" role="status" aria-live="polite"></div>
-            <button id="theme-toggle-btn" class="icon-btn theme-toggle-btn" type="button"
-                aria-label="Switch to dark theme" title="Switch to dark theme">
-                <svg class="theme-icon-light" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                    <circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2" />
-                    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                        d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" />
-                </svg>
-                <svg class="theme-icon-dark" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                    <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
-                        stroke-linejoin="round" d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-                </svg>
-            </button>
             <button id="settings-btn" class="icon-btn" type="button" popovertarget="settings-panel" aria-label="Settings" title="Settings">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                     <path fill="currentColor"
@@ -97,11 +84,6 @@
                 </svg>
             </button>
             <div id="settings-panel" class="settings-panel" popover aria-label="Settings">
-                <label for="theme-select">Theme</label>
-                <select id="theme-select" class="select-input">
-                    <option value="cozy">Cozy</option>
-                    <option value="pixel">Pixel</option>
-                </select>
                 <label for="map-tile-select">Map Tiles</label>
                 <select id="map-tile-select" class="select-input">
                     <option value="osm">OpenStreetMap</option>

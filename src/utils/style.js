@@ -1,6 +1,10 @@
-export function getThemeColor(variableName) {
-    const target = document.body || document.documentElement;
-    return getComputedStyle(target).getPropertyValue(variableName).trim();
+export function getThemeColor(variableName, computedStyle = null) {
+    const doc = globalThis.document;
+    const target = doc?.body || doc?.documentElement;
+    const style = computedStyle || (target && typeof globalThis.getComputedStyle === 'function'
+        ? globalThis.getComputedStyle(target)
+        : null);
+    return style ? style.getPropertyValue(variableName).trim() : '';
 }
 
 export const ChartColors = {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v37';
+const CACHE_NAME = 'life-dashboard-shell-v38';
 
 const PRECACHE_URLS = [
     './',
@@ -31,8 +31,6 @@ const PRECACHE_URLS = [
     './icons/workout.svg',
     './app.css',
     './app.js',
-    './themes/cozy.css',
-    './themes/pixel.css',
     './vendor/chart.js',
     './vendor/leaflet.css',
     './vendor/leaflet.js',
@@ -60,7 +58,6 @@ const PRECACHE_URLS = [
     './src/services/data-importer.js',
     './src/services/data-repository.js',
     './src/utils/archive-filter.js',
-    './src/utils/color-scheme.js',
     './src/utils/csv-parser.js',
     './src/utils/currency.js',
     './src/utils/custom-csv-mapper.js',

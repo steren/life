@@ -695,9 +695,7 @@ export class ChartCard extends HTMLElement {
     }
 
     _resolveColor(color) {
-        const readProp = (prop) => this._rootComputedStyle
-            ? this._rootComputedStyle.getPropertyValue(prop).trim()
-            : getThemeColor(prop);
+        const readProp = (prop) => getThemeColor(prop, this._rootComputedStyle);
         if (!color) return readProp('--primary-color');
         if (color.startsWith('--')) return readProp(color);
         const varMatch = color.match(/^var\(\s*(--[a-zA-Z0-9-]+)\s*\)$/);
@@ -726,7 +724,7 @@ export class ChartCard extends HTMLElement {
         const rootEl = document.body || document.documentElement;
         const style = typeof getComputedStyle === 'function' && rootEl ? getComputedStyle(rootEl) : null;
         this._rootComputedStyle = style;
-        const read = (prop) => style ? style.getPropertyValue(prop).trim() : getThemeColor(prop);
+        const read = (prop) => getThemeColor(prop, style);
 
         const textColor = read('--text-color');
         const textMuted = read('--text-muted') || textColor;
