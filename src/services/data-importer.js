@@ -1081,7 +1081,7 @@ export class DataImporter {
                     }
                 }
 
-                if (itemsByTable['visits'] && itemsByTable['visits'].length > 0) {
+                if (itemsByTable['visits'] && itemsByTable['visits'].some(v => !v.name || !v.address)) {
                     scope.run(
                         `UPDATE visits
                          SET name = COALESCE(NULLIF(name, ''), (
@@ -1103,42 +1103,56 @@ export class DataImporter {
                            )`
                     );
 
-                    if (dbService.getTables().includes('travels')) {
-                        scope.run(
-                            `UPDATE visits
-                             SET name = COALESCE(
-                                 (SELECT tr.to_stop FROM travels tr
-                                  WHERE tr.to_stop IS NOT NULL AND tr.to_stop != ''
-                                    AND tr.end_lat IS NOT NULL AND tr.end_lng IS NOT NULL
-                                    AND ABS(tr.end_lat - visits.lat) <= 0.00005
-                                    AND ABS(tr.end_lng - visits.lng) <= 0.00005
-                                  LIMIT 1),
-                                 (SELECT tr.from_stop FROM travels tr
-                                  WHERE tr.from_stop IS NOT NULL AND tr.from_stop != ''
-                                    AND tr.start_lat IS NOT NULL AND tr.start_lng IS NOT NULL
-                                    AND ABS(tr.start_lat - visits.lat) <= 0.00005
-                                    AND ABS(tr.start_lng - visits.lng) <= 0.00005
-                                  LIMIT 1)
-                             )
+                    if (dbService.getTables().includes('travels') && itemsByTable['visits'].some(v => !v.name)) {
+                        const missingVisits = scope.queryAll(
+                            `SELECT id, lat, lng FROM visits
                              WHERE (name IS NULL OR name = '')
-                               AND (semantic_type IS NULL OR semantic_type NOT IN ('TYPE_HOME', 'INFERRED_HOME', 'TYPE_WORK', 'INFERRED_WORK'))
-                               AND (
-                                   EXISTS (
-                                       SELECT 1 FROM travels tr
-                                       WHERE tr.to_stop IS NOT NULL AND tr.to_stop != ''
-                                         AND tr.end_lat IS NOT NULL AND tr.end_lng IS NOT NULL
-                                         AND ABS(tr.end_lat - visits.lat) <= 0.00005
-                                         AND ABS(tr.end_lng - visits.lng) <= 0.00005
-                                   )
-                                   OR EXISTS (
-                                       SELECT 1 FROM travels tr
-                                       WHERE tr.from_stop IS NOT NULL AND tr.from_stop != ''
-                                         AND tr.start_lat IS NOT NULL AND tr.start_lng IS NOT NULL
-                                         AND ABS(tr.start_lat - visits.lat) <= 0.00005
-                                         AND ABS(tr.start_lng - visits.lng) <= 0.00005
-                                   )
-                               )`
+                               AND (semantic_type IS NULL OR semantic_type NOT IN ('TYPE_HOME', 'INFERRED_HOME', 'TYPE_WORK', 'INFERRED_WORK'))`
                         );
+                        if (missingVisits.length > 0) {
+                            const stopRows = scope.queryAll(
+                                `SELECT start_lat, start_lng, from_stop, end_lat, end_lng, to_stop FROM travels
+                                 WHERE (from_stop IS NOT NULL AND from_stop != '')
+                                    OR (to_stop IS NOT NULL AND to_stop != '')`
+                            );
+                            if (stopRows.length > 0) {
+                                const stopGrid = new Map();
+                                const addStopPin = (lat, lng, stopName) => {
+                                    if (!stopName || lat == null || lng == null) return;
+                                    const key = `${Math.round(lat * 10000)},${Math.round(lng * 10000)}`;
+                                    let bucket = stopGrid.get(key);
+                                    if (!bucket) {
+                                        bucket = [];
+                                        stopGrid.set(key, bucket);
+                                    }
+                                    bucket.push({ lat, lng, name: stopName });
+                                };
+                                for (const tr of stopRows) {
+                                    addStopPin(tr.end_lat, tr.end_lng, tr.to_stop);
+                                    addStopPin(tr.start_lat, tr.start_lng, tr.from_stop);
+                                }
+                                for (const mv of missingVisits) {
+                                    const gx = Math.round(mv.lat * 10000);
+                                    const gy = Math.round(mv.lng * 10000);
+                                    let matchedName = null;
+                                    for (let dx = -1; dx <= 1 && !matchedName; dx++) {
+                                        for (let dy = -1; dy <= 1 && !matchedName; dy++) {
+                                            const bucket = stopGrid.get(`${gx + dx},${gy + dy}`);
+                                            if (!bucket) continue;
+                                            for (const pin of bucket) {
+                                                if (Math.abs(pin.lat - mv.lat) <= 0.00005 && Math.abs(pin.lng - mv.lng) <= 0.00005) {
+                                                    matchedName = pin.name;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (matchedName) {
+                                        scope.run('UPDATE visits SET name = ? WHERE id = ?', [matchedName, mv.id]);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
