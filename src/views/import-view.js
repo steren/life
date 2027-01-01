@@ -1,9 +1,17 @@
 import { dbService } from '../db.js';
 import { computeSha256Hex, DataImporter } from '../services/data-importer.js';
-import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
 import { escapeHtml } from '../utils/html.js';
-import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from '../utils/archive-filter.js';
+import {
+    compareArchiveEntryOrder,
+    isArchiveFilename,
+    isSupportedArchiveEntry,
+    isTarArchiveFilename,
+    isZipArchiveFilename,
+    MAX_ARCHIVE_ENTRY_BYTES
+} from '../utils/archive-filter.js';
+import { extractSingleTarEntry, extractTarArchive } from '../utils/tar-archive.js';
+import { openZipArchive } from '../utils/zip-archive.js';
 import { CSVParser } from '../utils/csv-parser.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
 import { formatLocalDateTime } from '../utils/day-range.js';
@@ -424,7 +432,7 @@ export class ImportView extends HTMLElement {
                             <button id="paste-csv-btn" type="button" class="secondary-btn">Paste Sheet / CSV…</button>
                         </div>
 
-                        <p class="import-drop-hint">Drop CSV, JSON, ICS, <code>.gz</code>, <code>.zip</code> archives, or folders — or copy cells from Google Sheets / CSV and press <kbd class="inline-kbd">${/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '') ? '⌘V' : 'Ctrl+V'}</kbd> anywhere here.</p>
+                        <p class="import-drop-hint">Drop CSV, JSON, ICS, <code>.gz</code>, <code>.zip</code>, <code>.tar.gz</code> / <code>.tgz</code> archives, or folders — or copy cells from Google Sheets / CSV and press <kbd class="inline-kbd">${/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '') ? '⌘V' : 'Ctrl+V'}</kbd> anywhere here.</p>
                     </div>
 
                     <div id="paste-csv-area" class="paste-csv-area" hidden></div>
@@ -631,7 +639,7 @@ export class ImportView extends HTMLElement {
     async scanDroppedEntry(entry, prefix, fileList) {
         const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isFile) {
-            if (!isSupportedArchiveEntry(relPath) && !relPath.toLowerCase().endsWith('.zip')) {
+            if (!isSupportedArchiveEntry(relPath) && !isArchiveFilename(relPath)) {
                 return;
             }
             const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
@@ -1462,7 +1470,7 @@ export class ImportView extends HTMLElement {
         for await (const entry of dirHandle.values()) {
             const relPath = prefix ? `${prefix}/${entry.name}` : entry.name;
             if (entry.kind === 'file') {
-                if (!isSupportedArchiveEntry(relPath) && !relPath.toLowerCase().endsWith('.zip')) {
+                if (!isSupportedArchiveEntry(relPath) && !isArchiveFilename(relPath)) {
                     continue;
                 }
                 try {
@@ -1646,16 +1654,35 @@ export class ImportView extends HTMLElement {
             return;
         }
 
-        // Support retrying an individual file entry extracted from a .zip archive
-        for (const zipFile of this._batchZipFiles) {
+        // Support retrying an individual file entry extracted from a .zip or .tar.gz / .tgz / .tar archive
+        for (const archiveFile of this._batchZipFiles) {
             try {
-                const zipInput = zipFile.blob
-                    ? await zipFile.blob.arrayBuffer()
-                    : (typeof zipFile.arrayBuffer === 'function' ? await zipFile.arrayBuffer() : zipFile);
-                const zip = await JSZip.loadAsync(zipInput);
-                const entry = zip.files[filename];
+                if (isTarArchiveFilename(archiveFile.name)) {
+                    const tarSource = archiveFile.blob
+                        ? archiveFile.blob
+                        : (typeof archiveFile.bytes === 'function'
+                            ? await archiveFile.bytes()
+                            : (typeof archiveFile.arrayBuffer === 'function' ? await archiveFile.arrayBuffer() : archiveFile));
+                    const bytes = await extractSingleTarEntry(tarSource, filename);
+                    if (bytes) {
+                        await this.processFiles(
+                            [{ name: filename, bytes: () => Promise.resolve(bytes) }],
+                            { skipInvalidRows: true }
+                        );
+                        return;
+                    }
+                    continue;
+                }
+
+                const zipInput = archiveFile.blob
+                    ? archiveFile.blob
+                    : (typeof archiveFile.bytes === 'function'
+                        ? await archiveFile.bytes()
+                        : (typeof archiveFile.arrayBuffer === 'function' ? await archiveFile.arrayBuffer() : archiveFile));
+                const zip = await openZipArchive(zipInput);
+                const entry = zip.getEntry(filename);
                 if (entry && !entry.dir) {
-                    const bytes = await entry.async('uint8array');
+                    const bytes = await entry.extract();
                     await this.processFiles(
                         [{ name: filename, bytes: () => Promise.resolve(bytes) }],
                         { skipInvalidRows: true }
@@ -1663,7 +1690,7 @@ export class ImportView extends HTMLElement {
                     return;
                 }
             } catch (err) {
-                console.warn('Could not extract zip entry for retry:', err);
+                console.warn('Could not extract archive entry for retry:', err);
             }
         }
     }
@@ -1681,7 +1708,7 @@ export class ImportView extends HTMLElement {
         this._batchZipFiles = [];
         for (const f of files) {
             if (!f || !f.name) continue;
-            if (f.name.toLowerCase().endsWith('.zip')) {
+            if (isArchiveFilename(f.name)) {
                 this._batchZipFiles.push(f);
             } else {
                 this._retryableFiles.set(f.name, {
@@ -2083,6 +2110,7 @@ export class ImportView extends HTMLElement {
                                 scheduleUiFlush();
                             } else if (msg.type === 'zip-done') {
                                 const { dir, base } = splitFilePath(msg.filename);
+                                const archiveProvider = msg.archiveType || 'ZIP';
                                 const skipNote = msg.skippedBinaryCount > 0
                                     ? ` (${msg.skippedBinaryCount} non-data files ignored)`
                                     : '';
@@ -2091,23 +2119,27 @@ export class ImportView extends HTMLElement {
                                     badge: 'Archive',
                                     base,
                                     dir,
-                                    provider: 'ZIP',
+                                    provider: archiveProvider,
                                     rows: 0,
                                     detail: `Extracted ${msg.extractedCount} data file${msg.extractedCount === 1 ? '' : 's'}${skipNote}`
                                 });
                                 scheduleUiFlush();
                             } else if (msg.type === 'zip-error') {
                                 const { dir, base } = splitFilePath(msg.filename);
-                                const detail = `Failed to unzip: ${msg.error}`;
+                                const archiveProvider = msg.archiveType || 'ZIP';
+                                const isZip = archiveProvider === 'ZIP';
+                                const detail = isZip
+                                    ? `Failed to unzip: ${msg.error}`
+                                    : `Failed to extract archive: ${msg.error}`;
                                 errorFiles++;
                                 errorRecords.push({ base, dir, detail });
                                 issuesDirty = true;
                                 queueFileRow({
                                     kind: 'error',
-                                    badge: 'Unzip Error',
+                                    badge: isZip ? 'Unzip Error' : 'Archive Error',
                                     base,
                                     dir,
-                                    provider: 'ZIP',
+                                    provider: archiveProvider,
                                     rows: 0,
                                     detail
                                 });
@@ -2171,7 +2203,7 @@ export class ImportView extends HTMLElement {
                 // Main-thread fallback (e.g. non-Worker test runtimes), yielding regularly to keep UI responsive
                 const filesToProcess = [];
                 for (const file of files) {
-                    if (file.name.toLowerCase().endsWith('.zip')) {
+                    if (isZipArchiveFilename(file.name)) {
                         const { dir, base } = splitFilePath(file.name);
                         currentHeading = `Extracting ${base}…`;
                         flushUi();
@@ -2179,13 +2211,15 @@ export class ImportView extends HTMLElement {
 
                         try {
                             const zipInput = file.blob
-                                ? await file.blob.arrayBuffer()
-                                : (typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file);
-                            const zip = await JSZip.loadAsync(zipInput);
+                                ? file.blob
+                                : (typeof file.bytes === 'function'
+                                    ? await file.bytes()
+                                    : (typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file));
+                            const zip = await openZipArchive(zipInput);
                             let extractedCount = 0;
                             let skippedBinaryCount = 0;
 
-                            const entries = Object.values(zip.files)
+                            const entries = zip.entries
                                 .filter(entry => !entry.dir)
                                 .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
                             for (const entry of entries) {
@@ -2193,10 +2227,7 @@ export class ImportView extends HTMLElement {
                                     skippedBinaryCount++;
                                     continue;
                                 }
-                                const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
-                                    ? entry._data.uncompressedSize
-                                    : 0;
-                                if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
+                                if (entry.uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
                                     const entryParts = splitFilePath(entry.name);
                                     warningFiles++;
                                     warningRecords.push({
@@ -2217,7 +2248,7 @@ export class ImportView extends HTMLElement {
 
                                 filesToProcess.push({
                                     name: entry.name,
-                                    bytes: () => entry.async('uint8array')
+                                    bytes: () => entry.extract()
                                 });
                                 extractedCount++;
                             }
@@ -2245,6 +2276,80 @@ export class ImportView extends HTMLElement {
                                 base,
                                 dir,
                                 provider: 'ZIP',
+                                rows: 0,
+                                detail
+                            });
+                            flushUi();
+                        }
+                    } else if (isTarArchiveFilename(file.name)) {
+                        const { dir, base } = splitFilePath(file.name);
+                        const archiveProvider = /\.tar$/i.test(file.name) ? 'TAR' : 'TAR.GZ';
+                        currentHeading = `Extracting ${base}…`;
+                        flushUi();
+                        await waitFrame();
+
+                        try {
+                            const tarSource = file.blob
+                                ? file.blob
+                                : (typeof file.bytes === 'function'
+                                    ? await file.bytes()
+                                    : (typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file));
+                            const extracted = await extractTarArchive(tarSource, {
+                                maxEntryBytes: MAX_ARCHIVE_ENTRY_BYTES,
+                                filterEntry: (entryName) => isSupportedArchiveEntry(entryName),
+                                onOversizedEntry: (entryName) => {
+                                    const entryParts = splitFilePath(entryName);
+                                    warningFiles++;
+                                    warningRecords.push({
+                                        ...entryParts,
+                                        detail: 'Skipped oversized archive entry (> 100 MB)'
+                                    });
+                                    issuesDirty = true;
+                                    queueFileRow({
+                                        kind: 'warning',
+                                        badge: 'Oversized',
+                                        ...entryParts,
+                                        provider: '',
+                                        rows: 0,
+                                        detail: 'Skipped oversized archive entry (> 100 MB)'
+                                    });
+                                }
+                            });
+
+                            extracted.entries.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
+                            for (const entry of extracted.entries) {
+                                const entryBytes = entry.bytes;
+                                filesToProcess.push({
+                                    name: entry.name,
+                                    bytes: () => Promise.resolve(entryBytes)
+                                });
+                            }
+
+                            const skipNote = extracted.skippedBinaryCount > 0
+                                ? ` (${extracted.skippedBinaryCount} non-data files ignored)`
+                                : '';
+                            queueFileRow({
+                                kind: 'neutral',
+                                badge: 'Archive',
+                                base,
+                                dir,
+                                provider: archiveProvider,
+                                rows: 0,
+                                detail: `Extracted ${extracted.extractedCount} data file${extracted.extractedCount === 1 ? '' : 's'}${skipNote}`
+                            });
+                            flushUi();
+                        } catch (err) {
+                            console.error('Tar extraction error', err);
+                            const detail = `Failed to extract archive: ${err.message}`;
+                            errorFiles++;
+                            errorRecords.push({ base, dir, detail });
+                            issuesDirty = true;
+                            queueFileRow({
+                                kind: 'error',
+                                badge: 'Archive Error',
+                                base,
+                                dir,
+                                provider: archiveProvider,
                                 rows: 0,
                                 detail
                             });

@@ -1,16 +1,19 @@
-import JSZip from '../../vendor/jszip.js';
 import { dbService } from '../db.js';
 import { DataImporter, computeSha256Hex } from '../services/data-importer.js';
 import {
     compareArchiveEntryOrder,
     isSupportedArchiveEntry,
+    isTarArchiveFilename,
+    isZipArchiveFilename,
     MAX_ARCHIVE_ENTRY_BYTES
 } from '../utils/archive-filter.js';
 import { decodeImportBytes } from '../utils/file-decoder.js';
+import { extractTarArchive } from '../utils/tar-archive.js';
+import { openZipArchive } from '../utils/zip-archive.js';
 
 /**
  * Background Web Worker that offloads the entire import pipeline off the UI thread:
- * - `.zip` extraction & binary entry filtering (`JSZip`)
+ * - Zero-dependency `.zip` (+ ZIP64) and streaming `.tar.gz` / `.tgz` / `.tar` extraction
  * - `.gz` decompression & UTF-8 / UTF-16 / Windows-1252 text decoding
  * - SHA-256 hashing, CSV/JSON/ICS parsing, format detection, and row mapping
  * - Full WebAssembly SQLite transaction commits, integrity verification, and DB export
@@ -28,6 +31,19 @@ async function readDescriptorBytes(desc) {
     throw new Error(`Unable to read bytes for ${desc.name || 'file'}`);
 }
 
+function readDescriptorStream(desc) {
+    if (desc.blob && typeof desc.blob.stream === 'function') {
+        return desc.blob.stream();
+    }
+    if (desc.bytes instanceof Uint8Array) {
+        return new Blob([desc.bytes]).stream();
+    }
+    if (desc.buffer instanceof ArrayBuffer) {
+        return new Blob([new Uint8Array(desc.buffer)]).stream();
+    }
+    throw new Error(`Unable to stream bytes for ${desc.name || 'file'}`);
+}
+
 async function handleImportBatch({ id, dbBytes, files, options }) {
     const importOpts = options || {};
     const initialBytes = dbBytes && dbBytes.byteLength > 0 ? dbBytes : null;
@@ -40,15 +56,17 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
     try {
         for (const desc of files || []) {
             const rawName = desc.name || 'unknown';
-            if (rawName.toLowerCase().endsWith('.zip')) {
-                self.postMessage({ id, type: 'zip-start', filename: rawName });
+            if (isZipArchiveFilename(rawName)) {
+                self.postMessage({ id, type: 'zip-start', filename: rawName, archiveType: 'ZIP' });
                 try {
-                    const zipBytes = await readDescriptorBytes(desc);
-                    const zip = await JSZip.loadAsync(zipBytes);
+                    const zipSource = (typeof Blob !== 'undefined' && desc.blob instanceof Blob)
+                        ? desc.blob
+                        : await readDescriptorBytes(desc);
+                    const zip = await openZipArchive(zipSource);
                     let extractedCount = 0;
                     let skippedBinaryCount = 0;
 
-                    const entries = Object.values(zip.files)
+                    const entries = zip.entries
                         .filter(entry => !entry.dir)
                         .sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
 
@@ -57,10 +75,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                             skippedBinaryCount++;
                             continue;
                         }
-                        const uncompressedSize = entry._data && typeof entry._data.uncompressedSize === 'number'
-                            ? entry._data.uncompressedSize
-                            : 0;
-                        if (uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
+                        if (entry.uncompressedSize > MAX_ARCHIVE_ENTRY_BYTES) {
                             self.postMessage({
                                 id,
                                 type: 'zip-entry-oversized',
@@ -70,7 +85,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                         }
                         workQueue.push({
                             name: entry.name,
-                            getBytes: () => entry.async('uint8array')
+                            getBytes: () => entry.extract()
                         });
                         extractedCount++;
                     }
@@ -79,6 +94,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                         id,
                         type: 'zip-done',
                         filename: rawName,
+                        archiveType: 'ZIP',
                         extractedCount,
                         skippedBinaryCount
                     });
@@ -87,6 +103,50 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                         id,
                         type: 'zip-error',
                         filename: rawName,
+                        archiveType: 'ZIP',
+                        error: err && err.message ? err.message : String(err)
+                    });
+                }
+            } else if (isTarArchiveFilename(rawName)) {
+                const archiveType = /\.tar$/i.test(rawName) ? 'TAR' : 'TAR.GZ';
+                self.postMessage({ id, type: 'zip-start', filename: rawName, archiveType });
+                try {
+                    const stream = readDescriptorStream(desc);
+                    const extracted = await extractTarArchive(stream, {
+                        maxEntryBytes: MAX_ARCHIVE_ENTRY_BYTES,
+                        filterEntry: (entryName) => isSupportedArchiveEntry(entryName),
+                        onOversizedEntry: (entryName) => {
+                            self.postMessage({
+                                id,
+                                type: 'zip-entry-oversized',
+                                filename: entryName
+                            });
+                        }
+                    });
+
+                    extracted.entries.sort((a, b) => compareArchiveEntryOrder(a.name, b.name));
+                    for (const entry of extracted.entries) {
+                        const entryBytes = entry.bytes;
+                        workQueue.push({
+                            name: entry.name,
+                            getBytes: () => Promise.resolve(entryBytes)
+                        });
+                    }
+
+                    self.postMessage({
+                        id,
+                        type: 'zip-done',
+                        filename: rawName,
+                        archiveType,
+                        extractedCount: extracted.extractedCount,
+                        skippedBinaryCount: extracted.skippedBinaryCount
+                    });
+                } catch (err) {
+                    self.postMessage({
+                        id,
+                        type: 'zip-error',
+                        filename: rawName,
+                        archiveType,
                         error: err && err.message ? err.message : String(err)
                     });
                 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v35';
+const CACHE_NAME = 'life-dashboard-shell-v37';
 
 const PRECACHE_URLS = [
     './',
@@ -34,8 +34,6 @@ const PRECACHE_URLS = [
     './themes/cozy.css',
     './themes/pixel.css',
     './vendor/chart.js',
-    './vendor/jszip.js',
-    './vendor/jszip.min.js',
     './vendor/leaflet.css',
     './vendor/leaflet.js',
     './vendor/sql-wasm.js',
@@ -82,9 +80,11 @@ const PRECACHE_URLS = [
     './src/utils/sleep-hypnogram.js',
     './src/utils/style.js',
     './src/utils/supported-sources.js',
+    './src/utils/tar-archive.js',
     './src/utils/timeline-aggregation.js',
     './src/utils/timeline-scroll.js',
     './src/utils/timezone.js',
+    './src/utils/zip-archive.js',
     './src/views/energy-view.js',
     './src/views/finance-view.js',
     './src/views/health/activity-view.js',

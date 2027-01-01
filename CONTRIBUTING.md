@@ -60,7 +60,7 @@ TZ=Asia/Tokyo node --test
 ## Dependencies, Build & Offline Precache
 
 *   **No Build Step**: The web app runs directly by serving [index.html](index.html) from a static server, and `life.js` runs directly with zero npm dependencies.
-*   **Vendored Libraries & Import Maps**: Minimal library usage is allowed only for charting, mapping, archive decompression, and database access. Runtime libraries live in `vendor/` (with SHA-256 checksums documented in [vendor/VERSIONS.md](vendor/VERSIONS.md) and verified by `test/lts-robustness.test.js`) and are referenced via import maps in [index.html](index.html).
+*   **Vendored Libraries & Import Maps**: Minimal library usage is allowed only for charting, mapping, and database access. Runtime libraries live in `vendor/` (with SHA-256 checksums documented in [vendor/VERSIONS.md](vendor/VERSIONS.md) and verified by `test/lts-robustness.test.js`) and are referenced via import maps in [index.html](index.html).
 *   **Offline Service Worker Precache**: Every browser runtime `.js` file under `src/` (excluding `*.test.js` and `cli-host.js`) must be listed in `PRECACHE_URLS` in [sw.js](sw.js) (`test/lts-robustness.test.js` enforces 100% precache coverage).
 
 ## HTML, Styling, Themes & Security

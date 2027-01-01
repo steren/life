@@ -215,6 +215,102 @@ export const cliHost = {
         return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
     },
 
+    async openRandomAccess(pathOrUrl) {
+        if (pathOrUrl instanceof URL && pathOrUrl.protocol !== 'file:') {
+            const bytes = await this.readBytes(pathOrUrl);
+            return {
+                size: bytes.byteLength,
+                async readSlice(offset, length) {
+                    return bytes.subarray(offset, offset + length);
+                },
+                async close() {}
+            };
+        }
+        const target = resolveTarget(pathOrUrl);
+        if (globalThis.Deno?.open) {
+            const file = await globalThis.Deno.open(target, { read: true });
+            const info = await file.stat();
+            return {
+                size: Number(info.size || 0),
+                async readSlice(offset, length) {
+                    if (length <= 0) return new Uint8Array(0);
+                    await file.seek(offset, globalThis.Deno.SeekMode.Start);
+                    const out = new Uint8Array(length);
+                    let filled = 0;
+                    while (filled < length) {
+                        const n = await file.read(out.subarray(filled));
+                        if (n === null || n === 0) break;
+                        filled += n;
+                    }
+                    return filled === length ? out : out.subarray(0, filled);
+                },
+                async close() {
+                    try { file.close(); } catch {}
+                }
+            };
+        }
+        const fsp = await getPosixFs();
+        const fh = await fsp.open(target, 'r');
+        const info = await fh.stat();
+        return {
+            size: Number(info.size || 0),
+            async readSlice(offset, length) {
+                if (length <= 0) return new Uint8Array(0);
+                const out = new Uint8Array(length);
+                let filled = 0;
+                while (filled < length) {
+                    const { bytesRead } = await fh.read(out, filled, length - filled, offset + filled);
+                    if (bytesRead === 0) break;
+                    filled += bytesRead;
+                }
+                return filled === length ? out : out.subarray(0, filled);
+            },
+            async close() {
+                try { await fh.close(); } catch {}
+            }
+        };
+    },
+
+    async readStream(pathOrUrl) {
+        if (pathOrUrl instanceof URL && pathOrUrl.protocol !== 'file:' && typeof fetch === 'function') {
+            const res = await fetch(pathOrUrl);
+            if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} fetching ${pathOrUrl}`);
+            return res.body;
+        }
+        const target = resolveTarget(pathOrUrl);
+        if (globalThis.Deno?.open) {
+            const file = await globalThis.Deno.open(target, { read: true });
+            return file.readable;
+        }
+        if (globalThis.Bun?.file) {
+            return globalThis.Bun.file(target).stream();
+        }
+        const fsSpecifier = 'node:fs';
+        const fsMod = await import(fsSpecifier);
+        const nodeStream = fsMod.createReadStream(target);
+        const iterator = nodeStream[Symbol.asyncIterator]();
+        return new ReadableStream({
+            async pull(controller) {
+                try {
+                    const { value, done } = await iterator.next();
+                    if (done) {
+                        controller.close();
+                        return;
+                    }
+                    const bytes = value instanceof Uint8Array
+                        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                        : new Uint8Array(value);
+                    controller.enqueue(bytes);
+                } catch (err) {
+                    controller.error(err);
+                }
+            },
+            cancel() {
+                nodeStream.destroy();
+            }
+        });
+    },
+
     async readText(pathOrUrl) {
         const bytes = await this.readBytes(pathOrUrl);
         return textDecoder.decode(bytes);

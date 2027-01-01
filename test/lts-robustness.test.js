@@ -231,7 +231,7 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
             assert.strictEqual(actualHash, expectedHash, `SHA-256 mismatch for vendor/${fileName}`);
             checked++;
         }
-        assert.strictEqual(checked, 7, 'All 7 vendored files should be checksum-verified');
+        assert.strictEqual(checked, 5, 'All 5 vendored files should be checksum-verified');
 
         // Also verify index.html CSP importmap SHA-256 stays synchronized with index.html's importmap
         const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf-8');

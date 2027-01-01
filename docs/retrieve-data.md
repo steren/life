@@ -18,7 +18,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
    * **Asynchronous Archives** (Withings, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
    * **Phone-Only Exports** (Google Timeline, Tesla) must be triggered from the user's mobile device and transferred to the computer.
 4. **Importing into Life**:
-   * **CLI (Built-in Provider Files / `.zip` Archives / Folders)**:
+   * **CLI (Built-in Provider Files / `.zip`, `.tar.gz` & `.tgz` Archives / Folders)**:
      ```bash
      node life.js import <db_path> <file_or_folder_path> --skip-unchanged --backup
      ```
@@ -38,7 +38,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
      # Or map existing third-party CSV column names without rewriting the file:
      node life.js import <db_path> amex.csv --table transactions --account "Amex" --source amex --map "Amount=_amount_major_inverted" --backup
      ```
-   * **Web UI**: Navigate to `#/import`, leave **Type** and **Provider** set to `(Auto-detect)`, check **Skip unchanged files**, and select the downloaded file(s), folder, or `.zip` archive — or copy cells directly from Google Sheets / CSV and press `Ctrl+V` / `⌘V` (or click **Paste Sheet / CSV…**) to map and import without downloading a file first.
+   * **Web UI**: Navigate to `#/import`, leave **Type** and **Provider** set to `(Auto-detect)`, check **Skip unchanged files**, and select the downloaded file(s), folder, or `.zip` / `.tar.gz` / `.tgz` archive — or copy cells directly from Google Sheets / CSV and press `Ctrl+V` / `⌘V` (or click **Paste Sheet / CSV…**) to map and import without downloading a file first.
 
 ## Quick Reference
 

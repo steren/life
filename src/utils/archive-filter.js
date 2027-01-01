@@ -1,4 +1,16 @@
-export const MAX_ARCHIVE_ENTRY_BYTES = 100 * 1024 * 1024; // 100 MB per single text file inside a .zip
+export const MAX_ARCHIVE_ENTRY_BYTES = 100 * 1024 * 1024; // 100 MB per single text file inside an archive
+
+export function isZipArchiveFilename(name) {
+    return /\.zip$/i.test(String(name || ''));
+}
+
+export function isTarArchiveFilename(name) {
+    return /(?:\.tar\.gz|\.tgz|\.tar)$/i.test(String(name || ''));
+}
+
+export function isArchiveFilename(name) {
+    return isZipArchiveFilename(name) || isTarArchiveFilename(name);
+}
 
 const BINARY_EXTENSIONS = new Set([
     '.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif', '.bmp', '.ico', '.svg',
