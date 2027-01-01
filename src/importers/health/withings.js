@@ -348,6 +348,7 @@ export class WithingsImporter extends BaseImporter {
             base === 'note.csv' ||
             base === 'signal.csv' ||
             base === 'other.csv' ||
+            /^aggregates_(?:steps|distance|calories_earned|calories_passive|elevation)\.csv$/i.test(base) ||
             resolveRawStreamKind(context)
         );
     }
@@ -709,7 +710,7 @@ export class WithingsImporter extends BaseImporter {
             const valStr = String(row.value ?? '').trim();
             if (mode === 'distance') {
                 const dist = parseOptionalFloat(valStr);
-                if (dist === null || dist < 0) return null;
+                if (dist === null || dist <= 0) return null;
                 return {
                     table: 'steps',
                     data: {
@@ -723,7 +724,7 @@ export class WithingsImporter extends BaseImporter {
             }
             if (mode === 'calories_earned') {
                 const kcal = parseOptionalFloat(valStr);
-                if (kcal === null || kcal < 0) return null;
+                if (kcal === null || kcal <= 0) return null;
                 return {
                     table: 'steps',
                     data: {
@@ -737,7 +738,7 @@ export class WithingsImporter extends BaseImporter {
             }
             if (mode === 'calories_passive') {
                 const kcal = parseOptionalFloat(valStr);
-                if (kcal === null || kcal < 0) return null;
+                if (kcal === null || kcal <= 0) return null;
                 return {
                     table: 'steps',
                     data: {
@@ -750,7 +751,7 @@ export class WithingsImporter extends BaseImporter {
             }
             if (mode === 'elevation') {
                 const elev = parseOptionalFloat(valStr);
-                if (elev === null || elev < 0) return null;
+                if (elev === null || elev <= 0) return null;
                 return {
                     table: 'steps',
                     data: {
@@ -763,7 +764,15 @@ export class WithingsImporter extends BaseImporter {
             }
 
             if (!/^\d+$/.test(valStr)) return null;
-            const count = parseInt(valStr, 10);
+            const parsedCount = parseInt(valStr, 10);
+            const count = parsedCount > 0 ? parsedCount : null;
+            const rawDist = parseOptionalFloat(row.distance);
+            const rawCalories = parseOptionalFloat(row.calories);
+            const distanceMeters = rawDist !== null && rawDist > 0 ? rawDist : null;
+            const caloriesKcal = rawCalories !== null && rawCalories > 0 ? rawCalories : null;
+            if (count === null && distanceMeters === null && caloriesKcal === null) {
+                return null;
+            }
 
             return {
                 table: 'steps',
@@ -771,8 +780,8 @@ export class WithingsImporter extends BaseImporter {
                     date,
                     count,
                     type: 'Daily Aggregate',
-                    distance_meters: parseOptionalFloat(row.distance),
-                    calories_kcal: parseOptionalFloat(row.calories)
+                    distance_meters: distanceMeters,
+                    calories_kcal: caloriesKcal
                 }
             };
         }

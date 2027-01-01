@@ -1930,9 +1930,39 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             continue;
         }
 
-        if (table === 'steps' && (out.count === undefined || out.count < 0)) {
-            recordRowError(rowIdx, `Missing or negative step count${buildRowSnippet(row)}`);
-            continue;
+        if (table === 'steps') {
+            if (out.count !== undefined && out.count < 0) {
+                recordRowError(rowIdx, `Missing or negative step count${buildRowSnippet(row)}`);
+                continue;
+            }
+            const countCol = activeEntries.find(([, k]) => k === 'count')?.[0];
+            const rawCountStr = countCol ? String(row[countCol] ?? '').trim() : '';
+            if (rawCountStr !== '' && out.count === undefined) {
+                recordRowError(rowIdx, `Missing or negative step count${buildRowSnippet(row)}`);
+                continue;
+            }
+            if (out.count === 0) {
+                out.count = null;
+            }
+            const hasOtherStepsMetric =
+                (out.distance_meters !== undefined && out.distance_meters > 0) ||
+                (out.calories_kcal !== undefined && out.calories_kcal > 0) ||
+                (out.passive_calories_kcal !== undefined && out.passive_calories_kcal > 0) ||
+                (out.elevation_meters !== undefined && out.elevation_meters > 0) ||
+                Boolean(out.note);
+            if (out.count === null) {
+                if (!hasOtherStepsMetric) {
+                    skippedEmpty++;
+                    continue;
+                }
+            } else if (out.count === undefined) {
+                if (hasOtherStepsMetric) {
+                    out.count = null;
+                } else {
+                    recordRowError(rowIdx, `Missing or negative step count${buildRowSnippet(row)}`);
+                    continue;
+                }
+            }
         }
 
         if (table === 'nutrition_servings' && !out.food_name) {
