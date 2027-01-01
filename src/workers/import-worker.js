@@ -163,6 +163,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
         self.postMessage({ id, type: 'queue-ready', totalFiles });
 
         let batchPromptedLocation = '';
+        const batchPromptedByFileLocation = new Map();
 
         for (let i = 0; i < totalFiles; i++) {
             const item = workQueue[i];
@@ -209,7 +210,14 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                     } else {
                         let fileOpts = importOpts;
                         if (DataImporter.parsedNeedsEnergyLocation(parsed, fileOpts)) {
-                            let chosenLoc = batchPromptedLocation;
+                            const fileLocations = DataImporter.extractParsedEnergyFileLocations(parsed);
+                            const detectedLocation = fileLocations[0] || '';
+                            let chosenLoc = '';
+                            if (fileLocations.length === 0) {
+                                chosenLoc = batchPromptedLocation;
+                            } else if (fileLocations.length === 1 && batchPromptedByFileLocation.has(detectedLocation)) {
+                                chosenLoc = batchPromptedByFileLocation.get(detectedLocation);
+                            }
                             if (!chosenLoc) {
                                 const requestId = `${id}-loc-${++locationRequestSeq}`;
                                 const knownLocations = DataImporter.listEnergyLocationsInDb();
@@ -222,6 +230,7 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                                         filename: item.name,
                                         importerName: parsed.importerName,
                                         importerSource: parsed.importerSource,
+                                        detectedLocation,
                                         knownLocations,
                                         remainingFiles: Math.max(0, totalFiles - i - 1)
                                     });
@@ -242,6 +251,9 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                                     chosenLoc = reply.location;
                                     if (reply.applyToRemaining) {
                                         batchPromptedLocation = chosenLoc;
+                                        if (detectedLocation) {
+                                            batchPromptedByFileLocation.set(detectedLocation, chosenLoc);
+                                        }
                                     }
                                 }
                             }

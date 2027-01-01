@@ -228,18 +228,26 @@ test('CLI Tool tests', async (t) => {
             '2025-11-02 07:00:00,24.1,0.0,0.0,34.2,1.8,11.5'
         ].join('\n'));
 
-        // PG&E with embedded Address preamble imports without --location
-        execFileSync('node', [cliPath, 'import', energyDb, pgePath], { encoding: 'utf8' });
+        // PG&E with embedded Address preamble must NOT directly import raw utility address on an empty DB
+        const pgeNoMatchFail = spawnSync('node', [cliPath, 'import', energyDb, pgePath], { encoding: 'utf8' });
+        assert.notStrictEqual(pgeNoMatchFail.status, 0);
+        assert.match(pgeNoMatchFail.stderr, /did not match any existing location/);
+        assert.match(pgeNoMatchFail.stderr, /Pass --location/);
+
+        // Importing PG&E with explicit --location stores the chosen location
+        execFileSync('node', [
+            cliPath, 'import', energyDb, pgePath, '--location', '2342 Hilo Ct, Mountain View'
+        ], { encoding: 'utf8' });
 
         // Non-TTY Tesla import without --location fails and lists the existing DB location
         const failRes = spawnSync('node', [cliPath, 'import', energyDb, teslaPath], { encoding: 'utf8' });
         assert.notStrictEqual(failRes.status, 0);
         assert.match(failRes.stderr, /Pass --location/);
-        assert.match(failRes.stderr, /2342 HILO CT, MOUNTAIN VIEW CA 940403863/);
+        assert.match(failRes.stderr, /2342 Hilo Ct, Mountain View/);
 
         // Passing --location merges Tesla cleanly onto the PG&E property
         execFileSync('node', [
-            cliPath, 'import', energyDb, teslaPath, '--location', '2342 HILO CT, MOUNTAIN VIEW CA 940403863'
+            cliPath, 'import', energyDb, teslaPath, '--location', '2342 Hilo Ct, Mountain View'
         ], { encoding: 'utf8' });
 
         const db = new DatabaseSync(energyDb);
@@ -247,10 +255,28 @@ test('CLI Tool tests', async (t) => {
         db.close();
 
         assert.strictEqual(rows.length, 2);
-        assert.strictEqual(rows[0].location, '2342 HILO CT, MOUNTAIN VIEW CA 940403863');
+        assert.strictEqual(rows[0].location, '2342 Hilo Ct, Mountain View');
         assert.strictEqual(rows[0].solar_kwh, 36.8);
         assert.strictEqual(rows[0].home_consumption_kwh, 26.8);
         assert.strictEqual(rows[0].grid_import_kwh, 0.4);
         assert.strictEqual(rows[0].source, 'pge,tesla');
+
+        // Prefix match via CLI: when Tesla is imported first with a shorter address prefix,
+        // subsequent PG&E import (with full ZIP+4 preamble and no --location) adopts the existing DB location without prompting
+        const energyDb2 = path.join(dir, 'energy_prefix.sqlite');
+        execFileSync('node', [
+            cliPath, 'import', energyDb2, teslaPath, '--location', '2342 Hilo Ct'
+        ], { encoding: 'utf8' });
+        execFileSync('node', [cliPath, 'import', energyDb2, pgePath], { encoding: 'utf8' });
+
+        const db2 = new DatabaseSync(energyDb2);
+        const rows2 = db2.prepare('SELECT location, solar_kwh, grid_import_kwh, source FROM electricity_hourly ORDER BY timestamp ASC').all();
+        db2.close();
+
+        assert.strictEqual(rows2.length, 2);
+        assert.strictEqual(rows2[0].location, '2342 Hilo Ct');
+        assert.strictEqual(rows2[0].solar_kwh, 36.8);
+        assert.strictEqual(rows2[0].grid_import_kwh, 0.4);
+        assert.strictEqual(rows2[0].source, 'pge,tesla');
     });
 });

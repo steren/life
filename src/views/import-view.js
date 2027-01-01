@@ -1498,16 +1498,23 @@ export class ImportView extends HTMLElement {
         filename = '',
         importerName = '',
         importerSource = '',
+        detectedLocation = '',
         knownLocations = [],
         remainingFiles = 0
     } = {}) {
         return new Promise((resolve) => {
             const { dir, base } = splitFilePath(filename || 'file');
             const providerLabel = formatProviderLabel(importerSource || importerName);
+            const fileLoc = DataImporter.normalizeEnergyLocation(detectedLocation);
             const cleanKnown = Array.isArray(knownLocations)
                 ? knownLocations.map(l => DataImporter.normalizeEnergyLocation(l)).filter(Boolean)
                 : [];
-            const defaultLoc = cleanKnown.length > 0 ? cleanKnown[0] : '';
+            const defaultLoc = (!fileLoc && cleanKnown.length > 0) ? cleanKnown[0] : '';
+            const descBodyHtml = fileLoc
+                ? (cleanKnown.length > 0
+                    ? `contains location <code>${escapeHtml(fileLoc)}</code>, which did not match any existing location. Select an existing property location or enter a new address so energy and water charts group it accurately.`
+                    : `contains location <code>${escapeHtml(fileLoc)}</code>. Enter the property address or location name to save it under so energy and water charts group it accurately.`)
+                : 'does not include a service address. Select an existing property location or enter a new address so energy and water charts group it accurately.';
 
             const dialog = document.createElement('dialog');
             dialog.className = 'import-location-dialog';
@@ -1520,7 +1527,7 @@ export class ImportView extends HTMLElement {
                     </div>
                     <p class="import-location-dialog-desc">
                         <strong>${escapeHtml(base)}</strong>${dir ? ` <span class="text-muted">(${escapeHtml(dir)})</span>` : ''}${providerLabel ? ` · <span class="import-provider-badge">${escapeHtml(providerLabel)}</span>` : ''}
-                        does not include a service address. Select an existing property location or enter a new address so energy and water charts group it accurately.
+                        ${descBodyHtml}
                     </p>
 
                     ${cleanKnown.length > 0 ? `
@@ -1529,7 +1536,7 @@ export class ImportView extends HTMLElement {
                             <div class="import-location-chips" role="group" aria-label="Existing property locations">
                                 ${cleanKnown.map((loc, idx) => `
                                     <button type="button"
-                                        class="import-location-chip${idx === 0 ? ' is-selected' : ''}"
+                                        class="import-location-chip${loc === defaultLoc ? ' is-selected' : ''}"
                                         data-loc-index="${idx}">${escapeHtml(loc)}</button>
                                 `).join('')}
                             </div>
@@ -1550,7 +1557,7 @@ export class ImportView extends HTMLElement {
                     ${remainingFiles > 0 ? `
                         <label class="checkbox-label import-location-apply-all">
                             <input type="checkbox" id="import-loc-apply-all-cb" checked>
-                            Use this location for other locationless energy/water files in this import
+                            Use this location for other matching or locationless energy/water files in this import
                         </label>
                     ` : ''}
 
@@ -2363,6 +2370,7 @@ export class ImportView extends HTMLElement {
                 totalFiles = filesToProcess.length;
                 let lastYieldTime = Date.now();
                 let fallbackPromptedLocation = '';
+                const fallbackPromptedByFileLocation = new Map();
 
                 for (let fileIdx = 0; fileIdx < filesToProcess.length; fileIdx++) {
                     const file = filesToProcess[fileIdx];
@@ -2413,13 +2421,21 @@ export class ImportView extends HTMLElement {
                             } else {
                                 let fileOpts = options;
                                 if (DataImporter.parsedNeedsEnergyLocation(parsed, fileOpts)) {
-                                    let chosenLoc = fallbackPromptedLocation;
+                                    const fileLocations = DataImporter.extractParsedEnergyFileLocations(parsed);
+                                    const detectedLocation = fileLocations[0] || '';
+                                    let chosenLoc = '';
+                                    if (fileLocations.length === 0) {
+                                        chosenLoc = fallbackPromptedLocation;
+                                    } else if (fileLocations.length === 1 && fallbackPromptedByFileLocation.has(detectedLocation)) {
+                                        chosenLoc = fallbackPromptedByFileLocation.get(detectedLocation);
+                                    }
                                     if (!chosenLoc) {
                                         flushUi();
                                         const reply = await this.promptForEnergyLocation({
                                             filename: file.name,
                                             importerName: parsed.importerName,
                                             importerSource: parsed.importerSource,
+                                            detectedLocation,
                                             knownLocations: DataImporter.listEnergyLocationsInDb(),
                                             remainingFiles: Math.max(0, totalFiles - fileIdx - 1)
                                         });
@@ -2439,6 +2455,9 @@ export class ImportView extends HTMLElement {
                                             chosenLoc = reply.location;
                                             if (reply.applyToRemaining) {
                                                 fallbackPromptedLocation = chosenLoc;
+                                                if (detectedLocation) {
+                                                    fallbackPromptedByFileLocation.set(detectedLocation, chosenLoc);
+                                                }
                                             }
                                         }
                                     }

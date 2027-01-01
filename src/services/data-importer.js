@@ -424,23 +424,143 @@ export class DataImporter {
         return String(raw).trim().replace(/\s+/g, ' ');
     }
 
-    /**
-     * Returns true when `parsed` produces rows in `electricity_hourly`, `gas_daily`, or `water_daily`
-     * that lack an embedded location and no explicit `options.location` / `customMapping.defaultLocation`
-     * has been supplied yet.
-     */
-    static parsedNeedsEnergyLocation(parsed, options = {}) {
-        if (!parsed || parsed.abortedResult || !parsed.itemsByTable) return false;
-        if (this.normalizeEnergyLocation(options.location)) return false;
-        if (this.normalizeEnergyLocation(options.customMapping?.defaultLocation)) return false;
+    static canonicalizeEnergyLocationKey(raw) {
+        if (raw === undefined || raw === null) return '';
+        return String(raw)
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .replace(/\b(\d{5})-(\d{4})\b/g, '$1$2')
+            .replace(/[’‘`',.;:#/\\-]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
 
+    /**
+     * Matches an embedded energy/water file location against existing database locations using
+     * case- and punctuation-insensitive prefix matching. If uniquely one existing location matches
+     * (either as a prefix of the file location or having the file location as a prefix), returns
+     * that existing database location; otherwise returns `null` so raw file locations are never
+     * imported directly without prompting.
+     */
+    static matchExistingEnergyLocation(rawLocation, existingLocations) {
+        const normalized = this.normalizeEnergyLocation(rawLocation);
+        if (!normalized || !Array.isArray(existingLocations) || existingLocations.length === 0) {
+            return null;
+        }
+        if (existingLocations.includes(normalized)) {
+            return normalized;
+        }
+
+        const fileKey = this.canonicalizeEnergyLocationKey(normalized);
+        if (!fileKey) return null;
+
+        const isPrefix = (shortKey, longKey) => {
+            if (!shortKey || !longKey || !longKey.startsWith(shortKey)) return false;
+            if (shortKey.length === longKey.length) return true;
+            const rest = longKey.slice(shortKey.length);
+            if (rest.startsWith(' ')) return true;
+            if (/\d$/.test(shortKey) || /^\d/.test(rest)) {
+                return /(?:^| )\d{5}$/.test(shortKey) && /^\d{4}(?: |$)/.test(rest);
+            }
+            return shortKey.includes(' ');
+        };
+
+        const exactMatches = [];
+        const prefixMatches = [];
+
+        for (const existing of existingLocations) {
+            const cleanExisting = this.normalizeEnergyLocation(existing);
+            if (!cleanExisting) continue;
+            const existingKey = this.canonicalizeEnergyLocationKey(cleanExisting);
+            if (!existingKey) continue;
+
+            if (existingKey === fileKey) {
+                exactMatches.push(cleanExisting);
+                prefixMatches.push(cleanExisting);
+                continue;
+            }
+
+            const matched = existingKey.length <= fileKey.length
+                ? isPrefix(existingKey, fileKey)
+                : isPrefix(fileKey, existingKey);
+            if (matched) {
+                prefixMatches.push(cleanExisting);
+            }
+        }
+
+        if (exactMatches.length === 1) {
+            return exactMatches[0];
+        }
+        if (prefixMatches.length === 1) {
+            return prefixMatches[0];
+        }
+        return null;
+    }
+
+    /**
+     * Extracts distinct normalized locations embedded in the parsed energy/water file itself
+     * (excluding any user-supplied `defaultLocation`).
+     */
+    static extractParsedEnergyFileLocations(parsed) {
+        if (!parsed || parsed.abortedResult || !parsed.itemsByTable) return [];
+        const seen = new Set();
+        const locs = [];
         for (const tbl of ENERGY_LOCATION_TABLES) {
             const list = parsed.itemsByTable[tbl];
             if (!Array.isArray(list) || list.length === 0) continue;
             for (const item of list) {
-                if (item && typeof item === 'object' && !this.normalizeEnergyLocation(item.location)) {
-                    return true;
+                if (!item || typeof item !== 'object' || item._fromDefaultLocation) continue;
+                const clean = this.normalizeEnergyLocation(item.location);
+                if (clean && !seen.has(clean)) {
+                    seen.add(clean);
+                    locs.push(clean);
                 }
+            }
+        }
+        return locs;
+    }
+
+    /**
+     * Returns true when `parsed` produces rows in `electricity_hourly`, `gas_daily`, or `water_daily`
+     * without an explicit `options.location` / `customMapping.defaultLocation`, unless every row has
+     * an embedded file location that uniquely prefix-matches an existing location in the database.
+     */
+    static parsedNeedsEnergyLocation(parsed, options = {}, scope = null) {
+        if (!parsed || parsed.abortedResult || !parsed.itemsByTable) return false;
+        if (this.normalizeEnergyLocation(options.location)) return false;
+        if (this.normalizeEnergyLocation(options.customMapping?.defaultLocation)) return false;
+
+        let hasEnergyRows = false;
+        for (const tbl of ENERGY_LOCATION_TABLES) {
+            if (Array.isArray(parsed.itemsByTable[tbl]) && parsed.itemsByTable[tbl].length > 0) {
+                hasEnergyRows = true;
+                break;
+            }
+        }
+        if (!hasEnergyRows) return false;
+
+        const existingLocations = Array.isArray(options.existingLocations)
+            ? options.existingLocations
+            : this.listEnergyLocationsInDb(scope);
+        if (existingLocations.length === 0) return true;
+
+        const checked = new Map();
+        for (const tbl of ENERGY_LOCATION_TABLES) {
+            const list = parsed.itemsByTable[tbl];
+            if (!Array.isArray(list) || list.length === 0) continue;
+            for (const item of list) {
+                if (!item || typeof item !== 'object') continue;
+                const loc = this.normalizeEnergyLocation(item.location);
+                if (!loc) return true;
+                let matched;
+                if (checked.has(loc)) {
+                    matched = checked.get(loc);
+                } else {
+                    matched = this.matchExistingEnergyLocation(loc, existingLocations);
+                    checked.set(loc, matched);
+                }
+                if (!matched) return true;
             }
         }
         return false;
@@ -1350,30 +1470,70 @@ export class DataImporter {
         const explicitLoc = this.normalizeEnergyLocation(
             options.location || options.customMapping?.defaultLocation
         );
+        const hasExplicitOverride = Boolean(this.normalizeEnergyLocation(options.location));
+
+        let existingLocations = null;
+        const resolvedFileLocs = new Map();
+        const resolveEmbeddedLocation = (loc) => {
+            if (resolvedFileLocs.has(loc)) {
+                return resolvedFileLocs.get(loc);
+            }
+            if (existingLocations === null) {
+                existingLocations = this.listEnergyLocationsInDb(scope);
+            }
+            const resolved = this.matchExistingEnergyLocation(loc, existingLocations);
+            resolvedFileLocs.set(loc, resolved);
+            return resolved;
+        };
 
         const seenLocations = new Set();
         const energyLocations = [];
         let missingLocation = false;
+        const resolvedPairs = [];
 
         for (const [, list] of energyEntries) {
             for (const item of list) {
+                const usedDefaultLoc = Boolean(item._fromDefaultLocation);
                 const currentLoc = this.normalizeEnergyLocation(item.location);
-                if (explicitLoc && (!options.customMapping || !currentLoc)) {
-                    item.location = explicitLoc;
+                let nextLoc = '';
+                if (hasExplicitOverride) {
+                    nextLoc = explicitLoc;
+                } else if (usedDefaultLoc && explicitLoc) {
+                    nextLoc = explicitLoc;
                 } else if (currentLoc) {
-                    item.location = currentLoc;
-                } else {
-                    delete item.location;
+                    const matchedLoc = resolveEmbeddedLocation(currentLoc);
+                    if (matchedLoc) {
+                        nextLoc = matchedLoc;
+                    } else if (explicitLoc) {
+                        nextLoc = explicitLoc;
+                    }
+                } else if (explicitLoc) {
+                    nextLoc = explicitLoc;
                 }
 
-                if (item.location) {
-                    if (!seenLocations.has(item.location)) {
-                        seenLocations.add(item.location);
-                        energyLocations.push(item.location);
-                    }
-                } else {
+                if (!nextLoc) {
                     missingLocation = true;
                 }
+                resolvedPairs.push([item, nextLoc]);
+            }
+        }
+
+        if (missingLocation && options.requireEnergyLocation) {
+            return { energyLocations: [], missingLocation: true };
+        }
+
+        for (const [item, nextLoc] of resolvedPairs) {
+            if ('_fromDefaultLocation' in item) {
+                delete item._fromDefaultLocation;
+            }
+            if (nextLoc) {
+                item.location = nextLoc;
+                if (!seenLocations.has(nextLoc)) {
+                    seenLocations.add(nextLoc);
+                    energyLocations.push(nextLoc);
+                }
+            } else {
+                delete item.location;
             }
         }
 

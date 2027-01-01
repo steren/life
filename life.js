@@ -29,9 +29,28 @@ import {
 } from './src/utils/cli-host.js';
 
 async function resolveCliEnergyLocation(host, parsed, displayLabel, sessionState, options = {}) {
-    if (sessionState && sessionState.promptedLocation) {
-        return { ok: true, location: sessionState.promptedLocation };
+    const fileLocations = DataImporter.extractParsedEnergyFileLocations(parsed);
+    const detectedLocation = fileLocations[0] || '';
+
+    if (sessionState) {
+        if (fileLocations.length === 0 && sessionState.promptedLocation) {
+            return { ok: true, location: sessionState.promptedLocation };
+        }
+        if (fileLocations.length === 1 && sessionState.promptedByFileLocation?.has(detectedLocation)) {
+            return { ok: true, location: sessionState.promptedByFileLocation.get(detectedLocation) };
+        }
     }
+
+    const rememberChoice = (chosen) => {
+        if (!sessionState) return;
+        sessionState.promptedLocation = chosen;
+        if (detectedLocation) {
+            if (!sessionState.promptedByFileLocation) {
+                sessionState.promptedByFileLocation = new Map();
+            }
+            sessionState.promptedByFileLocation.set(detectedLocation, chosen);
+        }
+    };
 
     const knownLocations = DataImporter.listEnergyLocationsInDb();
     const canPrompt = Boolean(
@@ -43,46 +62,61 @@ async function resolveCliEnergyLocation(host, parsed, displayLabel, sessionState
     );
 
     if (!canPrompt) {
-        console.error(
-            `Error: "${displayLabel}" (${parsed.importerName}) has no embedded location. Pass --location "<address or property name>".`
-        );
+        if (detectedLocation) {
+            console.error(
+                `Error: "${displayLabel}" (${parsed.importerName}) location "${detectedLocation}" did not match any existing location. Pass --location "<address or property name>".`
+            );
+        } else {
+            console.error(
+                `Error: "${displayLabel}" (${parsed.importerName}) has no embedded location. Pass --location "<address or property name>".`
+            );
+        }
         if (knownLocations.length > 0) {
             console.error(`  Existing locations in database: ${knownLocations.map(l => `"${l}"`).join(', ')}`);
         }
         return { ok: false };
     }
 
-    console.log(`\nLocation required for "${displayLabel}" (${parsed.importerName}):`);
+    if (detectedLocation) {
+        console.log(`\nLocation required for "${displayLabel}" (${parsed.importerName}) [file location: "${detectedLocation}"]:`);
+    } else {
+        console.log(`\nLocation required for "${displayLabel}" (${parsed.importerName}):`);
+    }
     if (knownLocations.length > 0) {
         for (let i = 0; i < knownLocations.length; i++) {
             console.log(`  [${i + 1}] ${knownLocations[i]}`);
         }
         const rangeHint = knownLocations.length > 1 ? `1-${knownLocations.length}` : '1';
+        const promptLabel = detectedLocation
+            ? `Select [${rangeHint}] or type a new location: `
+            : `Select [${rangeHint}] (Enter for [1]) or type a new location: `;
         for (let attempt = 0; attempt < 3; attempt++) {
-            const ans = await host.promptLine(
-                `Select [${rangeHint}] (Enter for [1]) or type a new location: `
-            );
+            const ans = await host.promptLine(promptLabel);
             if (ans === null) {
                 console.error('Error: Import cancelled (no location provided).');
                 return { ok: false };
             }
             const trimmed = DataImporter.normalizeEnergyLocation(ans);
             if (!trimmed) {
-                const chosen = knownLocations[0];
-                if (sessionState) sessionState.promptedLocation = chosen;
-                return { ok: true, location: chosen };
+                if (!detectedLocation) {
+                    const chosen = knownLocations[0];
+                    rememberChoice(chosen);
+                    return { ok: true, location: chosen };
+                }
+                console.warn(`  Enter ${rangeHint} to pick an existing location or type a new location name.`);
+                continue;
             }
             if (/^\d+$/.test(trimmed)) {
                 const idx = Number.parseInt(trimmed, 10) - 1;
                 if (idx >= 0 && idx < knownLocations.length) {
                     const chosen = knownLocations[idx];
-                    if (sessionState) sessionState.promptedLocation = chosen;
+                    rememberChoice(chosen);
                     return { ok: true, location: chosen };
                 }
                 console.warn(`  Invalid selection "${trimmed}". Enter ${rangeHint} or type a location name.`);
                 continue;
             }
-            if (sessionState) sessionState.promptedLocation = trimmed;
+            rememberChoice(trimmed);
             return { ok: true, location: trimmed };
         }
         console.error('Error: No valid location selected.');
@@ -97,7 +131,7 @@ async function resolveCliEnergyLocation(host, parsed, displayLabel, sessionState
         }
         const trimmed = DataImporter.normalizeEnergyLocation(ans);
         if (trimmed) {
-            if (sessionState) sessionState.promptedLocation = trimmed;
+            rememberChoice(trimmed);
             return { ok: true, location: trimmed };
         }
         console.warn('  Location cannot be empty.');

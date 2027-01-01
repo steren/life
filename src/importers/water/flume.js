@@ -65,7 +65,12 @@ export class FlumeImporter extends BaseImporter {
                     for (const pRow of preamble) {
                         if (Array.isArray(pRow) && pRow.length >= 2 &&
                             /^(?:service\s+address|address|location|property|site(?:\s+name)?)$/i.test(String(pRow[0] ?? '').trim())) {
-                            const cand = String(pRow[1] ?? '').trim().replace(/\s+/g, ' ');
+                            const cand = pRow
+                                .slice(1)
+                                .map(c => String(c ?? '').trim())
+                                .filter(Boolean)
+                                .join(', ')
+                                .replace(/\s+/g, ' ');
                             if (cand) {
                                 location = cand;
                                 break;

@@ -23,7 +23,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **File Type**: CSV (including Green Button CSV exports with leading `Name`/`Address`/`Account Number` metadata preambles, or `.csv.gz`)
 *   **Detection**: Checks case-insensitively for `TYPE` and `DATE` plus usage/time columns (`START TIME`, `IMPORT (kWh)`, `EXPORT (kWh)`, `USAGE (kWh)`, `USAGE (therms)`, or `USAGE`).
 *   **Data Processed**:
-    *   Extracts `location` automatically from the Green Button CSV `Address` / `Service Address` preamble (or row `Location` / `Address` column; prompts for a location or accepts `--location` when absent).
+    *   Extracts any embedded `Address` / `Service Address` preamble (or row `Location` / `Address` column) and prefix-matches it against existing database energy locations: if uniquely one existing location matches, that existing location is reused automatically; otherwise (or when absent), Life prompts the user for a location (or requires `--location` in non-interactive CLI runs) and never imports raw utility location strings directly.
     *   **Electric usage**: Imports into `electricity_hourly` keyed by `(timestamp, location)` (automatically bucketing sub-hourly 15-minute intervals into 1-hour sums). Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd` and `NOTES` -> `note`.
     *   **Natural gas usage**: Imports into `gas_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`, with or without `START TIME`). Maps `USAGE (therms)` / `Usage` / `USAGE` to `usage_therms`, `COST` / `Cost` to `cost_usd`, and `NOTES` -> `note`.
 

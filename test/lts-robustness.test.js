@@ -508,6 +508,28 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         const exportedWater = JSON.parse(decoder.decode(files.get('/virtual/out/water_daily.jsonl')).trim());
         assert.strictEqual(exportedWater.date, '2025-06-01');
         assert.strictEqual(exportedWater.location, '123 Virtual Ave');
+
+        // PG&E file whose embedded address prefix-matches '123 Virtual Ave' reuses it without prompting again,
+        // whereas a PG&E file for an unmatched address prompts interactively rather than importing raw file text
+        files.set('/virtual/pge_matching.csv', encoder.encode([
+            'Address,"123 VIRTUAL AVE, MOUNTAIN VIEW CA 940403863"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-06-01,10:00,10:59,0.50,0.00,$0.18,'
+        ].join('\n')));
+        const matchImportCode = await runCli(['import', '/virtual/life.sqlite', '/virtual/pge_matching.csv'], memoryHost);
+        assert.strictEqual(matchImportCode, 0);
+        assert.strictEqual(promptedCount, 1, 'Prefix-matched embedded address should reuse existing location without prompting');
+
+        files.set('/virtual/pge_other.csv', encoder.encode([
+            'Address,"999 UNMATCHED BLVD, TRUCKEE CA 96161"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-06-01,11:00,11:59,1.10,0.00,$0.40,'
+        ].join('\n')));
+        const unmatchedImportCode = await runCli(['import', '/virtual/life.sqlite', '/virtual/pge_other.csv'], memoryHost);
+        assert.strictEqual(unmatchedImportCode, 0);
+        assert.strictEqual(promptedCount, 2, 'Unmatched embedded address must prompt rather than importing raw file address');
     });
 
     it('skips real-world CSV metadata preambles, decompresses .gz streams, and decodes UTF-16LE / Windows-1252', async () => {

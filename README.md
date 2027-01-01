@@ -58,7 +58,7 @@ Options:
 - `--map <col=field,...>`: Override or bind CSV columns for `--table` imports (repeatable; pass `col=ignore` to skip a column).
 - `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
 - `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance imports (`transactions`, `balances`).
-- `--location <name>`: Property or service address for energy & water imports (`electricity_hourly`, `gas_daily`, `water_daily`; prompts interactively when the file has no embedded address and `--location` is omitted).
+- `--location <name>`: Property or service address for energy & water imports (`electricity_hourly`, `gas_daily`, `water_daily`; embedded file locations automatically reuse a uniquely prefix-matched existing database location, and otherwise prompt interactively or require `--location`).
 - `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
 - `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.

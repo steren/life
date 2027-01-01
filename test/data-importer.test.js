@@ -308,18 +308,24 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             'Electric usage,2025-09-01,12:00,12:59,0.20,3.70,$0.08,'
         ].join('\n');
 
-        // 1. parsedNeedsEnergyLocation flags locationless Tesla/Flume exports, but NOT PG&E with preamble
+        // 1. parsedNeedsEnergyLocation flags BOTH locationless exports AND exports whose embedded
+        //    location does not prefix-match any existing database location (never importing raw file locations)
         const parsedTesla = await DataImporter.parseAndMap('data', teslaFirstCsv);
         assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedTesla), true);
         assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedTesla, { location: '742 HILO AVE, PALO ALTO CA 94301' }), false);
 
         const parsedPge = await DataImporter.parseAndMap('pge_sept.csv', pgeWithPreamble);
-        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedPge), false);
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedPge), true);
+        assert.deepStrictEqual(DataImporter.extractParsedEnergyFileLocations(parsedPge), ['742 HILO AVE, PALO ALTO CA 94301']);
 
-        // requireEnergyLocation aborts cleanly when location is missing
+        // requireEnergyLocation aborts cleanly when location is missing or unmatched
         const rejected = await DataImporter.commitParsedImport('data', parsedTesla, { requireEnergyLocation: true });
         assert.strictEqual(rejected.reason, 'location_required');
         assert.strictEqual(rejected.success, 0);
+
+        const rejectedPge = await DataImporter.commitParsedImport('pge_sept.csv', parsedPge, { requireEnergyLocation: true });
+        assert.strictEqual(rejectedPge.reason, 'location_required');
+        assert.strictEqual(rejectedPge.success, 0);
 
         // 2. If an older database had unlocated (`location IS NULL`) Tesla rows, re-importing Tesla
         //    with the chosen location cleans up those orphaned rows and merges cleanly with PG&E
@@ -330,8 +336,10 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             2
         );
 
-        await DataImporter.import('pge_sept.csv', pgeWithPreamble);
+        await DataImporter.import('pge_sept.csv', pgeWithPreamble, { location: '742 HILO AVE, PALO ALTO CA 94301' });
         assert.deepStrictEqual(DataImporter.listEnergyLocationsInDb(), ['742 HILO AVE, PALO ALTO CA 94301']);
+        // Once an existing DB location prefix-matches, parsedNeedsEnergyLocation returns false
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedPge), false);
 
         // PG&E-only 11:00 hour stores NULL (not 0) for solar_kwh and home_consumption_kwh
         const elevenAmTs = new Date('2025-09-01T11:00:00').getTime();
@@ -373,7 +381,8 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(waterRows.length, 1);
         assert.strictEqual(waterRows[0].location, '742 HILO AVE, PALO ALTO CA 94301');
 
-        // 4. Second property at the exact same timestamp coexists cleanly without overwriting Property 1
+        // 4. Second property at the exact same timestamp requires explicit/prompted location (does not match Property 1)
+        //    and coexists cleanly without overwriting Property 1
         const cabinPge = [
             'Name,JANE DOE',
             'Address,"88 TAHOE CABIN RD, TRUCKEE CA 96161"',
@@ -381,7 +390,9 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
             'Electric usage,2025-09-01,12:00,12:59,1.80,0.00,$0.65,Cabin heater'
         ].join('\n');
-        await DataImporter.import('pge_cabin.csv', cabinPge);
+        const parsedCabin = await DataImporter.parseAndMap('pge_cabin.csv', cabinPge);
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedCabin), true);
+        await DataImporter.import('pge_cabin.csv', cabinPge, { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
 
         const locs = getEnergyLocations();
         assert.strictEqual(locs.length, 2);
@@ -637,5 +648,136 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(stepList[0].count, null);
 
         assert.strictEqual(tableHasPositive('steps', 'elevation_meters'), true);
+    });
+
+    await t.test('prefix-matches embedded energy file locations against existing database locations', async () => {
+        // 1. Unit checks for matchExistingEnergyLocation across directions, ZIP+4, punctuation, and ambiguity
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '2342 HILO CT, MOUNTAIN VIEW CA 940403863',
+                ['2342 Hilo Ct']
+            ),
+            '2342 Hilo Ct'
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '2342 HILO CT, MOUNTAIN VIEW CA 940403863',
+                ['2342 Hilo Ct, Mountain View, CA 94040']
+            ),
+            '2342 Hilo Ct, Mountain View, CA 94040'
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '2342 Hilo Ct, Mountain View, CA 94040',
+                ['2342 HILO CT, MOUNTAIN VIEW CA 940403863']
+            ),
+            '2342 HILO CT, MOUNTAIN VIEW CA 940403863'
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '123 MAIN STREET, PALO ALTO CA 94301',
+                ['123 Main St']
+            ),
+            '123 Main St'
+        );
+        // Must NOT split numbers (other than 5-digit ZIP vs 9-digit ZIP+4) or single-word labels,
+        // and must return null whenever no prefix matches (never falling back to raw file location)
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation('2342 HILO CT, MOUNTAIN VIEW CA 940403863', []),
+            null
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation('100 OAK ST APT 12', ['100 Oak St Apt 1']),
+            null
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation('100 OAK ST APT 1A', ['100 Oak St Apt 1']),
+            null
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation('HOMESTEAD RD, SUNNYVALE CA 94087', ['Home']),
+            null
+        );
+        // Ambiguous prefix matching (>1 existing match) returns null so caller prompts
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '100 Main St',
+                ['100 Main St Apt A', '100 Main St Apt B']
+            ),
+            null
+        );
+        assert.strictEqual(
+            DataImporter.matchExistingEnergyLocation(
+                '100 MAIN ST APT A, MOUNTAIN VIEW CA 94040',
+                ['100 Main St Apt A', '100 Main St Apt B']
+            ),
+            '100 Main St Apt A'
+        );
+
+        // Never directly imports embedded file location when no existing DB location matches
+        await dbService.connectBytes(null);
+        const pgeUnmatchedCsv = [
+            'Name,JANE DOE',
+            'Address,"2342 HILO CT, MOUNTAIN VIEW CA 940403863"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-10-01,12:00,12:59,0.10,3.50,$0.04,'
+        ].join('\n');
+        await DataImporter.import('pge_raw.csv', pgeUnmatchedCsv);
+        assert.deepStrictEqual(DataImporter.listEnergyLocationsInDb(), [], 'Raw file location must never be imported directly');
+        assert.strictEqual(dbService.query('SELECT location FROM electricity_hourly')[0].location, null);
+
+        // 2. End-to-end import: Tesla imported first with short user-entered location, followed by PG&E
+        //    electric & gas exports containing full 9-digit ZIP+4 service address preamble
+        await dbService.connectBytes(null);
+
+        const teslaCsv = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh)',
+            '2025-10-01 12:00:00,2.4,0.0,0.0,5.8'
+        ].join('\n');
+        await DataImporter.import('data', teslaCsv, { location: '2342 Hilo Ct, Mountain View, CA 94040' });
+
+        const pgeCombinedCsv = [
+            'Name,JANE DOE',
+            'Address,"2342 HILO CT, MOUNTAIN VIEW CA 940403863"',
+            'Account Number,8505089847',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-10-01,12:00,12:59,0.10,3.50,$0.04,',
+            'Natural gas usage,2025-10-01,00:00,23:59,1.45,,$3.62,'
+        ].join('\n');
+        const pgeRes = await DataImporter.import('pge_oct.csv', pgeCombinedCsv, { requireEnergyLocation: true });
+        assert.deepStrictEqual(pgeRes.energyLocations, ['2342 Hilo Ct, Mountain View, CA 94040']);
+        assert.deepStrictEqual(getEnergyLocations(), ['2342 Hilo Ct, Mountain View, CA 94040']);
+
+        const elecRows = dbService.query('SELECT * FROM electricity_hourly');
+        assert.strictEqual(elecRows.length, 1, 'PG&E should merge onto existing prefix-matched Tesla location');
+        assert.strictEqual(elecRows[0].location, '2342 Hilo Ct, Mountain View, CA 94040');
+        assert.strictEqual(elecRows[0].solar_kwh, 5.8);
+        assert.strictEqual(elecRows[0].grid_export_kwh, 3.5);
+        assert.strictEqual(elecRows[0].source, 'pge,tesla');
+
+        const gasRows = dbService.query('SELECT * FROM gas_daily');
+        assert.strictEqual(gasRows.length, 1);
+        assert.strictEqual(gasRows[0].location, '2342 Hilo Ct, Mountain View, CA 94040');
+
+        // 3. Reverse direction: DB has full address from confirmed import, incoming energy file has shorter prefix
+        await dbService.connectBytes(null);
+        await DataImporter.import('pge_oct.csv', pgeCombinedCsv, {
+            location: '2342 Hilo Ct, Mountain View, CA 94040',
+            requireEnergyLocation: true
+        });
+
+        const flumeWithShortLoc = [
+            'datetime,location,liters',
+            '2025-10-01 00:00:00,"2342 Hilo Ct",410.5'
+        ].join('\n');
+        const flumeRes = await DataImporter.import('flume_oct.csv', flumeWithShortLoc, { requireEnergyLocation: true });
+        assert.deepStrictEqual(flumeRes.energyLocations, ['2342 Hilo Ct, Mountain View, CA 94040']);
+        assert.deepStrictEqual(getEnergyLocations(), ['2342 Hilo Ct, Mountain View, CA 94040']);
+
+        const waterRows = dbService.query('SELECT * FROM water_daily');
+        assert.strictEqual(waterRows.length, 1);
+        assert.strictEqual(waterRows[0].location, '2342 Hilo Ct, Mountain View, CA 94040');
     });
 });

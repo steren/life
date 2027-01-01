@@ -1888,6 +1888,7 @@ export function mapCustomCsvRows(rows, mappingConfig) {
 
         if ((table === 'electricity_hourly' || table === 'gas_daily' || table === 'water_daily') && !out.location && defaultLocation) {
             out.location = defaultLocation;
+            out._fromDefaultLocation = true;
         }
 
         if (table === 'transactions' || table === 'balances') {
