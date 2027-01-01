@@ -31,5 +31,5 @@ Life stores personal data (Location, Calendar, Health, Finance, Energy, Music, S
 
 ## Developing Life & Adding a New Data Source
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture, tech stack, coding/database/theme conventions, and testing (`node --test`).
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before modifying code — it includes the [codebase map](CONTRIBUTING.md#codebase-map), [local UI & targeted test commands](CONTRIBUTING.md#running-locally--testing) (including `demo.sqlite`), coding/database/theme conventions, and [repo-wide CI invariants & data safety rules](CONTRIBUTING.md#repo-wide-invariants--data-safety).
 - Read and follow [.agents/skills/adding-a-new-data-type/SKILL.md](.agents/skills/adding-a-new-data-type/SKILL.md) when adding a new data source or importer.

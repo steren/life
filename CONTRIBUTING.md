@@ -4,21 +4,36 @@ This guide covers architecture, coding conventions, database design, and verific
 
 For step-by-step instructions on adding a new provider export format or importer, see [.agents/skills/adding-a-new-data-type/SKILL.md](.agents/skills/adding-a-new-data-type/SKILL.md).
 
+## Codebase Map
+
+*   **[index.html](index.html) & [app.js](app.js)** — No-build SPA shell, strict CSP + import map, hash router (`#/map`, `#/timeline`, `#/health`, `#/finance`, `#/energy`, `#/music`, `#/data`, `#/import`), global date range picker, theme/skin switching, and OPFS draft/file persistence.
+*   **[life.js](life.js) & [src/utils/cli-host.js](src/utils/cli-host.js)** — Zero-dependency cross-runtime CLI (`cli-host.js` is the *only* module allowed to access Node, Deno, or Bun host APIs).
+*   **[src/db.js](src/db.js)** — Single SQLite schema source of truth (`createSchema()`), `sql.js` WebAssembly wrapper, and schema version checks.
+*   **[src/services/data-importer.js](src/services/data-importer.js), [src/importers/](src/importers/), [src/utils/custom-csv-mapper.js](src/utils/custom-csv-mapper.js), [src/workers/import-worker.js](src/workers/import-worker.js)** — Content-sniffed format routing, provider parsers, generic `--table` / spreadsheet column mapper, and off-main-thread Web Worker import pipeline.
+*   **[src/services/data-repository.js](src/services/data-repository.js)** — All SQLite read, aggregation, pagination, search, and batch-rollback queries used by the UI.
+*   **[src/views/](src/views/) & [src/components/](src/components/)** — Custom Element views (extending [src/components/data-view/data-view.js](src/components/data-view/data-view.js)) and shared widgets ([src/components/chart-card/chart-card.js](src/components/chart-card/chart-card.js), [src/components/date-range-picker/date-range-picker.js](src/components/date-range-picker/date-range-picker.js), [src/components/global-search/global-search.js](src/components/global-search/global-search.js), [src/components/timeline-day.js](src/components/timeline-day.js)).
+*   **[app.css](app.css) & [themes/](themes/)** ([themes/cozy.css](themes/cozy.css), [themes/pixel.css](themes/pixel.css)) — Structural layout styles vs. theme token stylesheets.
+*   **[data-samples/](data-samples/), [create-demo-db/index.js](create-demo-db/index.js), & [demo.sqlite](demo.sqlite)** — Sanitized 2025 sample exports and the script (`npm run demo`) that builds `demo.sqlite`.
+
 ## Running Locally & Testing
 
-Serve the web UI locally with any static HTTP server (no build step):
+Serve the web UI locally with any static HTTP server (no build step), then open `http://localhost:8000` and click **Try Demo** to load [demo.sqlite](demo.sqlite) immediately for UI or DevTools inspection:
 
 ```bash
 npx -y serve -p 8000
 # or
-python -m http.server 8000
+python3 -m http.server 8000
 ```
 
-Run the test suite with Node.js (`>=20`):
+Run the full test suite with Node.js (`>=20`), or target an individual test file (tests live both under [test/](test/) for integration/invariants and co-located as `src/**/*.test.js` next to modules):
 
 ```bash
 node --test
+node --test test/search.test.js
+node --test src/importers/finance/amex.test.js
 ```
+
+To inspect records directly in `demo.sqlite` (or any `.sqlite` file) during debugging, query in read-only mode (`sqlite3 -readonly demo.sqlite "<SQL>"` or Node's built-in `node:sqlite` `DatabaseSync`), keeping in mind that `timestamp` columns are **Unix milliseconds**, whole-day tables use `date` (`'YYYY-MM-DD'`), and `_cents` columns store **integer minor units** scaled by `currency`.
 
 When modifying importers, date/timezone logic, sample data, or schema definitions, rebuild the demo database and run the full verification suite across negative, zero, and positive UTC offsets:
 
@@ -62,7 +77,7 @@ TZ=Asia/Tokyo node --test
 
 ### XSS Escaping & Strict CSP
 *   Always escape untrusted database or file strings interpolated into `innerHTML` using `escapeHtml` ([src/utils/html.js](src/utils/html.js)), or assign via `textContent`.
-*   Never add inline `onclick="..."` handlers or inline `<script>` tags ([index.html](index.html) enforces a strict `Content-Security-Policy`).
+*   Never add inline `onclick="..."` handlers or inline `<script>` tags ([index.html](index.html) enforces a strict `Content-Security-Policy`; if you modify `<script type="importmap">` in `index.html`, update its matching `'sha256-...'` hash in the CSP `<meta>` tag).
 
 ## Database, Dates & Parsing Conventions
 
@@ -88,6 +103,16 @@ TZ=Asia/Tokyo node --test
 
 *   **SQLite-Side Aggregation & Pagination**: Push aggregations (`GROUP BY`, `COUNT`, `SUM`), pagination (`LIMIT` / `OFFSET`), and spatial stride sampling into SQLite queries in [src/services/data-repository.js](src/services/data-repository.js) rather than loading multi-year tables into JavaScript arrays.
 *   **Views & Chart Downsampling**: Dashboard views under [src/views/](src/views/) extend `DataView` ([src/components/data-view/data-view.js](src/components/data-view/data-view.js)) and use `chart-card` ([src/components/chart-card/chart-card.js](src/components/chart-card/chart-card.js)), which automatically downsamples multi-year series (`hourly -> daily -> weekly -> monthly`).
+
+## Repo-Wide Invariants & Data Safety
+
+The test suite automatically enforces these cross-file invariants — check them before finishing changes:
+
+*   **Service Worker precache**: Any added, renamed, or removed browser `.js` file under `src/` must be updated in `PRECACHE_URLS` in [sw.js](sw.js) (enforced by [test/lts-robustness.test.js](test/lts-robustness.test.js)).
+*   **Schema lockstep**: Any table or column change in [src/db.js](src/db.js) must also update [docs/schema.md](docs/schema.md) ([test/schema-doc.test.js](test/schema-doc.test.js)), `CUSTOM_CSV_TABLES` in [src/utils/custom-csv-mapper.js](src/utils/custom-csv-mapper.js) ([test/custom-csv-mapper.test.js](test/custom-csv-mapper.test.js)), and regenerated [demo.sqlite](demo.sqlite) ([test/demo-db.test.js](test/demo-db.test.js)).
+*   **CSP & vendor checksums**: Changing `<script type="importmap">` in [index.html](index.html) requires updating its `sha256-...` CSP hash, and updating any file in `vendor/` requires updating its SHA-256 checksum in [vendor/VERSIONS.md](vendor/VERSIONS.md) ([test/lts-robustness.test.js](test/lts-robustness.test.js)).
+*   **Theme tokens & runtime isolation**: Zero hard-coded hex/`rgb()`/`hsl()` colors outside `themes/` ([test/theme.test.js](test/theme.test.js)), and zero `node:*` imports or `window`/`document` globals in shared `src/` modules.
+*   **Personal data safety**: Never commit personal `.sqlite`, `.bak`, or raw user export files (only sanitized 2025 fixtures belong in [data-samples/](data-samples/)), and always pass `--backup` when mutating a user's database via `life.js`.
 
 ## Documentation Reference
 
