@@ -159,35 +159,19 @@ export class HealthHeartView extends DataView {
 
         listEl.innerHTML = visible.map(item => {
             const when = formatLocalDateTime(item.timestamp, { omitMidnight: false }) || '';
-            let extra = {};
-            if (item.extra_json) {
-                try {
-                    extra = JSON.parse(item.extra_json) || {};
-                } catch {
-                    extra = {};
-                }
-            }
-            const prMs = item.ecg_pr_ms ?? extra.pr_ms;
-            const qrsMs = item.ecg_qrs_ms ?? extra.qrs_ms;
-            const qtMs = item.ecg_qt_ms ?? extra.qt_ms;
-            const qtcMs = item.ecg_qtc_ms ?? extra.qtc_ms;
-            const leads = item.ecg_leads || extra.ecg_leads;
-            const durationSec = item.ecg_duration_seconds ?? extra.ecg_duration_s;
-            const freqHz = item.ecg_frequency_hz ?? extra.ecg_frequency_hz;
-
             const details = [];
             if (item.heart_rate_bpm > 0) details.push(`${item.heart_rate_bpm} bpm`);
-            if (prMs > 0) details.push(`PR ${Math.round(prMs)} ms`);
-            if (qrsMs > 0) details.push(`QRS ${Math.round(qrsMs)} ms`);
-            if (qtMs > 0) details.push(`QT ${Math.round(qtMs)} ms`);
-            if (qtcMs > 0) details.push(`QTc ${Math.round(qtcMs)} ms`);
-            if (leads) details.push(String(leads));
-            if (durationSec > 0 && freqHz > 0) {
-                details.push(`${Math.round(durationSec)}s · ${Math.round(freqHz)} Hz`);
-            } else if (durationSec > 0) {
-                details.push(`${Math.round(durationSec)}s`);
+            if (item.ecg_pr_ms > 0) details.push(`PR ${Math.round(item.ecg_pr_ms)} ms`);
+            if (item.ecg_qrs_ms > 0) details.push(`QRS ${Math.round(item.ecg_qrs_ms)} ms`);
+            if (item.ecg_qt_ms > 0) details.push(`QT ${Math.round(item.ecg_qt_ms)} ms`);
+            if (item.ecg_qtc_ms > 0) details.push(`QTc ${Math.round(item.ecg_qtc_ms)} ms`);
+            if (item.ecg_leads) details.push(String(item.ecg_leads));
+            if (item.ecg_duration_seconds > 0 && item.ecg_frequency_hz > 0) {
+                details.push(`${Math.round(item.ecg_duration_seconds)}s · ${Math.round(item.ecg_frequency_hz)} Hz`);
+            } else if (item.ecg_duration_seconds > 0) {
+                details.push(`${Math.round(item.ecg_duration_seconds)}s`);
             }
-            const note = item.note || extra.doctor_assessment || '';
+            const note = item.note || '';
 
             return `
                 <li class="activity-item">

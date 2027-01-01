@@ -1068,7 +1068,6 @@ export class TimelineView extends DataView {
                     ecg_qrs_ms: row.ecg_qrs_ms,
                     ecg_qt_ms: row.ecg_qt_ms,
                     ecg_qtc_ms: row.ecg_qtc_ms,
-                    extra_json: row.extra_json,
                     note: row.note
                 });
             });

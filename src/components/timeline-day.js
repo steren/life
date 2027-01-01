@@ -197,20 +197,10 @@ export class TimelineDay extends HTMLElement {
 
         // ECG Checkups
         [...ecgEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(e => {
-            let extra = {};
-            if (e.extra_json) {
-                try {
-                    extra = JSON.parse(e.extra_json) || {};
-                } catch {
-                    extra = {};
-                }
-            }
-            const qtcMs = e.ecg_qtc_ms ?? extra.qtc_ms;
-            const leads = e.ecg_leads || extra.ecg_leads;
             const subParts = [];
             if (e.heart_rate_bpm > 0) subParts.push(`${e.heart_rate_bpm} bpm`);
-            if (qtcMs > 0) subParts.push(`QTc ${Math.round(qtcMs)} ms`);
-            if (leads) subParts.push(String(leads));
+            if (e.ecg_qtc_ms > 0) subParts.push(`QTc ${Math.round(e.ecg_qtc_ms)} ms`);
+            if (e.ecg_leads) subParts.push(String(e.ecg_leads));
             stats.push({
                 icon: 'heart',
                 label: 'ECG',
