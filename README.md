@@ -26,17 +26,9 @@ python -m http.server 8000
 
 Then open http://localhost:8000 in your browser.
 
-## Running Tests
-
-Run tests locally using Node.js:
-
-```bash
-node --test
-```
-
 ## CLI Tool
 
-The project includes a zero-dependency, runtime-agnostic CLI tool (`life.js`) powered by the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`) and standard Web APIs (`WebAssembly`, `Uint8Array`, `TextEncoder`/`TextDecoder`, `crypto.subtle`, `URL`, `Intl`) as the browser UI. Host filesystem and argument access is isolated in a thin cross-runtime adapter (`src/utils/cli-host.js`), allowing `life.js` to run on Node.js, Deno, or Bun with zero external packages.
+The project includes a zero-dependency CLI tool (`life.js`) that runs on Node.js, Deno, or Bun using the same WebAssembly SQLite engine as the browser UI.
 
 ### View Database Summary
 
@@ -94,36 +86,6 @@ node life.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + pl
 node life.js rollback <db_path> <batch_id>              # Undo an import batch by ID
 ```
 
-## Development
+## Contributing
 
-### Technology Stack
-*   **Vanilla JavaScript Only**: Do not use TypeScript. Use modern JavaScript (ESM imports, `await`, `fetch`...).
-*   **No Frameworks**: No Angular, React, Next.js, or other JS frameworks.
-*   **Web Standards**: Optimize for using standard web APIs. Utilize Web Components and Custom Elements where appropriate.
-
-### Dependencies & Build
-*   **No Build Step**: The app should run by serving `index.html` from a (local) web server.
-*   **Libraries**: Minimal library usage allowed only for charting, mapping, and database access.
-*   **Import Maps**: Use import maps to de-couple from library locations.
-
-### HTML Structure
-*   **Native Elements**: Prefer native HTML elements over custom ones (e.g., `<select>`, `<input type="date">`, `<input type="file">`).
-*   **Semantic HTML**: Use tags like `<main>`, `<nav>`, `<footer>`, `<header>`.
-
-### Styling
-*   **Pure CSS**: Use classes and plain CSS. No Tailwind or shadcn/ui.
-*   **Modern Features**: Use CSS variables, color functions, etc.
-*   **Clean Code**: Maintain reusable CSS and avoid presentational class names (e.g., no "centered").
-*   **Layout vs. theme**: `app.css` owns layout and structure and reads every colour, font, border, radius and shadow from a CSS variable. A theme in `themes/` (`cozy.css`, `pixel.css`) defines those variables, plus the few ornaments unique to it. New rules go in `app.css` with tokens; hard-coded colours or fonts outside a theme are a bug.
-*   **Themes**: The header sun/moon toggle switches light and dark mode using a two-state override model (toggling away from the OS preference stores `'light'` or `'dark'` in `localStorage` under `theme`; toggling back to match the OS clears `theme` so the page follows the system again), while the header gear opens the settings popover for choosing the visual theme (`cozy`, the default, or `pixel`, persisted as `skin`). Each theme covers both appearances via `[data-theme="dark"]`.
-
-### Database
-*   **Schema**: Expected tables and columns are documented in [docs/schema.md](docs/schema.md).
-*   **Denormalized Tables**: Prefer flat, self-contained data tables with human-readable values directly on each row (e.g., `account`, `location`) and **no references to other data tables** (only `import_batch_id` links rows to `import_batches` for rollback).
-*   **Naming Convention**: Numeric measurement and monetary columns must include their unit in the name (e.g., `energy_kwh`, `duration_minutes`, `distance_meters`, `amount_cents`, `cost_usd`).
-*   **Source & Uniqueness**: All tables must have a `source` column (`TEXT`) to identify the origin of the data (e.g., `'withings'`, `'pge'`), with `UNIQUE` indexes scoped by `(key, source)` so multiple providers can coexist safely.
-*   **Timestamps & Calendar Dates**: Point-in-time events use `timestamp` (`INTEGER`, Unix timestamp in milliseconds). Whole-day aggregate tables (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) use `date` (`TEXT`, ISO `'YYYY-MM-DD'`) so calendar days never shift across timezones.
-
-### Data Import
-*   **Retrieving Data**: Step-by-step instructions for agents and users to export data from each provider are documented in [docs/retrieve-data.md](docs/retrieve-data.md).
-*   **Importers**: Supported data importers and file formats are documented in [docs/importers.md](docs/importers.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture, coding and database conventions, and running tests, and [.agents/skills/adding-a-new-data-type/SKILL.md](.agents/skills/adding-a-new-data-type/SKILL.md) for adding a new data source.
