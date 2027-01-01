@@ -917,7 +917,7 @@ Usage:
   (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
 
 Import Options:
-  --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all 20 tables)
+  --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all tables)
   --source <slug>       Set provenance source tag for --table imports (defaults to filename slug)
   --map <col=field,...> Override CSV column-to-field mapping for --table (repeatable; use col=ignore to skip a column)
   --delimiter <char>    CSV delimiter for --table: auto (default), ",", ";", or "tab"

@@ -312,7 +312,7 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(solarRows[0].note, 'Sunny & clear\nZero clouds');
     });
 
-    it('covers every non-system SQLite column across all 20 user data tables in src/db.js', async () => {
+    it('covers every non-system SQLite column across all user data tables in src/db.js', async () => {
         const dbPath = makeTempDbPath('schema-coverage');
         await dbService.connectNode(dbPath);
 

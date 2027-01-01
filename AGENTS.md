@@ -7,7 +7,7 @@ Life stores personal data (Location, Calendar, Health, Finance, Energy, Music, S
 - **Inspect database & schema** (full table reference in [docs/schema.md](docs/schema.md)):
   ```bash
   node life.js summary <db_path>            # List tables and row counts
-  node life.js schema [table_name]          # List all 20 tables, or columns & unit helpers for one table
+  node life.js schema [table_name]          # List all tables, or columns & unit helpers for one table
   node life.js verify <db_path>             # Run SQLite integrity, foreign-key, and header checks
   ```
 - **Import provider exports** (see [docs/retrieve-data.md](docs/retrieve-data.md) to download user exports and [docs/importers.md](docs/importers.md) for supported formats):

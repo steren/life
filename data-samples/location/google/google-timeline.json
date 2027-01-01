@@ -17801,6 +17801,7 @@
         "LatLng": "37.7839803°, -122.4072421°",
         "accuracyMeters": 17,
         "altitudeMeters": 42,
+        "speedMetersPerSecond": 1.35,
         "source": "GPS",
         "timestamp": "2025-12-22T12:30:00.000-08:00"
       }
@@ -17810,6 +17811,7 @@
         "LatLng": "37.7837555°, -122.4085059°",
         "accuracyMeters": 12,
         "altitudeMeters": 18,
+        "speedMetersPerSecond": 4.8,
         "source": "GPS",
         "timestamp": "2025-12-27T12:30:00.000-08:00"
       }

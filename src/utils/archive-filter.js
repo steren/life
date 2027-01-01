@@ -31,7 +31,9 @@ const IGNORED_PROVIDER_ARCHIVE_BASENAMES = new Set([
     'orders.csv',
     'user_survey.csv',
     'health_assistant_conversations.csv',
-    'aggregates_manual_spo2.csv'
+    'aggregates_manual_spo2.csv',
+    // Google Takeout Location History deletion log metadata
+    'tombstones.csv'
 ]);
 
 const WITHINGS_RAW_STREAM_RE = /^raw_(?:apnea|bed|core_body_temperature|elevation|heart_rate_variability|hr|import|location|pause|spo2|swim|tracker)_.*\.csv$/i;

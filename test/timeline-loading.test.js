@@ -5,12 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { dbService } from '../src/db.js';
-import { getDaysWithData, getPlaceVisitsInRange, getTableColumns, getTimestampRangeData } from '../src/services/data-repository.js';
+import { getDaysWithData, getTravelsInRange, getVisitsInRange, getTableColumns, getTimestampRangeData } from '../src/services/data-repository.js';
 import { formatLocalDate, getDaysWindow, localNoonTs, toDayKey } from '../src/utils/day-range.js';
 
 const SOURCES = [
     { table: 'location' },
-    { table: 'place_visits' },
+    { table: 'visits' },
+    { table: 'travels' },
     { table: 'steps', where: 'count > 0' },
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking'" },
     { table: 'weight' },
@@ -75,9 +76,11 @@ test('getDaysWithData lists local calendar days holding data, most recent first'
     for (const day of days) {
         const { startTs: dayStart, endTs: dayEnd } = getDaysWindow([day], startTs, endTs);
         const rows = SOURCES.flatMap(({ table }) =>
-            table === 'place_visits'
-                ? getPlaceVisitsInRange(dayStart, dayEnd)
-                : getTimestampRangeData(table, dayStart, dayEnd)
+            table === 'visits'
+                ? getVisitsInRange(dayStart, dayEnd)
+                : (table === 'travels'
+                    ? getTravelsInRange(dayStart, dayEnd)
+                    : getTimestampRangeData(table, dayStart, dayEnd))
         );
         assert.ok(rows.length > 0, `day ${day} should hold at least one row`);
     }
@@ -92,7 +95,7 @@ test('reading days in batches covers every single-instant row exactly once', asy
     assert.ok(days.length > DAYS_PER_CHUNK, 'demo database should span several batches');
 
     for (const { table } of SOURCES) {
-        if (table === 'place_visits') continue;
+        if (table === 'visits' || table === 'travels') continue;
 
         const expected = getTimestampRangeData(table, startTs, endTs)
             .filter(row => daysWithData.has(toDayKey(row.timestamp)));

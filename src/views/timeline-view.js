@@ -30,7 +30,8 @@ import {
 // Tables feeding the timeline, with the condition qualifying a row as an event.
 const TIMELINE_SOURCES = [
     { table: 'location' },
-    { table: 'place_visits' },
+    { table: 'visits' },
+    { table: 'travels' },
     { table: 'steps', where: 'count > 0' },
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking' AND type != 'Daily Aggregate'" },
     { table: 'weight' },
@@ -988,17 +989,17 @@ export class TimelineView extends DataView {
             flushPendingTail();
         } catch (e) { console.warn('Location fetch failed', e); }
 
-        // 1b. Fetch Place Visits (expanding multi-day stays across every overlapped day)
+        // 1b. Fetch Visits (expanding multi-day stays across every overlapped day)
         try {
-            dataRepository.getPlaceVisitsInRange(startTs, endTs, 'DESC').forEach(visit => {
-                const overlappedDays = dataRepository.expandPlaceVisitDays(visit, startTs, endTs);
+            dataRepository.getVisitsInRange(startTs, endTs, 'DESC').forEach(visit => {
+                const overlappedDays = dataRepository.expandVisitDays(visit, startTs, endTs);
                 overlappedDays.forEach(dayKey => {
                     if (!chunkDaySet.has(dayKey)) return;
                     events.push({
                         timestamp: visit.timestamp,
                         end_timestamp: visit.end_timestamp,
                         dayKey,
-                        type: 'place_visit',
+                        type: 'visit',
                         lat: visit.lat,
                         lng: visit.lng,
                         name: visit.name,
@@ -1009,7 +1010,33 @@ export class TimelineView extends DataView {
                     });
                 });
             });
-        } catch (e) { console.warn('Place visits fetch failed', e); }
+        } catch (e) { console.warn('Visits fetch failed', e); }
+
+        // 1c. Fetch Travels (movement & transit intervals between visits)
+        try {
+            dataRepository.getTravelsInRange(startTs, endTs, 'DESC').forEach(tr => {
+                const overlappedDays = dataRepository.expandVisitDays(tr, startTs, endTs);
+                overlappedDays.forEach(dayKey => {
+                    if (!chunkDaySet.has(dayKey)) return;
+                    events.push({
+                        timestamp: tr.timestamp,
+                        end_timestamp: tr.end_timestamp,
+                        dayKey,
+                        type: 'travel',
+                        activity_type: tr.activity_type,
+                        distance_meters: tr.distance_meters,
+                        start_lat: tr.start_lat,
+                        start_lng: tr.start_lng,
+                        end_lat: tr.end_lat,
+                        end_lng: tr.end_lng,
+                        transit_line: tr.transit_line,
+                        from_stop: tr.from_stop,
+                        to_stop: tr.to_stop,
+                        note: tr.note
+                    });
+                });
+            });
+        } catch (e) { console.warn('Travels fetch failed', e); }
 
         // 2. Fetch Activities (Steps)
         try {

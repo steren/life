@@ -291,8 +291,8 @@ describe('Streaming TAR / TAR.GZ / TGZ Archive Support', () => {
         assert.strictEqual(code1, 0);
 
         await dbService.connectNode(dbPath1, { skipSchemaInit: true });
-        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM place_visits')[0].c, 1);
-        assert.strictEqual(dbService.query('SELECT name FROM place_visits')[0].name, 'Ferry Building');
+        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM visits')[0].c, 1);
+        assert.strictEqual(dbService.query('SELECT name FROM visits')[0].name, 'Ferry Building');
         assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM water_daily')[0].c, 2);
         dbService.close();
 
@@ -304,7 +304,7 @@ describe('Streaming TAR / TAR.GZ / TGZ Archive Support', () => {
         assert.strictEqual(code2, 0);
 
         await dbService.connectNode(dbPath2, { skipSchemaInit: true });
-        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM place_visits')[0].c, 1);
+        assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM visits')[0].c, 1);
         assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM water_daily')[0].c, 2);
         // Only 2 batches committed (second identical archive's files skipped via SHA-256)
         assert.strictEqual(dbService.query('SELECT COUNT(*) AS c FROM import_batches')[0].c, 2);

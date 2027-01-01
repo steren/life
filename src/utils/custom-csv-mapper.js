@@ -490,17 +490,18 @@ export const CUSTOM_CSV_TABLES = [
 
     // --- Location & Calendar ---
     {
-        table: 'place_visits',
-        label: 'Location — Place Visits',
+        table: 'visits',
+        label: 'Location — Visits',
         group: 'Location & Calendar',
         category: 'location',
         timeMode: 'timestamp',
         overflowCol: null,
-        keywords: ['place', 'venue', 'address', 'checkin', 'check-in', 'visit'],
+        keywords: ['place', 'venue', 'address', 'checkin', 'check-in', 'visit', 'visits'],
         fields: [
             { key: 'timestamp', label: 'Arrival / Start Timestamp', type: 'datetime', required: true, aliases: ['start', 'arrival', 'date', 'datetime', 'timestamp'] },
             { key: '_time_of_day', label: 'Time (combines with Date)', type: 'time', aliases: ['time', 'start time'] },
             { key: 'end_timestamp', label: 'Departure / End Timestamp', type: 'datetime', aliases: ['end', 'departure', 'end time'] },
+            { key: '_duration_minutes', label: 'Duration (minutes → End Time)', type: 'decimal', aliases: ['duration (min)', 'duration', 'minutes'] },
             { key: 'name', label: 'Place Name', type: 'text', aliases: ['name', 'place', 'place name', 'venue', 'title'] },
             { key: 'address', label: 'Address', type: 'text', aliases: ['address', 'street', 'formatted address', 'location'] },
             { key: 'lat', label: 'Latitude', type: 'decimal', required: true, aliases: ['lat', 'latitude'] },
@@ -512,19 +513,51 @@ export const CUSTOM_CSV_TABLES = [
         ]
     },
     {
+        table: 'travels',
+        label: 'Location — Travels & Transit',
+        group: 'Location & Calendar',
+        category: 'location',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['travel', 'travels', 'transit', 'flight', 'train', 'commute', 'journey', 'from stop', 'to stop', 'transit line'],
+        fields: [
+            { key: 'timestamp', label: 'Departure / Start Timestamp', type: 'datetime', required: true, aliases: ['start', 'departure', 'start time', 'date', 'datetime', 'timestamp'] },
+            { key: '_time_of_day', label: 'Start Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'end_timestamp', label: 'Arrival / End Timestamp', type: 'datetime', aliases: ['end', 'arrival', 'end time'] },
+            { key: '_duration_minutes', label: 'Duration (minutes → End Time)', type: 'decimal', aliases: ['duration (min)', 'duration (minutes)', 'duration', 'minutes'] },
+            { key: '_duration_seconds', label: 'Duration (seconds → End Time)', type: 'decimal', aliases: ['duration (s)', 'duration (sec)'] },
+            { key: 'activity_type', label: 'Travel Mode (e.g. FLYING, IN_TRAIN, CYCLING)', type: 'text', aliases: ['activity type', 'mode', 'travel mode', 'type', 'transport'] },
+            { key: 'distance_meters', label: 'Distance (meters)', type: 'decimal', aliases: ['distance (m)', 'distance meters', 'meters', 'distance'] },
+            { key: '_distance_km', label: 'Distance (km → meters)', type: 'decimal', aliases: ['distance (km)', 'km', 'kilometers'] },
+            { key: '_distance_miles', label: 'Distance (miles → meters)', type: 'decimal', aliases: ['distance (mi)', 'distance (miles)', 'miles'] },
+            { key: 'start_lat', label: 'Origin Latitude', type: 'decimal', aliases: ['start lat', 'origin lat', 'from lat', 'start_lat'] },
+            { key: 'start_lng', label: 'Origin Longitude', type: 'decimal', aliases: ['start lng', 'start lon', 'origin lng', 'from lng', 'start_lng'] },
+            { key: 'end_lat', label: 'Destination Latitude', type: 'decimal', aliases: ['end lat', 'dest lat', 'to lat', 'end_lat'] },
+            { key: 'end_lng', label: 'Destination Longitude', type: 'decimal', aliases: ['end lng', 'end lon', 'dest lng', 'to lng', 'end_lng'] },
+            { key: 'transit_line', label: 'Transit Line', type: 'text', aliases: ['transit line', 'line', 'route', 'train', 'flight number'] },
+            { key: 'from_stop', label: 'From Stop / Origin Station', type: 'text', aliases: ['from stop', 'origin', 'from', 'departure stop', 'from station'] },
+            { key: 'to_stop', label: 'To Stop / Arrival Station', type: 'text', aliases: ['to stop', 'destination', 'to', 'arrival stop', 'to station'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
+    {
         table: 'location',
         label: 'Location — GPS Coordinates',
         group: 'Location & Calendar',
         category: 'location',
         timeMode: 'timestamp',
         overflowCol: null,
-        keywords: ['gps', 'latitude', 'longitude', 'altitude', 'accuracy', 'waypoint', 'trackpoint'],
+        keywords: ['gps', 'latitude', 'longitude', 'altitude', 'accuracy', 'waypoint', 'trackpoint', 'speed'],
         fields: [
             { key: 'timestamp', label: 'Timestamp', type: 'datetime', required: true, aliases: ['timestamp', 'datetime', 'date', 'time'] },
             { key: 'lat', label: 'Latitude', type: 'decimal', required: true, aliases: ['lat', 'latitude'] },
             { key: 'lng', label: 'Longitude', type: 'decimal', required: true, aliases: ['lng', 'lon', 'longitude'] },
             { key: 'altitude_meters', label: 'Altitude (meters)', type: 'decimal', aliases: ['altitude', 'altitude (m)', 'elevation', 'ele'] },
             { key: 'accuracy_meters', label: 'Accuracy (meters)', type: 'decimal', aliases: ['accuracy', 'accuracy (m)', 'hdop'] },
+            { key: 'speed_meters_per_second', label: 'Speed (m/s)', type: 'decimal', aliases: ['speed (m/s)', 'speed', 'velocity', 'speed_meters_per_second'] },
+            { key: '_speed_kmh', label: 'Speed (km/h → m/s)', type: 'decimal', aliases: ['speed (km/h)', 'km/h', 'kph'] },
+            { key: '_speed_mph', label: 'Speed (mph → m/s)', type: 'decimal', aliases: ['speed (mph)', 'mph'] },
             { key: 'activity_type', label: 'Travel / Activity Mode', type: 'text', aliases: ['activity', 'activity type', 'mode'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'name', 'label'] },
             SOURCE_FIELD
@@ -630,9 +663,18 @@ const TABLE_NAME_ALIASES = {
     balance: 'balances',
     account_balance: 'balances',
     account_balances: 'balances',
-    place: 'place_visits',
-    places: 'place_visits',
-    place_visit: 'place_visits',
+    place: 'visits',
+    places: 'visits',
+    visit: 'visits',
+    place_visit: 'visits',
+    place_visits: 'visits',
+    travel: 'travels',
+    travel_segment: 'travels',
+    travel_segments: 'travels',
+    journey: 'travels',
+    journeys: 'travels',
+    trip: 'travels',
+    trips: 'travels',
     locations: 'location',
     gps: 'location',
     calendar: 'calendar_events',
@@ -1149,7 +1191,7 @@ export function suggestColumnMapping(tableName, columnAnalyses, { preserveExtra 
 }
 
 /**
- * Scores all 20 target tables against the CSV's headers, sample values, filename,
+ * Scores all target tables against the CSV's headers, sample values, filename,
  * and optional user-selected `preferredType` category, returning the best table and ranked list.
  */
 export function detectBestTargetTable(columnAnalyses, { filename = '', preferredType = '' } = {}) {
@@ -1711,6 +1753,16 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                     if (!Number.isNaN(n) && n >= 0) out.distance_meters = Math.round(n * METERS_PER_MILE);
                     continue;
                 }
+                case '_speed_kmh': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.speed_meters_per_second = Math.round((n / 3.6) * 100) / 100;
+                    continue;
+                }
+                case '_speed_mph': {
+                    const n = parseFlexibleNumber(strVal);
+                    if (!Number.isNaN(n) && n >= 0) out.speed_meters_per_second = Math.round(n * 0.44704 * 100) / 100;
+                    continue;
+                }
                 case '_duration_minutes': {
                     const n = parseFlexibleNumber(strVal);
                     if (!Number.isNaN(n) && n >= 0) durationMinutesHelper = n;
@@ -1799,7 +1851,7 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             out.fat_mass_kg = Math.round((out.weight_kg * fatPctVal / 100) * 100) / 100;
         }
 
-        if (table === 'activities' || table === 'calendar_events') {
+        if (table === 'activities' || table === 'calendar_events' || table === 'travels' || table === 'visits') {
             if (!out.end_timestamp && out.timestamp) {
                 if (durationMinutesHelper !== null) {
                     out.end_timestamp = out.timestamp + Math.round(durationMinutesHelper * 60000);
@@ -1913,10 +1965,24 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             }
         }
 
-        if ((table === 'location' || table === 'place_visits') &&
+        if ((table === 'location' || table === 'visits') &&
             (out.lat === undefined || out.lng === undefined || out.lat < -90 || out.lat > 90 || out.lng < -180 || out.lng > 180)) {
             recordRowError(rowIdx, `Missing or out-of-range coordinates (lat=${out.lat ?? 'empty'}, lng=${out.lng ?? 'empty'})${buildRowSnippet(row)}`);
             continue;
+        }
+
+        if (table === 'travels') {
+            if (out.distance_meters !== undefined && out.distance_meters < 0) {
+                out.distance_meters = Math.abs(out.distance_meters);
+            }
+            const badCoord = (latKey, lngKey) => (
+                (out[latKey] !== undefined && (out[latKey] < -90 || out[latKey] > 90)) ||
+                (out[lngKey] !== undefined && (out[lngKey] < -180 || out[lngKey] > 180))
+            );
+            if (badCoord('start_lat', 'start_lng') || badCoord('end_lat', 'end_lng')) {
+                recordRowError(rowIdx, `Out-of-range travel coordinates${buildRowSnippet(row)}`);
+                continue;
+            }
         }
 
         if (table === 'weight' && !(out.weight_kg > 0)) {

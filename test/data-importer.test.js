@@ -146,7 +146,7 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(rows.length, 2, 'Different sources at the same timestamp coexist');
     });
 
-    await t.test('supports multi-day place_visits and recurring RRULE calendar expansion', async () => {
+    await t.test('supports multi-day visits and recurring RRULE calendar expansion', async () => {
         const startIso = new Date(2025, 6, 10, 15, 0, 0).toISOString();
         const endIso = new Date(2025, 6, 12, 10, 0, 0).toISOString();
         const timelineJson = JSON.stringify({
@@ -172,7 +172,7 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(visits[0].name, 'Mountain Lodge');
 
         const days = getDaysWithData(
-            [{ table: 'place_visits' }],
+            [{ table: 'visits' }],
             new Date(2025, 6, 9, 0, 0, 0).getTime(),
             new Date(2025, 6, 13, 23, 59, 59).getTime()
         );
@@ -401,46 +401,107 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         const waterFiltered = getEnergyDailySeries('water_daily', '2025-09-01', '2025-09-01', { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
         assert.strictEqual(waterFiltered.length, 0);
 
-        // 5. Google Timeline place_visits do NOT leak into energy locations when Tesla is imported without location
+        // 5. Google Timeline visits do NOT leak into energy locations when Tesla is imported without location
         await dbService.connectBytes(null);
         await DataImporter.import('takeout.json', JSON.stringify({
-            timelineObjects: [{
-                placeVisit: {
-                    location: {
-                        latitudeE7: 374419000,
-                        longitudeE7: -1221430000,
-                        placeId: 'ChIJ_HOME_123',
-                        name: 'Home Base',
-                        address: '500 UNIVERSITY AVE, PALO ALTO CA',
-                        semanticType: 'TYPE_HOME'
-                    },
-                    duration: { startTimestamp: '2025-08-01T00:00:00Z', endTimestamp: '2025-08-01T08:00:00Z' }
+            timelineObjects: [
+                {
+                    placeVisit: {
+                        location: {
+                            latitudeE7: 374419000,
+                            longitudeE7: -1221430000,
+                            placeId: 'ChIJ_HOME_123',
+                            name: 'Home Base',
+                            address: '500 UNIVERSITY AVE, PALO ALTO CA',
+                            semanticType: 'TYPE_HOME'
+                        },
+                        duration: { startTimestamp: '2025-08-01T00:00:00.554Z', endTimestamp: '2025-08-01T08:00:00.121Z' }
+                    }
+                },
+                {
+                    activitySegment: {
+                        duration: { startTimestamp: '2025-08-01T08:00:00.888Z', endTimestamp: '2025-08-01T08:25:00.432Z' },
+                        distance: 4200,
+                        activities: [{ activityType: 'IN_VEHICLE', probability: 90 }],
+                        transitPath: {
+                            name: 'Caltrain',
+                            transitStops: [
+                                { latitudeE7: 374430000, longitudeE7: -1221650000, placeId: 'ChIJPaloAltoCaltrain', name: 'Palo Alto Station', address: 'Palo Alto, CA' },
+                                { latitudeE7: 373940000, longitudeE7: -1220760000, placeId: 'ChIJMtnViewCaltrain', name: 'Mountain View Station', address: 'Mountain View, CA' }
+                            ]
+                        }
+                    }
                 }
-            }]
+            ]
         }));
         await DataImporter.import('tesla_only.csv', teslaFirstCsv);
         const unlocatedElec = dbService.query('SELECT location FROM electricity_hourly');
         assert.strictEqual(unlocatedElec[0].location, null);
 
-        // 6. Cross-export place_id enrichment: newer on-device Timeline.json visit without name/address
-        //    inherits name & address from prior Google Takeout visit sharing placeId
+        // 6. Cross-export deduplication + place_id enrichment:
+        //    - Re-migrated 2025-08-01 visit & travel with whole-second (.000) truncated timestamps and shifted centroid
+        //      merge into the existing 2023 Takeout rows without duplicating!
+        //    - Newer 2025-12-20 visit to ChIJ_HOME_123 and ChIJMtnViewCaltrain (from transitStops catalog!) inherit name & address!
         await DataImporter.import('ondevice_timeline.json', JSON.stringify({
-            semanticSegments: [{
-                startTime: '2025-12-20T18:00:00-08:00',
-                endTime: '2025-12-21T08:00:00-08:00',
-                visit: {
-                    topCandidate: {
-                        placeId: 'ChIJ_HOME_123',
-                        semanticType: 'INFERRED_HOME',
-                        placeLocation: { latLng: '37.4419°, -122.1430°' }
+            semanticSegments: [
+                {
+                    startTime: '2025-08-01T00:00:00.000Z',
+                    endTime: '2025-08-01T08:00:00.000Z',
+                    visit: {
+                        topCandidate: {
+                            placeId: 'ChIJ_HOME_123',
+                            semanticType: 'INFERRED_HOME',
+                            placeLocation: { latLng: '37.4419120°, -122.1430150°' }
+                        }
+                    }
+                },
+                {
+                    startTime: '2025-08-01T08:00:00.000Z',
+                    endTime: '2025-08-01T08:25:00.000Z',
+                    activity: {
+                        distanceMeters: 4215,
+                        topCandidate: { type: 'IN_TRAIN', probability: 0.98 },
+                        start: { latLng: '37.4430°, -122.1650°' },
+                        end: { latLng: '37.3940°, -122.0760°' }
+                    }
+                },
+                {
+                    startTime: '2025-12-20T18:00:00-08:00',
+                    endTime: '2025-12-21T08:00:00-08:00',
+                    visit: {
+                        topCandidate: {
+                            placeId: 'ChIJ_HOME_123',
+                            semanticType: 'INFERRED_HOME',
+                            placeLocation: { latLng: '37.4419°, -122.1430°' }
+                        }
+                    }
+                },
+                {
+                    startTime: '2025-12-21T09:00:00-08:00',
+                    endTime: '2025-12-21T09:15:00-08:00',
+                    visit: {
+                        topCandidate: {
+                            placeId: 'ChIJMtnViewCaltrain',
+                            semanticType: 'SEARCHED_ADDRESS',
+                            placeLocation: { latLng: '37.3940°, -122.0760°' }
+                        }
                     }
                 }
-            }]
+            ]
         }));
-        const decVisit = dbService.query("SELECT * FROM place_visits WHERE semantic_type = 'INFERRED_HOME'");
-        assert.strictEqual(decVisit.length, 1);
-        assert.strictEqual(decVisit[0].name, 'Home Base');
-        assert.strictEqual(decVisit[0].address, '500 UNIVERSITY AVE, PALO ALTO CA');
+        const allVisits = dbService.query('SELECT * FROM visits ORDER BY timestamp ASC');
+        assert.strictEqual(allVisits.length, 3, 'Same-second .554Z and .000Z August visit must merge into 1 row, not 2');
+        assert.strictEqual(allVisits[0].name, 'Home Base');
+        assert.strictEqual(allVisits[0].semantic_type, 'TYPE_HOME');
+        assert.strictEqual(allVisits[1].name, 'Home Base');
+        assert.strictEqual(allVisits[1].address, '500 UNIVERSITY AVE, PALO ALTO CA');
+        assert.strictEqual(allVisits[2].name, 'Mountain View Station', 'Transit stop catalog backfills name onto later on-device visit');
+
+        const allTravels = dbService.query('SELECT * FROM travels');
+        assert.strictEqual(allTravels.length, 1, 'Same-second .888Z and .000Z August travel must merge into 1 row');
+        assert.strictEqual(allTravels[0].transit_line, 'Caltrain');
+        assert.strictEqual(allTravels[0].from_stop, 'Palo Alto Station');
+        assert.strictEqual(allTravels[0].activity_type, 'IN_TRAIN');
 
         // 6. Readable row error details on partial CSV failures + column-header sorting in getTablePage
         const partialCsv = [

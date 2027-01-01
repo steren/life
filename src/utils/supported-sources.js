@@ -9,7 +9,7 @@ export const SUPPORTED_SOURCE_GROUPS = [
     {
         category: 'Location & Calendar',
         sources: [
-            { name: 'Google Timeline', detail: 'GPS history & place visits (Timeline.json)' },
+            { name: 'Google Timeline', detail: 'GPS history, visits & travels (Timeline.json, Semantic Location History, Timeline Edits)' },
             { name: 'Google Calendar', detail: 'Events & recurring schedules (.ics / .zip)' }
         ]
     },

@@ -91,11 +91,16 @@ describe('Cross-archive, Timeline, Finance, and Data Explorer SQLite searches', 
         const july12 = localNoonTs('2025-07-12');
         const aug05 = localNoonTs('2025-08-05');
 
-        // 1. Multi-day place visit (July 10 -> July 12)
+        // 1. Multi-day place visit (July 10 -> July 12) + transit travel
         dbService.query(
-            `INSERT INTO place_visits (timestamp, end_timestamp, lat, lng, name, address, semantic_type, source, note)
+            `INSERT INTO visits (timestamp, end_timestamp, lat, lng, name, address, semantic_type, source, note)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [july10, july12, 35.6762, 139.6503, 'Shibuya Hotel', 'Tokyo, Japan', 'TYPE_HOTEL', 'google_timeline', 'Great rooftop view']
+            [july10, july12, 35.6762, 139.6503, 'Shibuya Hotel', 'Tokyo, Japan', 'TYPE_HOTEL', 'google-timeline', 'Great rooftop view']
+        );
+        dbService.query(
+            `INSERT INTO travels (timestamp, end_timestamp, activity_type, distance_meters, transit_line, from_stop, to_stop, source)
+             VALUES (?, ?, 'IN_TRAIN', 3100, 'Yamanote', 'Shinjuku', 'Harajuku', 'google-timeline')`,
+            [july11, july11 + 600000]
         );
 
         // 2. Recurring calendar event + single event
@@ -161,6 +166,11 @@ describe('Cross-archive, Timeline, Finance, and Data Explorer SQLite searches', 
         // Global search for "Tokyo" hits ALL 8 categories!
         const allRes = searchArchive('Tokyo');
         assert.strictEqual(allRes.countsByCategory.places, 1);
+
+        // Transit travel search hits `travels` under places category
+        const transitRes = searchArchive('Yamanote');
+        assert.strictEqual(transitRes.countsByCategory.places, 1);
+        assert.ok(transitRes.results[0].subtitle.includes('Shinjuku → Harajuku'));
         assert.strictEqual(allRes.countsByCategory.calendar, 1);
         assert.strictEqual(allRes.countsByCategory.finance, 2);
         assert.strictEqual(allRes.countsByCategory.health, 1);

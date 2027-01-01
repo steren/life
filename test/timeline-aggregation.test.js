@@ -29,7 +29,8 @@ import { parseLocalDate } from '../src/utils/day-range.js';
 
 const SOURCES = [
     { table: 'location' },
-    { table: 'place_visits' },
+    { table: 'visits' },
+    { table: 'travels' },
     { table: 'steps', where: 'count > 0' },
     { table: 'activities', where: "type IS NOT NULL AND type != 'Walking' AND type != 'Daily Aggregate'" },
     { table: 'weight' },

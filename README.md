@@ -53,7 +53,7 @@ node life.js import <db_path> <file_or_dir_or_-> [options]
 ```
 
 Options:
-- `--table <name>`: Import CSV/TSV directly into any of the 20 SQLite tables (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
+- `--table <name>`: Import CSV/TSV directly into any SQLite table (designed for AI agents and custom spreadsheets). Accepts both exact SQLite schema column names (run `node life.js schema [table_name]` or see [docs/schema.md](docs/schema.md)) and human spreadsheet headers with built-in unit conversions.
 - `--source <slug>`: Provenance `source` tag for `--table` imports (defaults to `<csv_name>_csv`).
 - `--map <col=field,...>`: Override or bind CSV columns for `--table` imports (repeatable; pass `col=ignore` to skip a column).
 - `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
@@ -79,7 +79,7 @@ CSV
 Additional schema inspection and long-term maintenance commands:
 
 ```bash
-node life.js schema [table_name]                        # List all 20 importable tables or columns for one table
+node life.js schema [table_name]                        # List all importable tables or columns for one table
 node life.js verify <db_path>                           # Integrity, foreign-key, and schema header check
 node life.js optimize <db_path>                         # Reclaim space and refresh stats (VACUUM + ANALYZE)
 node life.js export <db_path> <out_dir> [--format csv]  # Export schema.sql + plain-text JSONL or CSV per table

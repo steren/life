@@ -20,7 +20,7 @@ const DAILY_UNIQUE_TABLES = ['steps', 'nutrition_daily', 'gas_daily', 'water_dai
 const ENERGY_LOCATION_TABLES = new Set(['electricity_hourly', 'gas_daily', 'water_daily']);
 const MAX_ERROR_DETAILS = 25;
 const INSTANT_UNIQUE_TABLES = [
-    'location', 'place_visits', 'electricity_hourly',
+    'location', 'visits', 'travels', 'electricity_hourly',
     'weight', 'height', 'body_temperature', 'sleep', 'heart',
     'activities', 'balances'
 ];
@@ -719,6 +719,14 @@ export class DataImporter {
             if (activityEnrichmentPayloads) {
                 delete itemsByTable._activity_enrichments;
             }
+            const placeCatalogPayloads = itemsByTable._place_catalog || null;
+            if (placeCatalogPayloads) {
+                delete itemsByTable._place_catalog;
+            }
+            const timelineNotePayloads = itemsByTable._timeline_notes || null;
+            if (timelineNotePayloads) {
+                delete itemsByTable._timeline_notes;
+            }
 
             let totalCandidateRows = 0;
             for (const [tbl, list] of Object.entries(itemsByTable)) {
@@ -739,8 +747,26 @@ export class DataImporter {
                 const isInstantUnique = INSTANT_UNIQUE_TABLES.includes(table);
                 const isComplex = COMPLEX_KEY_TABLES.includes(table);
 
-                // Maps uniqueKey -> { id, note, source }
+                const isFuzzyIntervalTable = table === 'visits' || table === 'travels';
+                const buildSecKey = (row) => {
+                    const sSec = Math.floor(Number(row.timestamp) / 1000);
+                    const eSec = row.end_timestamp != null ? Math.floor(Number(row.end_timestamp) / 1000) : -1;
+                    return `${row.source ?? ''}|${sSec}|${eSec}`;
+                };
+
+                // Maps uniqueKey -> { id, note, source, ... }
                 const existingMap = new Map();
+                const existingBySecondMap = isFuzzyIntervalTable ? new Map() : null;
+                const registerSecondEntry = (entry) => {
+                    if (!existingBySecondMap) return;
+                    const sk = buildSecKey(entry);
+                    let bucket = existingBySecondMap.get(sk);
+                    if (!bucket) {
+                        bucket = [];
+                        existingBySecondMap.set(sk, bucket);
+                    }
+                    bucket.push(entry);
+                };
 
                 if (isDailyUnique) {
                     let minDate = null;
@@ -766,15 +792,29 @@ export class DataImporter {
                         }
                     }
                     if (minTime === Infinity) continue;
-                    const existingRecords = await this.findExistingBatch(table, minTime, maxTime);
+                    const padMs = isFuzzyIntervalTable ? 2000 : 0;
+                    const existingRecords = await this.findExistingBatch(table, minTime - padMs, maxTime + padMs);
                     for (const r of existingRecords) {
-                        existingMap.set(this.buildUniqueKey(table, r), {
+                        const meta = {
                             id: r.id,
+                            timestamp: r.timestamp,
+                            end_timestamp: r.end_timestamp ?? null,
+                            lat: r.lat ?? null,
+                            lng: r.lng ?? null,
+                            place_id: r.place_id ?? null,
+                            name: r.name ?? null,
+                            address: r.address ?? null,
+                            semantic_type: r.semantic_type ?? null,
+                            activity_type: r.activity_type ?? null,
                             note: r.note ?? null,
                             source: r.source ?? null,
                             extra_json: r.extra_json ?? null,
                             ecg_afib_result: r.ecg_afib_result ?? null
-                        });
+                        };
+                        existingMap.set(this.buildUniqueKey(table, r), meta);
+                        if (isFuzzyIntervalTable) {
+                            registerSecondEntry(meta);
+                        }
                     }
                 }
 
@@ -787,12 +827,19 @@ export class DataImporter {
 
                 // Pre-detect intra-file duplicate keys so we only read last_insert_rowid() when needed.
                 const duplicateKeys = new Set();
+                const duplicateSecKeys = isFuzzyIntervalTable ? new Set() : null;
                 if (!isComplex) {
                     const seenKeys = new Set();
+                    const seenSecKeys = isFuzzyIntervalTable ? new Set() : null;
                     for (const item of items) {
                         const uk = this.buildUniqueKey(table, item);
                         if (seenKeys.has(uk)) duplicateKeys.add(uk);
                         else seenKeys.add(uk);
+                        if (seenSecKeys) {
+                            const sk = buildSecKey(item);
+                            if (seenSecKeys.has(sk)) duplicateSecKeys.add(sk);
+                            else seenSecKeys.add(sk);
+                        }
                     }
                 } else {
                     const seenComplex = new Set();
@@ -884,24 +931,97 @@ export class DataImporter {
                         } else {
                             const uniqueKey = this.buildUniqueKey(table, data);
                             existingEntry = existingMap.get(uniqueKey) || null;
+                            let isFuzzyMatch = false;
+
+                            if (!existingEntry && existingBySecondMap) {
+                                const secBucket = existingBySecondMap.get(buildSecKey(data));
+                                if (secBucket) {
+                                    if (table === 'visits') {
+                                        existingEntry = secBucket.find(cand =>
+                                            (cand.place_id && data.place_id && cand.place_id === data.place_id) ||
+                                            (cand.lat != null && data.lat != null &&
+                                                Math.abs(cand.lat - data.lat) <= 0.002 &&
+                                                Math.abs(cand.lng - data.lng) <= 0.002)
+                                        ) || null;
+                                    } else if (table === 'travels') {
+                                        existingEntry = secBucket[0] || null;
+                                    }
+                                    if (existingEntry) {
+                                        isFuzzyMatch = true;
+                                    }
+                                }
+                            }
 
                             if (existingEntry) {
-                                await this.update(table, existingEntry.id, data, options, existingEntry, scope);
+                                let updateData = data;
+                                if (isFuzzyMatch) {
+                                    // Preserve existing row's unique-index timestamp/coord columns while merging richer fields
+                                    updateData = { ...data };
+                                    delete updateData.timestamp;
+                                    delete updateData.end_timestamp;
+                                    if (table === 'visits') {
+                                        delete updateData.lat;
+                                        delete updateData.lng;
+                                        if (existingEntry.name) delete updateData.name;
+                                        if (existingEntry.address) delete updateData.address;
+                                        if (existingEntry.place_id) delete updateData.place_id;
+                                        if (existingEntry.semantic_type && !/^INFERRED_/i.test(existingEntry.semantic_type)) {
+                                            delete updateData.semantic_type;
+                                        }
+                                    } else if (table === 'travels') {
+                                        const canUpgradeAct = (
+                                            (!existingEntry.activity_type ||
+                                                existingEntry.activity_type === 'IN_VEHICLE' ||
+                                                existingEntry.activity_type === 'IN_TRANSIT_VEHICLE') &&
+                                            data.activity_type &&
+                                            data.activity_type !== existingEntry.activity_type
+                                        );
+                                        if (canUpgradeAct) {
+                                            const targetKey = this.buildUniqueKey('travels', {
+                                                ...existingEntry,
+                                                activity_type: data.activity_type
+                                            });
+                                            if (existingMap.has(targetKey)) {
+                                                delete updateData.activity_type;
+                                            } else {
+                                                existingMap.delete(this.buildUniqueKey('travels', existingEntry));
+                                                existingEntry.activity_type = data.activity_type;
+                                                existingMap.set(targetKey, existingEntry);
+                                            }
+                                        } else {
+                                            delete updateData.activity_type;
+                                        }
+                                    }
+                                }
+                                await this.update(table, existingEntry.id, updateData, options, existingEntry, scope);
                                 if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             } else {
-                                const needId = duplicateKeys.has(uniqueKey);
+                                const needId = duplicateKeys.has(uniqueKey) || Boolean(duplicateSecKeys && duplicateSecKeys.has(buildSecKey(data)));
                                 const newId = await this.insert(table, data, scope, {
                                     needRowId: needId,
                                     checkNearbyOtherElectricity: hasOtherElectricitySourceInWindow
                                 });
                                 if (needId && newId) {
-                                    existingMap.set(uniqueKey, {
+                                    const newMeta = {
                                         id: newId,
+                                        timestamp: data.timestamp,
+                                        end_timestamp: data.end_timestamp ?? null,
+                                        lat: data.lat ?? null,
+                                        lng: data.lng ?? null,
+                                        place_id: data.place_id ?? null,
+                                        name: data.name ?? null,
+                                        address: data.address ?? null,
+                                        semantic_type: data.semantic_type ?? null,
+                                        activity_type: data.activity_type ?? null,
                                         note: data.note ?? null,
                                         source: data.source ?? null,
                                         extra_json: data.extra_json ?? null,
                                         ecg_afib_result: data.ecg_afib_result ?? null
-                                    });
+                                    };
+                                    existingMap.set(uniqueKey, newMeta);
+                                    if (isFuzzyIntervalTable) {
+                                        registerSecondEntry(newMeta);
+                                    }
                                 }
                                 if (table !== 'balances' || !hasCompanionTransactions) successCount++;
                             }
@@ -931,27 +1051,113 @@ export class DataImporter {
                 }
             }
 
-            if (itemsByTable['place_visits'] && itemsByTable['place_visits'].length > 0 && dbService.getTables().includes('place_visits')) {
-                scope.run(
-                    `UPDATE place_visits
-                     SET name = COALESCE(NULLIF(name, ''), (
-                             SELECT pv2.name FROM place_visits pv2
-                             WHERE pv2.place_id = place_visits.place_id AND pv2.name IS NOT NULL AND pv2.name != ''
-                             LIMIT 1
-                         )),
-                         address = COALESCE(NULLIF(address, ''), (
-                             SELECT pv2.address FROM place_visits pv2
-                             WHERE pv2.place_id = place_visits.place_id AND pv2.address IS NOT NULL AND pv2.address != ''
-                             LIMIT 1
-                         ))
-                     WHERE place_id IS NOT NULL
-                       AND (name IS NULL OR name = '' OR address IS NULL OR address = '')
-                       AND EXISTS (
-                           SELECT 1 FROM place_visits pv3
-                           WHERE pv3.place_id = place_visits.place_id
-                             AND ((pv3.name IS NOT NULL AND pv3.name != '') OR (pv3.address IS NOT NULL AND pv3.address != ''))
-                       )`
-                );
+            if (dbService.getTables().includes('visits')) {
+                if (placeCatalogPayloads && placeCatalogPayloads.length > 0) {
+                    const catalogById = new Map();
+                    for (const entry of placeCatalogPayloads) {
+                        if (!entry || !entry.place_id) continue;
+                        const prev = catalogById.get(entry.place_id) || { name: null, address: null };
+                        if (!prev.name && entry.name) prev.name = entry.name;
+                        if (!prev.address && entry.address) prev.address = entry.address;
+                        catalogById.set(entry.place_id, prev);
+                    }
+                    if (catalogById.size > 0) {
+                        const missingRows = scope.queryAll(
+                            "SELECT DISTINCT place_id FROM visits WHERE place_id IS NOT NULL AND (name IS NULL OR name = '' OR address IS NULL OR address = '')"
+                        );
+                        for (const row of missingRows) {
+                            const cat = catalogById.get(row.place_id);
+                            if (cat && (cat.name || cat.address)) {
+                                scope.run(
+                                    `UPDATE visits
+                                     SET name = COALESCE(NULLIF(name, ''), ?),
+                                         address = COALESCE(NULLIF(address, ''), ?)
+                                     WHERE place_id = ?
+                                       AND (name IS NULL OR name = '' OR address IS NULL OR address = '')`,
+                                    [cat.name || null, cat.address || null, row.place_id]
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if (itemsByTable['visits'] && itemsByTable['visits'].length > 0) {
+                    scope.run(
+                        `UPDATE visits
+                         SET name = COALESCE(NULLIF(name, ''), (
+                                 SELECT pv2.name FROM visits pv2
+                                 WHERE pv2.place_id = visits.place_id AND pv2.name IS NOT NULL AND pv2.name != ''
+                                 LIMIT 1
+                             )),
+                             address = COALESCE(NULLIF(address, ''), (
+                                 SELECT pv2.address FROM visits pv2
+                                 WHERE pv2.place_id = visits.place_id AND pv2.address IS NOT NULL AND pv2.address != ''
+                                 LIMIT 1
+                             ))
+                         WHERE place_id IS NOT NULL
+                           AND (name IS NULL OR name = '' OR address IS NULL OR address = '')
+                           AND EXISTS (
+                               SELECT 1 FROM visits pv3
+                               WHERE pv3.place_id = visits.place_id
+                                 AND ((pv3.name IS NOT NULL AND pv3.name != '') OR (pv3.address IS NOT NULL AND pv3.address != ''))
+                           )`
+                    );
+
+                    if (dbService.getTables().includes('travels')) {
+                        scope.run(
+                            `UPDATE visits
+                             SET name = COALESCE(
+                                 (SELECT tr.to_stop FROM travels tr
+                                  WHERE tr.to_stop IS NOT NULL AND tr.to_stop != ''
+                                    AND tr.end_lat IS NOT NULL AND tr.end_lng IS NOT NULL
+                                    AND ABS(tr.end_lat - visits.lat) <= 0.00005
+                                    AND ABS(tr.end_lng - visits.lng) <= 0.00005
+                                  LIMIT 1),
+                                 (SELECT tr.from_stop FROM travels tr
+                                  WHERE tr.from_stop IS NOT NULL AND tr.from_stop != ''
+                                    AND tr.start_lat IS NOT NULL AND tr.start_lng IS NOT NULL
+                                    AND ABS(tr.start_lat - visits.lat) <= 0.00005
+                                    AND ABS(tr.start_lng - visits.lng) <= 0.00005
+                                  LIMIT 1)
+                             )
+                             WHERE (name IS NULL OR name = '')
+                               AND (semantic_type IS NULL OR semantic_type NOT IN ('TYPE_HOME', 'INFERRED_HOME', 'TYPE_WORK', 'INFERRED_WORK'))
+                               AND (
+                                   EXISTS (
+                                       SELECT 1 FROM travels tr
+                                       WHERE tr.to_stop IS NOT NULL AND tr.to_stop != ''
+                                         AND tr.end_lat IS NOT NULL AND tr.end_lng IS NOT NULL
+                                         AND ABS(tr.end_lat - visits.lat) <= 0.00005
+                                         AND ABS(tr.end_lng - visits.lng) <= 0.00005
+                                   )
+                                   OR EXISTS (
+                                       SELECT 1 FROM travels tr
+                                       WHERE tr.from_stop IS NOT NULL AND tr.from_stop != ''
+                                         AND tr.start_lat IS NOT NULL AND tr.start_lng IS NOT NULL
+                                         AND ABS(tr.start_lat - visits.lat) <= 0.00005
+                                         AND ABS(tr.start_lng - visits.lng) <= 0.00005
+                                   )
+                               )`
+                        );
+                    }
+                }
+            }
+
+            if (timelineNotePayloads && timelineNotePayloads.length > 0 && dbService.getTables().includes('visits')) {
+                for (const mem of timelineNotePayloads) {
+                    if (!mem || !mem.note || !Number.isFinite(mem.startTs)) continue;
+                    const hitVisits = scope.queryAll(
+                        'SELECT id, note FROM visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? ORDER BY (COALESCE(end_timestamp, timestamp) - timestamp) DESC LIMIT 1',
+                        [mem.endTs ?? mem.startTs, mem.startTs]
+                    );
+                    if (hitVisits.length > 0) {
+                        const cur = hitVisits[0].note || '';
+                        if (!cur.includes(mem.note)) {
+                            const nextNote = cur ? `${cur}\n${mem.note}` : mem.note;
+                            scope.run('UPDATE visits SET note = ? WHERE id = ?', [nextNote, hitVisits[0].id]);
+                        }
+                    }
+                }
             }
 
             let importedTablesProbe = null;
@@ -1655,8 +1861,11 @@ export class DataImporter {
         if (table === 'location') {
             return `${data.timestamp}|${data.lat}|${data.lng}|${src}`;
         }
-        if (table === 'place_visits') {
+        if (table === 'visits') {
             return `${data.timestamp}|${data.end_timestamp ?? -1}|${data.lat}|${data.lng}|${src}`;
+        }
+        if (table === 'travels') {
+            return `${data.timestamp}|${data.end_timestamp ?? -1}|${data.activity_type ?? ''}|${src}`;
         }
         if (table === 'balances') {
             return `${data.account ?? ''}|${data.timestamp}`;
@@ -1707,9 +1916,15 @@ export class DataImporter {
                 [minTime, maxTime]
             );
         }
-        if (table === 'place_visits') {
+        if (table === 'visits') {
             return dbService.query(
-                'SELECT id, timestamp, end_timestamp, lat, lng, source, note FROM place_visits WHERE timestamp >= ? AND timestamp <= ?',
+                'SELECT id, timestamp, end_timestamp, lat, lng, place_id, name, address, semantic_type, source, note FROM visits WHERE timestamp >= ? AND timestamp <= ?',
+                [minTime, maxTime]
+            );
+        }
+        if (table === 'travels') {
+            return dbService.query(
+                'SELECT id, timestamp, end_timestamp, activity_type, source, note FROM travels WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -1958,10 +2173,17 @@ export class DataImporter {
             );
             return res.length > 0 ? res[0].id : null;
         }
-        if (table === 'place_visits') {
+        if (table === 'visits') {
             const res = dbService.query(
-                "SELECT id FROM place_visits WHERE timestamp = ? AND IFNULL(end_timestamp, -1) = ? AND lat = ? AND lng = ? AND IFNULL(source, '') = ?",
+                "SELECT id FROM visits WHERE timestamp = ? AND IFNULL(end_timestamp, -1) = ? AND lat = ? AND lng = ? AND IFNULL(source, '') = ?",
                 [data.timestamp, data.end_timestamp ?? -1, data.lat, data.lng, src]
+            );
+            return res.length > 0 ? res[0].id : null;
+        }
+        if (table === 'travels') {
+            const res = dbService.query(
+                "SELECT id FROM travels WHERE timestamp = ? AND IFNULL(end_timestamp, -1) = ? AND IFNULL(activity_type, '') = ? AND IFNULL(source, '') = ?",
+                [data.timestamp, data.end_timestamp ?? -1, data.activity_type ?? '', src]
             );
             return res.length > 0 ? res[0].id : null;
         }
@@ -2273,22 +2495,23 @@ export class DataImporter {
             );
         } else if (table === 'location') {
             execRun(
-                'INSERT INTO location (timestamp, lat, lng, altitude_meters, accuracy_meters, activity_type, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO location (timestamp, lat, lng, altitude_meters, accuracy_meters, speed_meters_per_second, activity_type, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.lat,
                     data.lng,
                     data.altitude_meters ?? null,
                     data.accuracy_meters ?? null,
+                    data.speed_meters_per_second ?? null,
                     data.activity_type || null,
                     batchId,
                     data.source,
                     data.note || null
                 ]
             );
-        } else if (table === 'place_visits') {
+        } else if (table === 'visits') {
             execRun(
-                'INSERT INTO place_visits (timestamp, end_timestamp, lat, lng, place_id, name, address, semantic_type, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO visits (timestamp, end_timestamp, lat, lng, place_id, name, address, semantic_type, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.end_timestamp ?? null,
@@ -2298,6 +2521,26 @@ export class DataImporter {
                     data.name || null,
                     data.address || null,
                     data.semantic_type || null,
+                    batchId,
+                    data.source,
+                    data.note || null
+                ]
+            );
+        } else if (table === 'travels') {
+            execRun(
+                'INSERT INTO travels (timestamp, end_timestamp, activity_type, distance_meters, start_lat, start_lng, end_lat, end_lng, transit_line, from_stop, to_stop, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.end_timestamp ?? null,
+                    data.activity_type || null,
+                    data.distance_meters ?? null,
+                    data.start_lat ?? null,
+                    data.start_lng ?? null,
+                    data.end_lat ?? null,
+                    data.end_lng ?? null,
+                    data.transit_line || null,
+                    data.from_stop || null,
+                    data.to_stop || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -2469,7 +2712,7 @@ function applyDemoNotes(table, data) {
             data.note = "Monthly rent payment.";
         } else if (table === 'transactions' && data.amount_cents < -5000 && day === 18) {
             data.note = "Weekly grocery run at Whole Foods.";
-        } else if ((table === 'location' || table === 'place_visits') && day === 20 && month === 5) {
+        } else if ((table === 'location' || table === 'visits') && day === 20 && month === 5) {
             data.note = "Had a great lunch meeting here.";
         } else if (table === 'nutrition_servings' && data.food_name && data.food_name.toLowerCase().includes('coffee') && day === 7) {
             data.note = "Extra strong espresso shot today.";

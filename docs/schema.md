@@ -5,7 +5,7 @@ This document outlines the expected database schema for the Life Dashboard appli
 ## Location (Map)
 
 ### `location`
-Stores GPS path points and activity coordinates.
+Stores GPS path points, raw fixes, and parked-vehicle coordinates.
 
 | Column | Type | Description |
 | :--- | :--- | :--- |
@@ -15,13 +15,14 @@ Stores GPS path points and activity coordinates.
 | `lng` | REAL | Longitude |
 | `altitude_meters` | REAL | Altitude (meters) |
 | `accuracy_meters` | REAL | Horizontal accuracy (meters) |
-| `activity_type` | TEXT | Travel/activity mode when part of a movement segment |
+| `speed_meters_per_second` | REAL | Ground speed (m/s) |
+| `activity_type` | TEXT | Travel/activity mode when part of a movement segment (or `PARKING`) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
-### `place_visits`
-Stores semantic place visits with start/end dwell intervals so multi-day stays remain visible across every day of the visit.
+### `visits`
+Stores semantic place visits (including nested child visits) with start/end dwell intervals so multi-day stays remain visible across every day of the visit.
 
 | Column | Type | Description |
 | :--- | :--- | :--- |
@@ -34,6 +35,27 @@ Stores semantic place visits with start/end dwell intervals so multi-day stays r
 | `name` | TEXT | Place name |
 | `address` | TEXT | Formatted street address |
 | `semantic_type` | TEXT | Semantic place category (e.g. `TYPE_HOME`, `TYPE_WORK`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
+| `source` | TEXT | Source of the data |
+| `note` | TEXT | User-attached note |
+
+### `travels`
+Stores movement and transit journeys between places (flights, train/subway/bus rides, drives, cycling, walks) with start/end intervals, route distance, origin/destination coordinates, and transit line/stop metadata.
+
+| Column | Type | Description |
+| :--- | :--- | :--- |
+| `id` | INTEGER | Primary Key |
+| `timestamp` | INTEGER | Segment start time (Unix ms) |
+| `end_timestamp` | INTEGER | Segment end time (Unix ms) |
+| `activity_type` | TEXT | Travel mode (e.g. `FLYING`, `IN_TRAIN`, `IN_SUBWAY`, `IN_PASSENGER_VEHICLE`, `CYCLING`, `WALKING`) |
+| `distance_meters` | REAL | Segment distance (meters) |
+| `start_lat` | REAL | Origin latitude |
+| `start_lng` | REAL | Origin longitude |
+| `end_lat` | REAL | Destination latitude |
+| `end_lng` | REAL | Destination longitude |
+| `transit_line` | TEXT | Public transit line name when applicable (e.g. `"T"`) |
+| `from_stop` | TEXT | Departure transit stop name |
+| `to_stop` | TEXT | Arrival transit stop name |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |

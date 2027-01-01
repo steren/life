@@ -239,7 +239,7 @@ export function decorateDayRollup(day) {
         pushIcon(w.icon || 'workout');
     }
     if (Array.isArray(day.ecgs) && day.ecgs.length > 0) pushIcon('heart');
-    if (day.places.length > 0 || day.locationPoints > 0) pushIcon('place');
+    if (day.places.length > 0 || day.locationPoints > 0 || (day.travelsCount || 0) > 0) pushIcon('place');
     if (day.calendarCount > 0) pushIcon('calendar');
     if (day.notes.length > 0) pushIcon('note');
     if (day.postsCount > 0) pushIcon('post');
@@ -254,7 +254,8 @@ export function decorateDayRollup(day) {
     if (day.workouts.length > 0) pts += 3 + Math.min(2, day.workouts.length - 1);
     if (Array.isArray(day.ecgs) && day.ecgs.length > 0) pts += 2;
     if (day.places.length > 0) pts += Math.min(3, day.places.length);
-    else if (day.locationPoints > 0) pts += 1;
+    else if (day.locationPoints > 0 || (day.travelsCount || 0) > 0) pts += 1;
+    if (Array.isArray(day.travels) && day.travels.length > 0) pts += 2;
     if (day.calendarCount > 0) pts += Math.min(2, day.calendarCount);
     if (day.notes.length > 0) pts += 2;
     if (day.postsCount > 0) pts += 1;
@@ -271,6 +272,7 @@ export function decorateDayRollup(day) {
     const hasMilestone = Boolean(
         day.dives.length > 0 ||
         day.workouts.length > 0 ||
+        (Array.isArray(day.travels) && day.travels.length > 0) ||
         (Array.isArray(day.ecgs) && day.ecgs.length > 0) ||
         day.calendarCount > 0 ||
         day.notes.length > 0
@@ -301,6 +303,16 @@ export function decorateDayRollup(day) {
             text: truncateChip(`${w.type}${suffix}`, 28),
             isMilestone: true
         });
+    }
+
+    if (Array.isArray(day.travels)) {
+        for (const tr of day.travels) {
+            const distKm = tr.distanceMeters >= 1000
+                ? ` · ${Math.round(tr.distanceMeters / 1000).toLocaleString('en-US')}km`
+                : '';
+            const label = tr.line ? `${tr.mode} ${tr.line}${distKm}` : `${tr.mode}${distKm}`;
+            entries.push({ icon: 'place', text: truncateChip(label, 28), isMilestone: true });
+        }
     }
 
     for (const title of day.calendarTitles) {

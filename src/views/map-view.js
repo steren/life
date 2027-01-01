@@ -142,7 +142,7 @@ export class MapView extends DataView {
             const endDate = this.endDate;
 
             const locationRows = dataRepository.getSpatialData('location', startDate, endDate, 2000);
-            const visitRows = dataRepository.getSpatialData('place_visits', startDate, endDate, 1000);
+            const visitRows = dataRepository.getSpatialData('visits', startDate, endDate, 1000);
 
             const bounds = L.latLngBounds();
             const pointFill = getThemeColor('--primary-color');
@@ -160,11 +160,14 @@ export class MapView extends DataView {
                         opacity: 1,
                         fillOpacity: 0.8
                     });
-                    if (row.timestamp || row.activity_type || row.note) {
+                    if (row.timestamp || row.activity_type || row.speed_meters_per_second != null || row.note) {
                         marker.bindPopup(() => {
                             const lines = [];
                             if (row.timestamp) lines.push(`Time: ${escapeHtml(formatLocalDateTime(row.timestamp) || '')}`);
-                            if (row.activity_type) lines.push(`Activity: ${escapeHtml(row.activity_type)}`);
+                            if (row.activity_type) lines.push(`Activity: ${escapeHtml(dataRepository.formatTravelActivityType(row.activity_type))}`);
+                            if (row.speed_meters_per_second != null && row.speed_meters_per_second > 0) {
+                                lines.push(`Speed: ${escapeHtml((row.speed_meters_per_second * 3.6).toFixed(1))} km/h`);
+                            }
                             if (row.note) lines.push(`Note: ${escapeHtml(row.note)}`);
                             return lines.join('<br>');
                         });

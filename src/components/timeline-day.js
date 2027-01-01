@@ -5,7 +5,7 @@ import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
 import { highlightSearchHtml, matchesSearchTokens, tokenizeSearchQuery } from '../utils/search.js';
 import { buildSleepNightBreakdownHtml } from '../utils/sleep-hypnogram.js';
-import { formatSemanticPlaceType } from '../services/data-repository.js';
+import { formatSemanticPlaceType, formatTravelActivityType } from '../services/data-repository.js';
 
 export class TimelineDay extends HTMLElement {
     constructor() {
@@ -67,8 +67,11 @@ export class TimelineDay extends HTMLElement {
 
         // Categorize events
         const locationEvents = events.filter(e => e.type === 'location');
-        const placeVisitEvents = events.filter(e => e.type === 'place_visit');
-        const hasMapData = locationEvents.length > 0 || placeVisitEvents.length > 0;
+        const placeVisitEvents = events.filter(e => e.type === 'visit' || e.type === 'place_visit');
+        const travelEvents = events.filter(e => e.type === 'travel');
+        const hasMapData = locationEvents.length > 0 ||
+            placeVisitEvents.length > 0 ||
+            travelEvents.some(t => (t.start_lat != null && t.start_lng != null) || (t.end_lat != null && t.end_lng != null));
         const activityEvents = events.filter(e => e.type === 'activity');
         const workoutEvents = events.filter(e => e.type === 'workout');
         const ecgEvents = events.filter(e => e.type === 'ecg');
@@ -121,6 +124,91 @@ export class TimelineDay extends HTMLElement {
                     </div>` : undefined
                 });
             }
+        }
+
+        // Travel & Transit Journeys
+        if (travelEvents.length > 0) {
+            const orderedTravels = [...travelEvents].sort((a, b) => a.timestamp - b.timestamp);
+            let totalTravelMeters = 0;
+            const modeLabels = [];
+            const seenModes = new Set();
+
+            for (const tr of orderedTravels) {
+                if (tr.distance_meters > 0) totalTravelMeters += Number(tr.distance_meters);
+                const mode = formatTravelActivityType(tr.activity_type);
+                const badge = tr.transit_line ? `${mode} (${tr.transit_line})` : mode;
+                const key = badge.toLowerCase();
+                if (!seenModes.has(key)) {
+                    seenModes.add(key);
+                    modeLabels.push(badge);
+                }
+            }
+
+            const summaryValue = orderedTravels.length === 1 && orderedTravels[0].from_stop && orderedTravels[0].to_stop
+                ? `${modeLabels[0]} · ${orderedTravels[0].from_stop} → ${orderedTravels[0].to_stop}`
+                : (modeLabels.length <= 3
+                    ? modeLabels.join(' · ')
+                    : `${modeLabels.slice(0, 2).join(' · ')} +${modeLabels.length - 2} more`);
+
+            const travelSubParts = [];
+            if (totalTravelMeters >= 100) {
+                const km = totalTravelMeters / 1000;
+                travelSubParts.push(`${km >= 100 ? Math.round(km).toLocaleString() : km.toFixed(1)} km`);
+            }
+            if (orderedTravels.length > 1) {
+                travelSubParts.push(`${orderedTravels.length} trips`);
+            } else if (orderedTravels[0].end_timestamp && orderedTravels[0].end_timestamp > orderedTravels[0].timestamp) {
+                const mins = Math.round((orderedTravels[0].end_timestamp - orderedTravels[0].timestamp) / 60000);
+                if (mins > 0) {
+                    travelSubParts.push(mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`);
+                }
+            }
+
+            const autoOpenTravels = searchTokens.length > 0 && orderedTravels.some(tr =>
+                matchesSearchTokens([
+                    tr.activity_type,
+                    formatTravelActivityType(tr.activity_type),
+                    tr.transit_line,
+                    tr.from_stop,
+                    tr.to_stop,
+                    tr.note
+                ], searchTokens)
+            );
+
+            stats.push({
+                icon: 'place',
+                label: 'Travel',
+                value: summaryValue,
+                sub: travelSubParts.length > 0 ? travelSubParts.join(' · ') : null,
+                linkId: `travels-toggle-${date}`,
+                expandHtml: `<div class="stat-details-collapsible" id="travels-toggle-${date}"${autoOpenTravels ? '' : ' hidden'}>
+                    <ul class="nutrition-foods">
+                        ${orderedTravels.map(tr => {
+                            const mode = formatTravelActivityType(tr.activity_type);
+                            const title = tr.transit_line ? `${mode} · ${tr.transit_line}` : mode;
+                            const stops = [tr.from_stop, tr.to_stop].filter(Boolean).join(' → ');
+                            const meta = [];
+                            if (tr.timestamp) {
+                                meta.push(new Date(tr.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+                            }
+                            if (tr.distance_meters >= 100) {
+                                const km = tr.distance_meters / 1000;
+                                meta.push(`${km >= 100 ? Math.round(km).toLocaleString() : km.toFixed(1)} km`);
+                            }
+                            if (tr.end_timestamp && tr.end_timestamp > tr.timestamp) {
+                                const mins = Math.round((tr.end_timestamp - tr.timestamp) / 60000);
+                                if (mins > 0) {
+                                    meta.push(mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`);
+                                }
+                            }
+                            const stopsHtml = stops ? ` — ${hl(stops)}` : '';
+                            const metaHtml = meta.length > 0 ? ` (${escapeHtml(meta.join(' · '))})` : '';
+                            const noteHtml = tr.note ? ` — <span class="timeline-inline-note">${hl(tr.note)}</span>` : '';
+                            return `<li><strong>${hl(title)}</strong>${stopsHtml}${metaHtml}${noteHtml}</li>`;
+                        }).join('')}
+                    </ul>
+                </div>`
+            });
         }
 
         // Steps
@@ -462,7 +550,15 @@ export class TimelineDay extends HTMLElement {
         locationEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Location', note: e.note }); });
         placeVisitEvents.forEach(e => {
             if (e.note) {
-                const label = e.name || e.address || 'Place Visit';
+                const label = e.name || e.address || 'Visit';
+                dailyNotesList.push({ type: label, note: e.note });
+            }
+        });
+        travelEvents.forEach(e => {
+            if (e.note) {
+                const label = e.transit_line
+                    ? `${formatTravelActivityType(e.activity_type)} (${e.transit_line})`
+                    : formatTravelActivityType(e.activity_type);
                 dailyNotesList.push({ type: label, note: e.note });
             }
         });
@@ -524,7 +620,7 @@ export class TimelineDay extends HTMLElement {
             this.observer = new IntersectionObserver((entries, observer) => {
                 entries.forEach(entry => {
                     if (entry.isIntersecting) {
-                        this.initMap(locationEvents, placeVisitEvents, `map-${date}`);
+                        this.initMap(locationEvents, placeVisitEvents, `map-${date}`, travelEvents);
                         observer.unobserve(entry.target);
                         observer.disconnect();
                         this.observer = null;
@@ -548,7 +644,7 @@ export class TimelineDay extends HTMLElement {
         });
     }
 
-    initMap(locations, placeVisits, elementId) {
+    initMap(locations, placeVisits, elementId, travels = []) {
         const element = this.querySelector(`#${elementId}`);
         if (!element || this.map) return;
 
@@ -563,10 +659,23 @@ export class TimelineDay extends HTMLElement {
             return null;
         };
 
-        const sortedLocations = [...locations]
+        let sortedLocations = [...locations]
             .sort((a, b) => a.timestamp - b.timestamp)
             .map(l => ({ ...l, coords: parseCoords(l) }))
             .filter(l => l.coords !== null);
+
+        if (sortedLocations.length === 0 && Array.isArray(travels) && travels.length > 0) {
+            const fallbackPts = [];
+            for (const tr of [...travels].sort((a, b) => a.timestamp - b.timestamp)) {
+                if (typeof tr.start_lat === 'number' && typeof tr.start_lng === 'number') {
+                    fallbackPts.push({ timestamp: tr.timestamp, coords: [tr.start_lat, tr.start_lng] });
+                }
+                if (typeof tr.end_lat === 'number' && typeof tr.end_lng === 'number') {
+                    fallbackPts.push({ timestamp: tr.end_timestamp || tr.timestamp, coords: [tr.end_lat, tr.end_lng] });
+                }
+            }
+            sortedLocations = fallbackPts;
+        }
 
         const validVisits = [...placeVisits]
             .sort((a, b) => a.timestamp - b.timestamp)

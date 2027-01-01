@@ -917,10 +917,10 @@ export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC'
 }
 
 /**
- * Expands a place_visits row into the local calendar day keys ('YYYY-MM-DD')
+ * Expands an interval row (`visits` or `travels`) into the local calendar day keys ('YYYY-MM-DD')
  * it overlaps within [rangeStartTs, rangeEndTs], using calendar-safe DST stepping.
  */
-export function expandPlaceVisitDays(visit, rangeStartTs, rangeEndTs) {
+export function expandVisitDays(visit, rangeStartTs, rangeEndTs) {
     const visitStart = visit.timestamp;
     const visitEnd = visit.end_timestamp && visit.end_timestamp >= visitStart
         ? visit.end_timestamp
@@ -940,16 +940,34 @@ export function expandPlaceVisitDays(visit, rangeStartTs, rangeEndTs) {
     return days;
 }
 
-export function getPlaceVisitsInRange(startTs, endTs, orderBy = 'DESC') {
+export const expandPlaceVisitDays = expandVisitDays;
+
+export function getVisitsInRange(startTs, endTs, orderBy = 'DESC') {
     const tables = getTables();
-    if (!tables.includes('place_visits')) return [];
+    if (!tables.includes('visits')) return [];
 
     if (startTs == null || endTs == null) {
-        return dbService.query(`SELECT * FROM place_visits ORDER BY timestamp ${orderBy}`);
+        return dbService.query(`SELECT * FROM visits ORDER BY timestamp ${orderBy}`);
     }
 
     return dbService.query(
-        `SELECT * FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? ORDER BY timestamp ${orderBy}`,
+        `SELECT * FROM visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? ORDER BY timestamp ${orderBy}`,
+        [endTs, startTs]
+    );
+}
+
+export const getPlaceVisitsInRange = getVisitsInRange;
+
+export function getTravelsInRange(startTs, endTs, orderBy = 'DESC') {
+    const tables = getTables();
+    if (!tables.includes('travels')) return [];
+
+    if (startTs == null || endTs == null) {
+        return dbService.query(`SELECT * FROM travels ORDER BY timestamp ${orderBy}`);
+    }
+
+    return dbService.query(
+        `SELECT * FROM travels WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? ORDER BY timestamp ${orderBy}`,
         [endTs, startTs]
     );
 }
@@ -1057,7 +1075,7 @@ export function getSpatialData(tableName, startDate, endDate, limit = 2000) {
     if (startDate && endDate) {
         const startTs = new Date(startDate + 'T00:00:00').getTime();
         const endTs = new Date(endDate + 'T23:59:59.999').getTime();
-        if (tableName === 'place_visits') {
+        if (tableName === 'visits' || tableName === 'travels') {
             where = ' WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
             params.push(endTs, startTs);
         } else {
@@ -1225,11 +1243,11 @@ export function getDaysWithData(sources, startTs, endTs) {
             if (!tables.includes(table)) continue;
 
             try {
-                if (table === 'place_visits') {
-                    let query = 'SELECT timestamp, end_timestamp FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?';
+                if (table === 'visits' || table === 'travels') {
+                    let query = `SELECT timestamp, end_timestamp FROM "${table}" WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?`;
                     if (where) query += ` AND (${where})`;
-                    scope.queryAll(query, [endTs, startTs]).forEach(visit => {
-                        expandPlaceVisitDays(visit, startTs, endTs).forEach(d => days.add(d));
+                    scope.queryAll(query, [endTs, startTs]).forEach(row => {
+                        expandVisitDays(row, startTs, endTs).forEach(d => days.add(d));
                     });
                     continue;
                 }
@@ -1358,7 +1376,7 @@ function findNearestByTs(sortedList, targetTs, maxDeltaMs) {
  * Returns sleep records in `[startDate, endDate]` enriched with their true local
  * `tz_offset_minutes` where the user physically slept. Withings `sleep.csv` exports
  * every timestamp in the account's home offset rather than travel timezones, so nearby
- * `activities` IANA timezones, `place_visits`, and 4-hour bucketed `location` coordinates
+ * `activities` IANA timezones, `visits`, and 4-hour bucketed `location` coordinates
  * are consulted when available.
  */
 export function getSleepWithLocalOffsets(startDate, endDate, orderBy = 'ASC') {
@@ -1404,10 +1422,10 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
     }
 
     const visitSignals = [];
-    if (tables.includes('place_visits')) {
+    if (tables.includes('visits')) {
         const visitPad = 36 * 3600000;
         const visits = dbService.query(
-            'SELECT timestamp, COALESCE(end_timestamp, timestamp) AS end_ts, lat, lng FROM place_visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND lat IS NOT NULL AND lng IS NOT NULL ORDER BY timestamp ASC',
+            'SELECT timestamp, COALESCE(end_timestamp, timestamp) AS end_ts, lat, lng FROM visits WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND lat IS NOT NULL AND lng IS NOT NULL ORDER BY timestamp ASC',
             [maxTs + visitPad, minTs - visitPad]
         );
         for (const v of visits) {
@@ -1600,6 +1618,45 @@ function resolveActivityIcon(type) {
     return ACTIVITY_ICON_NAMES.has(slug) ? slug : 'workout';
 }
 
+const TRAVEL_ACTIVITY_LABELS = {
+    FLYING: 'Flight',
+    IN_TRAIN: 'Train',
+    IN_SUBWAY: 'Subway',
+    IN_TRAM: 'Tram',
+    IN_LIGHT_RAIL: 'Light Rail',
+    IN_BUS: 'Bus',
+    IN_FERRY: 'Ferry',
+    SAILING: 'Sailing',
+    BOATING: 'Boating',
+    IN_TRANSIT_VEHICLE: 'Transit',
+    IN_PASSENGER_VEHICLE: 'Driving',
+    IN_VEHICLE: 'Driving',
+    IN_TAXI: 'Taxi',
+    MOTORCYCLING: 'Motorcycling',
+    CYCLING: 'Cycling',
+    ON_BICYCLE: 'Cycling',
+    WALKING: 'Walking',
+    ON_FOOT: 'Walking',
+    HIKING: 'Hiking',
+    RUNNING: 'Running',
+    SKIING: 'Skiing',
+    SNOWBOARDING: 'Snowboarding',
+    PARKING: 'Parked'
+};
+
+export function formatTravelActivityType(activityType) {
+    if (!activityType) return 'Travel';
+    const raw = String(activityType).trim();
+    if (!raw || /^UNKNOWN/i.test(raw)) return 'Travel';
+    const upper = raw.toUpperCase();
+    if (TRAVEL_ACTIVITY_LABELS[upper]) return TRAVEL_ACTIVITY_LABELS[upper];
+    return raw
+        .replace(/^IN_/i, '')
+        .toLowerCase()
+        .replace(/_/g, ' ')
+        .replace(/\b\w/g, c => c.toUpperCase());
+}
+
 export function formatSemanticPlaceType(semanticType) {
     if (!semanticType) return '';
     const cleaned = String(semanticType)
@@ -1670,15 +1727,29 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
         }
     }
 
-    if (tables.has('place_visits')) {
+    if (tables.has('visits')) {
         const tc = buildSqlTokenClause(['name', 'address', 'semantic_type', 'note'], tokens);
         const visits = dbService.query(
-            `SELECT timestamp, end_timestamp FROM place_visits
+            `SELECT timestamp, end_timestamp FROM visits
              WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND ${tc.sql}`,
             [endTs, startTs, ...tc.params]
         );
         for (const visit of visits) {
-            for (const d of expandPlaceVisitDays(visit, startTs, endTs)) {
+            for (const d of expandVisitDays(visit, startTs, endTs)) {
+                days.add(d);
+            }
+        }
+    }
+
+    if (tables.has('travels')) {
+        const tc = buildSqlTokenClause(['activity_type', 'transit_line', 'from_stop', 'to_stop', 'note'], tokens);
+        const travelRows = dbService.query(
+            `SELECT timestamp, end_timestamp FROM travels
+             WHERE timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ? AND ${tc.sql}`,
+            [endTs, startTs, ...tc.params]
+        );
+        for (const tr of travelRows) {
+            for (const d of expandVisitDays(tr, startTs, endTs)) {
                 days.add(d);
             }
         }
@@ -1850,7 +1921,7 @@ function _matchesTimelineCacheToken(cached, token) {
 /**
  * Returns the earliest and latest local calendar dates ('YYYY-MM-DD') across the
  * Timeline-feeding tables so All-Time Timeline view spans every recorded life event
- * (including multi-day `place_visits` and recurring `calendar_events`).
+ * (including multi-day `visits`, `travels`, and recurring `calendar_events`).
  */
 export function getTimelineDataBounds(sources = []) {
     const tables = new Set(getTables());
@@ -1989,6 +2060,8 @@ export function getTimelineDailyRollups(startTs, endTs) {
                 ecgs: [],
                 places: [],
                 _placeSeen: new Set(),
+                travels: [],
+                travelsCount: 0,
                 calendarTitles: [],
                 calendarCount: 0,
                 musicTracks: 0,
@@ -2096,16 +2169,41 @@ export function getTimelineDailyRollups(startTs, endTs) {
         }
     }
 
-    // 4. Place Visits (including multi-day stays)
-    if (tables.has('place_visits')) {
-        const visits = getPlaceVisitsInRange(startTs, endTs, 'ASC');
+    // 4. Visits (including multi-day stays)
+    if (tables.has('visits')) {
+        const visits = getVisitsInRange(startTs, endTs, 'ASC');
         for (const v of visits) {
             const label = v.name || v.address || formatSemanticPlaceType(v.semantic_type) || '';
-            for (const d of expandPlaceVisitDays(v, startTs, endTs)) {
+            for (const d of expandVisitDays(v, startTs, endTs)) {
                 const rec = ensureDay(d);
                 if (!rec) continue;
                 addPlace(rec, label);
                 addNote(rec, v.note);
+            }
+        }
+    }
+
+    // 4b. Travels (flights, long-distance trains/ferries, and noted journeys highlighted on rollups)
+    if (tables.has('travels')) {
+        const travelRows = getTravelsInRange(startTs, endTs, 'ASC');
+        for (const tr of travelRows) {
+            const upperAct = String(tr.activity_type || '').toUpperCase();
+            const isFlight = upperAct === 'FLYING';
+            const isLongJourney = isFlight || (Number(tr.distance_meters || 0) >= 80000);
+            const modeLabel = formatTravelActivityType(tr.activity_type);
+            for (const d of expandVisitDays(tr, startTs, endTs)) {
+                const rec = ensureDay(d);
+                if (!rec) continue;
+                rec.travelsCount++;
+                if (isLongJourney && rec.travels.length < 3) {
+                    rec.travels.push({
+                        mode: modeLabel,
+                        line: tr.transit_line || '',
+                        distanceMeters: Number(tr.distance_meters || 0),
+                        isFlight
+                    });
+                }
+                addNote(rec, tr.note);
             }
         }
     }
@@ -2329,7 +2427,8 @@ const NOTE_EXTRA_SOURCES = [
 ];
 
 const NOTE_PRIMARY_SOURCES = [
-    { table: 'place_visits', label: 'Place Note', icon: 'place', targetView: 'timeline', titleCol: 'name', hasCoords: true },
+    { table: 'visits', label: 'Place Note', icon: 'place', targetView: 'timeline', titleCol: 'name', hasCoords: true },
+    { table: 'travels', label: 'Travel Note', icon: 'place', targetView: 'timeline', titleCol: 'transit_line', hasCoords: false },
     { table: 'calendar_events', label: 'Calendar Note', icon: 'calendar', targetView: 'timeline', titleCol: 'title' },
     { table: 'transactions', label: 'Transaction Note', icon: 'finance', targetView: 'finance', titleCol: 'description' },
     { table: 'dives', label: 'Dive Note', icon: 'dive', targetView: 'timeline', titleCol: 'spot' },
@@ -2391,8 +2490,11 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
     const counts = { ...emptyCounts };
     const want = (cat) => category === 'all' || category === cat;
 
-    // 1. Places (place_visits)
-    if (tables.has('place_visits')) {
+    // 1. Places & Travels (`visits` + `travels`)
+    const placeItems = [];
+    let placeTotalCount = 0;
+
+    if (tables.has('visits')) {
         const tc = buildSqlTokenClause(['name', 'address', 'semantic_type', 'note'], tokens);
         const conds = [tc.sql];
         const params = [...tc.params];
@@ -2401,11 +2503,12 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
             params.unshift(endTs, startTs);
         }
         const where = `WHERE ${conds.join(' AND ')}`;
-        counts.places = Number(dbService.query(`SELECT COUNT(*) AS c FROM place_visits ${where}`, params)[0]?.c || 0);
+        const visitCount = Number(dbService.query(`SELECT COUNT(*) AS c FROM visits ${where}`, params)[0]?.c || 0);
+        placeTotalCount += visitCount;
 
-        if (want('places') && counts.places > 0) {
+        if (want('places') && visitCount > 0) {
             const rows = dbService.query(
-                `SELECT * FROM place_visits ${where} ORDER BY timestamp DESC LIMIT ?`,
+                `SELECT * FROM visits ${where} ORDER BY timestamp DESC LIMIT ?`,
                 [...params, perSourceLimit]
             );
             for (const r of rows) {
@@ -2413,14 +2516,14 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                     ? Math.min(Math.max(r.timestamp, startTs), endTs)
                     : r.timestamp;
                 const semLabel = formatSemanticPlaceType(r.semantic_type);
-                const title = r.name || r.address || semLabel || 'Place Visit';
+                const title = r.name || r.address || semLabel || 'Visit';
                 const subtitle = r.name && r.address ? r.address : (r.name ? semLabel : '');
-                buckets.places.push({
-                    id: `place_visits:${r.id}`,
+                placeItems.push({
+                    id: `visits:${r.id}`,
                     category: 'places',
                     subtype: 'Place',
                     icon: 'place',
-                    table: 'place_visits',
+                    table: 'visits',
                     rowId: r.id,
                     timestamp: effectiveTs,
                     date: toDayKey(effectiveTs),
@@ -2434,6 +2537,64 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                 });
             }
         }
+    }
+
+    if (tables.has('travels')) {
+        const tc = buildSqlTokenClause(['activity_type', 'transit_line', 'from_stop', 'to_stop', 'note'], tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp <= ? AND COALESCE(end_timestamp, timestamp) >= ?');
+            params.unshift(endTs, startTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const travelCount = Number(dbService.query(`SELECT COUNT(*) AS c FROM travels ${where}`, params)[0]?.c || 0);
+        placeTotalCount += travelCount;
+
+        if (want('places') && travelCount > 0) {
+            const rows = dbService.query(
+                `SELECT * FROM travels ${where} ORDER BY timestamp DESC LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const effectiveTs = hasRange
+                    ? Math.min(Math.max(r.timestamp, startTs), endTs)
+                    : r.timestamp;
+                const modeLabel = formatTravelActivityType(r.activity_type);
+                const title = r.transit_line ? `${modeLabel} · ${r.transit_line}` : modeLabel;
+                const stopsStr = [r.from_stop, r.to_stop].filter(Boolean).join(' → ');
+                const metaParts = [];
+                if (r.distance_meters >= 100) {
+                    metaParts.push(`${(r.distance_meters / 1000).toFixed(1).replace(/\.0$/, '')} km`);
+                }
+                if (r.end_timestamp && r.end_timestamp > r.timestamp) {
+                    metaParts.push(`${Math.round((r.end_timestamp - r.timestamp) / 60000)} min`);
+                }
+                placeItems.push({
+                    id: `travels:${r.id}`,
+                    category: 'places',
+                    subtype: 'Travel',
+                    icon: 'place',
+                    table: 'travels',
+                    rowId: r.id,
+                    timestamp: effectiveTs,
+                    date: toDayKey(effectiveTs),
+                    title,
+                    subtitle: stopsStr,
+                    meta: metaParts.join(' · '),
+                    note: r.note || '',
+                    lat: r.start_lat ?? r.end_lat ?? null,
+                    lng: r.start_lng ?? r.end_lng ?? null,
+                    targetView: 'timeline'
+                });
+            }
+        }
+    }
+
+    counts.places = placeTotalCount;
+    if (placeItems.length > 0) {
+        placeItems.sort((a, b) => b.timestamp - a.timestamp);
+        buckets.places.push(...placeItems.slice(0, perSourceLimit));
     }
 
     // 2. Calendar Events (single + recurring RRULE templates collapsed to latest occurrence)

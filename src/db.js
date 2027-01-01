@@ -3,13 +3,13 @@ export const APP_APPLICATION_ID = 0x4c494645;
 export const APP_SCHEMA_VERSION = 1;
 
 const EXPECTED_SCHEMA_TABLES = [
-    'import_batches', 'location', 'place_visits', 'weight', 'sleep', 'steps',
+    'import_batches', 'location', 'visits', 'travels', 'weight', 'sleep', 'steps',
     'activities', 'balances', 'transactions',
     'electricity_hourly', 'gas_daily', 'heart', 'body_temperature', 'height',
     'water_daily', 'nutrition_daily', 'nutrition_servings', 'music', 'posts',
     'calendar_events', 'dives'
 ];
-const EXPECTED_MIN_INDEX_COUNT = 60;
+const EXPECTED_MIN_INDEX_COUNT = 64;
 
 export class DiskConflictError extends Error {
     constructor(message) {
@@ -583,8 +583,9 @@ class DatabaseService {
                 source TEXT,
                 note TEXT
             )`,
-            `CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), altitude_meters REAL, accuracy_meters REAL, activity_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
-            `CREATE TABLE IF NOT EXISTS place_visits (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), place_id TEXT, name TEXT, address TEXT, semantic_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), altitude_meters REAL, accuracy_meters REAL, speed_meters_per_second REAL, activity_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, lat REAL CHECK(lat IS NULL OR (lat >= -90 AND lat <= 90)), lng REAL CHECK(lng IS NULL OR (lng >= -180 AND lng <= 180)), place_id TEXT, name TEXT, address TEXT, semantic_type TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS travels (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, activity_type TEXT, distance_meters REAL CHECK(distance_meters IS NULL OR distance_meters >= 0), start_lat REAL CHECK(start_lat IS NULL OR (start_lat >= -90 AND start_lat <= 90)), start_lng REAL CHECK(start_lng IS NULL OR (start_lng >= -180 AND start_lng <= 180)), end_lat REAL CHECK(end_lat IS NULL OR (end_lat >= -90 AND end_lat <= 90)), end_lng REAL CHECK(end_lng IS NULL OR (end_lng >= -180 AND end_lng <= 180)), transit_line TEXT, from_stop TEXT, to_stop TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS weight (id INTEGER PRIMARY KEY, timestamp INTEGER, weight_kg REAL CHECK(weight_kg IS NULL OR weight_kg > 0), fat_mass_kg REAL, bone_mass_kg REAL, muscle_mass_kg REAL, hydration_kg REAL, visceral_fat_index REAL, bmr_kcal REAL, metabolic_age_years REAL, fat_free_mass_kg REAL, extracellular_water_kg REAL, intracellular_water_kg REAL, nerve_health_score REAL, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS sleep (id INTEGER PRIMARY KEY, timestamp INTEGER, start_timestamp INTEGER, duration_hours REAL CHECK(duration_hours IS NULL OR duration_hours >= 0), light_seconds INTEGER, deep_seconds INTEGER, rem_seconds INTEGER, awake_seconds INTEGER, wake_up_seconds INTEGER, duration_to_sleep_seconds INTEGER, duration_to_wake_up_seconds INTEGER, snoring_seconds INTEGER, snoring_episodes INTEGER, average_heart_rate_bpm INTEGER, heart_rate_min_bpm INTEGER, heart_rate_max_bpm INTEGER, respiratory_rate_bpm REAL, apnea_hypopnea_index REAL, spo2_percent REAL, hrv_rmssd_ms REAL, tz_offset_minutes INTEGER, extra_json TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS steps (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), count INTEGER CHECK(count IS NULL OR count >= 0), type TEXT, distance_meters REAL, calories_kcal REAL, passive_calories_kcal REAL, elevation_meters REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
@@ -771,10 +772,13 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_location_timestamp ON location (timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_location_noted_ts ON location (timestamp) WHERE note IS NOT NULL AND note != ''`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_location_unique ON location (timestamp, lat, lng, IFNULL(source, ''))`,
-            `CREATE INDEX IF NOT EXISTS idx_place_visits_timestamp ON place_visits (timestamp)`,
-            `CREATE INDEX IF NOT EXISTS idx_place_visits_end_timestamp ON place_visits (end_timestamp)`,
-            `CREATE INDEX IF NOT EXISTS idx_place_visits_place_id ON place_visits (place_id) WHERE place_id IS NOT NULL`,
-            `CREATE UNIQUE INDEX IF NOT EXISTS idx_place_visits_unique ON place_visits (timestamp, IFNULL(end_timestamp, -1), lat, lng, IFNULL(source, ''))`,
+            `CREATE INDEX IF NOT EXISTS idx_visits_timestamp ON visits (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_visits_end_timestamp ON visits (end_timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_visits_place_id ON visits (place_id) WHERE place_id IS NOT NULL`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_visits_unique ON visits (timestamp, IFNULL(end_timestamp, -1), lat, lng, IFNULL(source, ''))`,
+            `CREATE INDEX IF NOT EXISTS idx_travels_timestamp ON travels (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_travels_end_timestamp ON travels (end_timestamp)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_travels_unique ON travels (timestamp, IFNULL(end_timestamp, -1), IFNULL(activity_type, ''), IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_steps_date ON steps (date)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_steps_date_source ON steps (date, IFNULL(source, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_activities_timestamp ON activities (timestamp)`,

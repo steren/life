@@ -67,9 +67,9 @@ test('CLI Tool tests', async (t) => {
         db.close();
     });
 
-    await t.test('schema command lists all 20 importable tables and per-table columns + unit helpers', () => {
+    await t.test('schema command lists all importable tables and per-table columns + unit helpers', () => {
         const listOut = execFileSync('node', [cliPath, 'schema'], { encoding: 'utf8' });
-        for (const tbl of ['electricity_hourly', 'dives', 'balances', 'transactions', 'nutrition_daily', 'calendar_events', 'posts']) {
+        for (const tbl of ['visits', 'travels', 'location', 'electricity_hourly', 'dives', 'balances', 'transactions', 'nutrition_daily', 'calendar_events', 'posts']) {
             assert.ok(listOut.includes(tbl), `schema list should include ${tbl}`);
         }
 
