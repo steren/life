@@ -779,6 +779,11 @@ export function getElectricitySeries(startDate, endDate, { location = '' } = {})
 
     const whereSql = conds.length > 0 ? ` WHERE ${conds.join(' AND ')}` : '';
 
+    // Utility-only rows (`source = 'pge'`) never measure behind-the-meter solar or home consumption;
+    // normalize any legacy zero-defaulted values to NULL so Solar vs Consumption does not flatline at 0 kWh.
+    const solarExpr = "CASE WHEN source = 'pge' AND IFNULL(solar_kwh, 0) = 0 AND IFNULL(home_consumption_kwh, 0) = 0 THEN NULL ELSE solar_kwh END";
+    const homeExpr = "CASE WHEN source = 'pge' AND IFNULL(solar_kwh, 0) = 0 AND IFNULL(home_consumption_kwh, 0) = 0 THEN NULL ELSE home_consumption_kwh END";
+
     if (!locFilter && hasLocCol) {
         const locCountRows = dbService.query(
             "SELECT COUNT(DISTINCT IFNULL(location, '')) AS cnt FROM electricity_hourly"
@@ -786,8 +791,8 @@ export function getElectricitySeries(startDate, endDate, { location = '' } = {})
         if (Number(locCountRows[0]?.cnt || 0) > 1) {
             return dbService.query(
                 `SELECT timestamp,
-                        CASE WHEN COUNT(solar_kwh) > 0 THEN SUM(solar_kwh) ELSE NULL END AS solar_kwh,
-                        CASE WHEN COUNT(home_consumption_kwh) > 0 THEN SUM(home_consumption_kwh) ELSE NULL END AS home_consumption_kwh,
+                        CASE WHEN COUNT(${solarExpr}) > 0 THEN SUM(${solarExpr}) ELSE NULL END AS solar_kwh,
+                        CASE WHEN COUNT(${homeExpr}) > 0 THEN SUM(${homeExpr}) ELSE NULL END AS home_consumption_kwh,
                         SUM(COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
                         CASE WHEN COUNT(cost_usd) > 0 THEN SUM(cost_usd) ELSE NULL END AS cost_usd,
                         MAX(note) AS note
@@ -802,8 +807,8 @@ export function getElectricitySeries(startDate, endDate, { location = '' } = {})
     return dbService.query(
         `SELECT timestamp,
                 location,
-                solar_kwh,
-                home_consumption_kwh,
+                ${solarExpr} AS solar_kwh,
+                ${homeExpr} AS home_consumption_kwh,
                 (COALESCE(grid_import_kwh, 0) - COALESCE(grid_export_kwh, 0)) AS net_grid_kwh,
                 cost_usd,
                 note

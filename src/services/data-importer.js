@@ -419,27 +419,142 @@ export class DataImporter {
         };
     }
 
+    static normalizeEnergyLocation(raw) {
+        if (raw === undefined || raw === null) return '';
+        return String(raw).trim().replace(/\s+/g, ' ');
+    }
+
+    /**
+     * Returns true when `parsed` produces rows in `electricity_hourly`, `gas_daily`, or `water_daily`
+     * that lack an embedded location and no explicit `options.location` / `customMapping.defaultLocation`
+     * has been supplied yet.
+     */
+    static parsedNeedsEnergyLocation(parsed, options = {}) {
+        if (!parsed || parsed.abortedResult || !parsed.itemsByTable) return false;
+        if (this.normalizeEnergyLocation(options.location)) return false;
+        if (this.normalizeEnergyLocation(options.customMapping?.defaultLocation)) return false;
+
+        for (const tbl of ENERGY_LOCATION_TABLES) {
+            const list = parsed.itemsByTable[tbl];
+            if (!Array.isArray(list) || list.length === 0) continue;
+            for (const item of list) {
+                if (item && typeof item === 'object' && !this.normalizeEnergyLocation(item.location)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Lists distinct non-empty property/meter locations across `electricity_hourly`, `gas_daily`,
+     * and `water_daily`, ordered by most recent recorded measurement first.
+     */
+    static listEnergyLocationsInDb(scope = null) {
+        const execQuery = (sql, params = []) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
+        const tables = new Set(dbService.getTables());
+        const byLoc = new Map();
+
+        const recordLoc = (loc, ts) => {
+            const clean = this.normalizeEnergyLocation(loc);
+            if (!clean) return;
+            const prev = byLoc.get(clean);
+            if (prev === undefined || ts > prev) {
+                byLoc.set(clean, ts);
+            }
+        };
+
+        if (tables.has('electricity_hourly')) {
+            const rows = execQuery(
+                `SELECT location, MAX(timestamp) AS max_ts
+                 FROM electricity_hourly
+                 WHERE location IS NOT NULL AND TRIM(location) != ''
+                 GROUP BY location`
+            );
+            for (const r of rows) recordLoc(r.location, Number(r.max_ts || 0));
+        }
+
+        for (const tbl of ['gas_daily', 'water_daily']) {
+            if (!tables.has(tbl)) continue;
+            const rows = execQuery(
+                `SELECT location, MAX(date) AS max_date
+                 FROM "${tbl}"
+                 WHERE location IS NOT NULL AND TRIM(location) != ''
+                 GROUP BY location`
+            );
+            for (const r of rows) {
+                const d = r.max_date ? parseLocalDate(r.max_date) : null;
+                const ts = d && !Number.isNaN(d.getTime()) ? d.getTime() : 0;
+                recordLoc(r.location, ts);
+            }
+        }
+
+        return Array.from(byLoc.entries())
+            .sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]))
+            .map(([loc]) => loc);
+    }
+
+    /**
+     * Returns a previously succeeded `import_batches` row matching `sha256` if and only if
+     * `--skip-unchanged` can safely skip re-importing the file. Never skips a prior energy/water
+     * batch that left unlocated (`location IS NULL`) rows or whose location differs from an
+     * explicitly requested `options.location`.
+     */
+    static findSkippablePriorBatch(sha256, options = {}) {
+        if (!options.skipUnchangedFiles || options.demo || !sha256) return null;
+        const tables = new Set(dbService.getTables());
+        if (!tables.has('import_batches')) return null;
+
+        const prior = dbService.query(
+            'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 ORDER BY id DESC LIMIT 1',
+            [sha256]
+        );
+        if (prior.length === 0) return null;
+
+        const expectedSource = options.customMapping
+            ? (String(options.customMapping.source || 'custom_csv').trim() || 'custom_csv')
+            : (options.provider ? this.resolveProvider(options.provider)?.source : null);
+        if (expectedSource && prior[0].provider !== expectedSource) return null;
+
+        const batchId = prior[0].id;
+        const explicitLoc = this.normalizeEnergyLocation(options.location || options.customMapping?.defaultLocation);
+
+        if (options.requireEnergyLocation || explicitLoc) {
+            for (const tbl of ENERGY_LOCATION_TABLES) {
+                if (!tables.has(tbl)) continue;
+                const unlocated = dbService.query(
+                    `SELECT 1 FROM "${tbl}" WHERE import_batch_id = ? AND (location IS NULL OR TRIM(location) = '') LIMIT 1`,
+                    [batchId]
+                );
+                if (unlocated.length > 0) return null;
+
+                if (explicitLoc) {
+                    const diffLoc = dbService.query(
+                        `SELECT 1 FROM "${tbl}" WHERE import_batch_id = ? AND IFNULL(location, '') != ? LIMIT 1`,
+                        [batchId, explicitLoc]
+                    );
+                    if (diffLoc.length > 0) return null;
+                }
+            }
+        }
+
+        return prior[0];
+    }
+
     static async import(filename, content, options = {}) {
         await dbService.ensureInitialized();
 
         const sha256 = options.precomputedSha256 || await computeSha256Hex(options.utf8Bytes || content);
-        if (options.skipUnchangedFiles && !options.demo && sha256 && dbService.getTables().includes('import_batches')) {
-            const prior = dbService.query(
-                'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
-                [sha256]
-            );
-            const expectedSource = options.customMapping
-                ? (String(options.customMapping.source || 'custom_csv').trim() || 'custom_csv')
-                : (options.provider ? this.resolveProvider(options.provider)?.source : null);
-            if (prior.length > 0 && (!expectedSource || prior[0].provider === expectedSource)) {
-                return {
-                    success: 0,
-                    skipped: 1,
-                    skippedUnchanged: true,
-                    errors: 0,
-                    message: `Skipped unchanged file (${prior[0].provider || filename}): ${prior[0].rows_processed} rows already imported.`
-                };
-            }
+        const skippable = this.findSkippablePriorBatch(sha256, options);
+        if (skippable) {
+            return {
+                success: 0,
+                skipped: 1,
+                skippedUnchanged: true,
+                errors: 0,
+                importerSource: skippable.provider || null,
+                message: `Skipped unchanged file (${skippable.provider || filename}): ${skippable.rows_processed} rows already imported.`
+            };
         }
 
         const parsed = await this.parseAndMap(filename, content, { ...options, precomputedSha256: sha256 });
@@ -467,23 +582,16 @@ export class DataImporter {
 
         console.log(`Detected format: ${importerName}`);
 
-        if (options.skipUnchangedFiles && !options.demo && sha256 && dbService.getTables().includes('import_batches')) {
-            const prior = dbService.query(
-                'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
-                [sha256]
-            );
-            const expectedSource = options.customMapping
-                ? (String(options.customMapping.source || 'custom_csv').trim() || 'custom_csv')
-                : (options.provider ? this.resolveProvider(options.provider)?.source : null);
-            if (prior.length > 0 && (!expectedSource || prior[0].provider === expectedSource)) {
-                return {
-                    success: 0,
-                    skipped: 1,
-                    skippedUnchanged: true,
-                    errors: 0,
-                    message: `Skipped unchanged file (${prior[0].provider || filename}): ${prior[0].rows_processed} rows already imported.`
-                };
-            }
+        const skippable = this.findSkippablePriorBatch(sha256, options);
+        if (skippable) {
+            return {
+                success: 0,
+                skipped: 1,
+                skippedUnchanged: true,
+                errors: 0,
+                importerSource: skippable.provider || null,
+                message: `Skipped unchanged file (${skippable.provider || filename}): ${skippable.rows_processed} rows already imported.`
+            };
         }
 
         const prevSuppress = dbService.suppressModificationEvents;
@@ -583,7 +691,21 @@ export class DataImporter {
                 }
             }
 
-            this._reconcileEnergyLocations(itemsByTable, options, scope);
+            const { energyLocations, missingLocation } = this._reconcileEnergyLocations(itemsByTable, options, scope);
+            if (missingLocation && options.requireEnergyLocation) {
+                dbService.query('ROLLBACK');
+                return {
+                    batchId: null,
+                    importerName,
+                    importerSource,
+                    success: 0,
+                    skipped: 0,
+                    errors: 1,
+                    errorDetails: ['Location is required for energy and water imports.'],
+                    reason: 'location_required',
+                    message: `Not imported — "${filename}" (${importerName}) requires a property/meter location.`
+                };
+            }
 
             const sleepStageRunPayloads = itemsByTable._sleep_stage_runs || null;
             if (sleepStageRunPayloads) {
@@ -957,6 +1079,7 @@ export class DataImporter {
                 errorDetails,
                 importedTables,
                 accountNames,
+                energyLocations,
                 minDate: minDateStr,
                 maxDate: maxDateStr,
                 message: `Type: ${importerName}. Processed: ${successCount}.${skipInvalidMsg} Errors: ${errorCount}`
@@ -996,170 +1119,101 @@ export class DataImporter {
         return false;
     }
 
-    /**
-     * Resolves the latest known location for energy/water imports lacking embedded location metadata
-     * (such as Tesla Solar/Powerwall and Flume Water CSV exports).
-     *
-     * Priority:
-     * 1. Most recent non-empty `location` recorded across `electricity_hourly`, `gas_daily`, and `water_daily`
-     *    (so Tesla/Flume align with the property's utility meter address and merge cleanly).
-     * 2. Most recent `place_visits` address or name (preferring Home visits when present, else latest visit)
-     *    or formatted coordinates (`lat, lng`).
-     * 3. Most recent `location` GPS coordinates (`lat, lng`).
-     */
-    static resolveLatestEnergyLocation(scope = null) {
-        const execQuery = (sql, params = []) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
-        const tables = new Set(dbService.getTables());
-
-        let bestEnergyLoc = null;
-        let bestEnergyTs = -Infinity;
-
-        if (tables.has('electricity_hourly')) {
-            const rows = execQuery(
-                "SELECT location, timestamp FROM electricity_hourly WHERE location IS NOT NULL AND TRIM(location) != '' ORDER BY timestamp DESC, id DESC LIMIT 1"
-            );
-            if (rows.length > 0) {
-                const ts = Number(rows[0].timestamp || 0);
-                if (ts >= bestEnergyTs) {
-                    bestEnergyTs = ts;
-                    bestEnergyLoc = String(rows[0].location).trim();
-                }
-            }
-        }
-
-        for (const dailyTbl of ['gas_daily', 'water_daily']) {
-            if (!tables.has(dailyTbl)) continue;
-            const rows = execQuery(
-                `SELECT location, date FROM "${dailyTbl}" WHERE location IS NOT NULL AND TRIM(location) != '' ORDER BY date DESC, id DESC LIMIT 1`
-            );
-            if (rows.length > 0 && rows[0].date) {
-                const d = parseLocalDate(rows[0].date);
-                const ts = Number.isNaN(d.getTime()) ? 0 : (d.getTime() + 86399999);
-                if (ts > bestEnergyTs) {
-                    bestEnergyTs = ts;
-                    bestEnergyLoc = String(rows[0].location).trim();
-                }
-            }
-        }
-
-        if (bestEnergyLoc) {
-            return bestEnergyLoc;
-        }
-
-        if (tables.has('place_visits')) {
-            const homeNamed = execQuery(
-                `SELECT name, address FROM place_visits
-                 WHERE UPPER(IFNULL(semantic_type, '')) LIKE '%HOME%'
-                   AND ((address IS NOT NULL AND TRIM(address) != '') OR (name IS NOT NULL AND TRIM(name) != ''))
-                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
-            );
-            if (homeNamed.length > 0) {
-                return String(homeNamed[0].address || homeNamed[0].name).trim();
-            }
-
-            const latestNamed = execQuery(
-                `SELECT name, address FROM place_visits
-                 WHERE (address IS NOT NULL AND TRIM(address) != '') OR (name IS NOT NULL AND TRIM(name) != '')
-                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
-            );
-            if (latestNamed.length > 0) {
-                return String(latestNamed[0].address || latestNamed[0].name).trim();
-            }
-
-            const latestVisitCoords = execQuery(
-                `SELECT lat, lng FROM place_visits
-                 WHERE lat IS NOT NULL AND lng IS NOT NULL
-                 ORDER BY COALESCE(end_timestamp, timestamp) DESC, timestamp DESC, id DESC LIMIT 1`
-            );
-            if (latestVisitCoords.length > 0) {
-                return `${Number(latestVisitCoords[0].lat).toFixed(4)}, ${Number(latestVisitCoords[0].lng).toFixed(4)}`;
-            }
-        }
-
-        if (tables.has('location')) {
-            const latestGps = execQuery(
-                'SELECT lat, lng FROM location WHERE lat IS NOT NULL AND lng IS NOT NULL ORDER BY timestamp DESC, id DESC LIMIT 1'
-            );
-            if (latestGps.length > 0) {
-                return `${Number(latestGps[0].lat).toFixed(4)}, ${Number(latestGps[0].lng).toFixed(4)}`;
-            }
-        }
-
-        return null;
-    }
-
     static _reconcileEnergyLocations(itemsByTable, options = {}, scope = null) {
         const energyEntries = Object.entries(itemsByTable).filter(
             ([tbl, list]) => ENERGY_LOCATION_TABLES.has(tbl) && Array.isArray(list) && list.length > 0
         );
-        if (energyEntries.length === 0) return;
+        if (energyEntries.length === 0) {
+            return { energyLocations: [], missingLocation: false };
+        }
 
-        const explicitLoc = options.location
-            ? String(options.location).trim().replace(/\s+/g, ' ')
-            : '';
+        const explicitLoc = this.normalizeEnergyLocation(
+            options.location || options.customMapping?.defaultLocation
+        );
 
-        let batchConcreteLoc = explicitLoc || null;
-        let hasUnlocatedItems = false;
+        const seenLocations = new Set();
+        const energyLocations = [];
+        let missingLocation = false;
 
         for (const [, list] of energyEntries) {
             for (const item of list) {
-                if (explicitLoc && (!options.customMapping || !item.location)) {
+                const currentLoc = this.normalizeEnergyLocation(item.location);
+                if (explicitLoc && (!options.customMapping || !currentLoc)) {
                     item.location = explicitLoc;
-                } else if (item.location) {
-                    item.location = String(item.location).trim().replace(/\s+/g, ' ');
-                }
-                if (item.location) {
-                    if (!batchConcreteLoc) batchConcreteLoc = item.location;
+                } else if (currentLoc) {
+                    item.location = currentLoc;
                 } else {
-                    hasUnlocatedItems = true;
+                    delete item.location;
+                }
+
+                if (item.location) {
+                    if (!seenLocations.has(item.location)) {
+                        seenLocations.add(item.location);
+                        energyLocations.push(item.location);
+                    }
+                } else {
+                    missingLocation = true;
                 }
             }
         }
 
-        if (hasUnlocatedItems) {
-            const fallbackLoc = batchConcreteLoc || this.resolveLatestEnergyLocation(scope);
-            if (fallbackLoc) {
-                for (const [, list] of energyEntries) {
-                    for (const item of list) {
-                        if (!item.location) {
-                            item.location = fallbackLoc;
+        // When importing located energy/water rows for a source, clean up any orphaned unlocated
+        // (`location IS NULL`) rows from the same source in the overlapping time/date window so
+        // re-importing with a chosen location supersedes prior unlocated imports cleanly.
+        if (energyLocations.length > 0) {
+            const execRun = (sql, params = []) => scope ? scope.run(sql, params) : dbService.query(sql, params);
+            const tables = new Set(dbService.getTables());
+
+            for (const [tbl, list] of energyEntries) {
+                if (!tables.has(tbl)) continue;
+                const bySource = new Map();
+                for (const item of list) {
+                    if (!item.location) continue;
+                    const src = item.source ?? '';
+                    if (tbl === 'electricity_hourly') {
+                        const ts = item.timestamp;
+                        if (typeof ts !== 'number' || !Number.isFinite(ts)) continue;
+                        const span = bySource.get(src);
+                        if (!span) bySource.set(src, { min: ts, max: ts });
+                        else {
+                            if (ts < span.min) span.min = ts;
+                            if (ts > span.max) span.max = ts;
+                        }
+                    } else {
+                        const dt = item.date;
+                        if (!dt) continue;
+                        const span = bySource.get(src);
+                        if (!span) bySource.set(src, { min: dt, max: dt });
+                        else {
+                            if (dt < span.min) span.min = dt;
+                            if (dt > span.max) span.max = dt;
                         }
                     }
                 }
-            }
-        }
 
-        // If a concrete utility location arrives after an earlier unlocated import (e.g. Tesla imported
-        // into an empty DB before PG&E), backfill the unlocated energy rows so both sources unify.
-        if (batchConcreteLoc) {
-            const execQuery = (sql, params = []) => scope ? scope.queryAll(sql, params) : dbService.query(sql, params);
-            const execRun = (sql, params = []) => scope ? scope.run(sql, params) : dbService.query(sql, params);
-            const tables = new Set(dbService.getTables());
-            const existingLocs = new Set();
-
-            for (const tbl of ENERGY_LOCATION_TABLES) {
-                if (!tables.has(tbl)) continue;
-                const rows = execQuery(
-                    `SELECT DISTINCT location FROM "${tbl}" WHERE location IS NOT NULL AND TRIM(location) != ''`
-                );
-                for (const r of rows) existingLocs.add(String(r.location).trim());
-            }
-
-            if (existingLocs.size === 0 || (existingLocs.size === 1 && existingLocs.has(batchConcreteLoc))) {
-                for (const tbl of ENERGY_LOCATION_TABLES) {
-                    if (!tables.has(tbl)) continue;
-                    const unlocated = execQuery(
-                        `SELECT COUNT(*) AS cnt FROM "${tbl}" WHERE location IS NULL OR TRIM(location) = ''`
-                    );
-                    if (unlocated.length > 0 && Number(unlocated[0].cnt) > 0) {
+                for (const [src, span] of bySource.entries()) {
+                    if (tbl === 'electricity_hourly') {
                         execRun(
-                            `UPDATE OR IGNORE "${tbl}" SET location = ? WHERE location IS NULL OR TRIM(location) = ''`,
-                            [batchConcreteLoc]
+                            `DELETE FROM electricity_hourly
+                             WHERE (location IS NULL OR TRIM(location) = '')
+                               AND IFNULL(source, '') = ?
+                               AND timestamp >= ? AND timestamp <= ?`,
+                            [src, span.min, span.max]
+                        );
+                    } else {
+                        execRun(
+                            `DELETE FROM "${tbl}"
+                             WHERE (location IS NULL OR TRIM(location) = '')
+                               AND IFNULL(source, '') = ?
+                               AND date >= ? AND date <= ?`,
+                            [src, span.min, span.max]
                         );
                     }
                 }
             }
         }
+
+        return { energyLocations, missingLocation };
     }
 
     static _attachSleepStageRuns(payloads, scope) {
@@ -2041,16 +2095,16 @@ export class DataImporter {
         const batchId = data.import_batch_id ?? null;
 
         if (table === 'electricity_hourly') {
-            let gridImport = data.grid_import_kwh ?? 0;
-            let gridExport = data.grid_export_kwh ?? 0;
-            if (data._isDailyAggregate && checkNearbyOtherElectricity && (gridImport !== 0 || gridExport !== 0)) {
+            let gridImport = data.grid_import_kwh ?? null;
+            let gridExport = data.grid_export_kwh ?? null;
+            if (data._isDailyAggregate && checkNearbyOtherElectricity && ((gridImport ?? 0) !== 0 || (gridExport ?? 0) !== 0)) {
                 const nearbyOther = execQuery(
                     "SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(location, '') = ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
                     [data.timestamp - 12 * 3600000, data.timestamp + 12 * 3600000, data.location ?? '', data.source || '']
                 );
                 if (nearbyOther.length > 0 && Number(nearbyOther[0].cnt) > 1) {
-                    gridImport = 0;
-                    gridExport = 0;
+                    gridImport = null;
+                    gridExport = null;
                 }
             }
             execRun(
@@ -2060,11 +2114,11 @@ export class DataImporter {
                     data.location || null,
                     gridImport,
                     gridExport,
-                    data.solar_kwh ?? 0,
-                    data.home_consumption_kwh ?? 0,
-                    data.vehicle_kwh ?? 0,
-                    data.battery_kwh ?? 0,
-                    data.cost_usd ?? 0,
+                    data.solar_kwh ?? null,
+                    data.home_consumption_kwh ?? null,
+                    data.vehicle_kwh ?? null,
+                    data.battery_kwh ?? null,
+                    data.cost_usd ?? null,
                     batchId,
                     data.source,
                     data.note || null

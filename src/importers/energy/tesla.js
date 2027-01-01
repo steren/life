@@ -3,26 +3,49 @@ import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 const TESLA_ENERGY_COLUMNS = [
     'Solar Energy (kWh)',
+    'Solar (kWh)',
     'Home (kWh)',
+    'Home Usage (kWh)',
     'From Powerwall (kWh)',
     'To Powerwall (kWh)',
     'Powerwall (kWh)',
     'Vehicle (kWh)',
+    'Wall Connector (kWh)',
     'From Grid (kWh)',
     'To Grid (kWh)',
     'Grid (kWh)'
+];
+
+const TESLA_TIME_COLUMNS = [
+    'Date time',
+    'Date Time',
+    'Date/Time',
+    'DateTime',
+    'Timestamp',
+    'Date'
 ];
 
 function round4(n) {
     return Math.round(n * 10000) / 10000;
 }
 
+function getFieldCI(row, ...names) {
+    for (const name of names) {
+        if (name in row) return row[name];
+    }
+    const lowerMap = new Map(Object.keys(row).map(k => [k.trim().toLowerCase(), row[k]]));
+    for (const name of names) {
+        const val = lowerMap.get(name.toLowerCase());
+        if (val !== undefined) return val;
+    }
+    return undefined;
+}
+
 function extractOptionalLocation(row, context) {
-    for (const key of ['Location', 'location', 'Address', 'address', 'Site', 'site', 'Site Name', 'site_name']) {
-        if (key in row && row[key] !== undefined && row[key] !== null) {
-            const cleaned = String(row[key]).trim().replace(/\s+/g, ' ');
-            if (cleaned) return cleaned;
-        }
+    const rawLoc = getFieldCI(row, 'Location', 'Address', 'Service Address', 'Site', 'Site Name', 'Property');
+    if (rawLoc !== undefined && rawLoc !== null) {
+        const cleaned = String(rawLoc).trim().replace(/\s+/g, ' ');
+        if (cleaned) return cleaned;
     }
     if (context && typeof context === 'object') {
         if ('_cachedPreambleLocation' in context) return context._cachedPreambleLocation;
@@ -32,7 +55,12 @@ function extractOptionalLocation(row, context) {
             for (const pRow of preamble) {
                 if (!Array.isArray(pRow) || pRow.length < 2) continue;
                 if (/^(?:service\s+address|address|location|property|site(?:\s+name)?)$/i.test(String(pRow[0] ?? '').trim())) {
-                    const candidate = String(pRow[1] ?? '').trim().replace(/\s+/g, ' ');
+                    const candidate = pRow
+                        .slice(1)
+                        .map(c => String(c ?? '').trim())
+                        .filter(Boolean)
+                        .join(', ')
+                        .replace(/\s+/g, ' ');
                     if (candidate) {
                         found = candidate;
                         break;
@@ -55,23 +83,26 @@ export class TeslaImporter extends BaseImporter {
         if (!rows || !Array.isArray(rows) || rows.length === 0) return false;
         const first = rows[0];
         if (!first || typeof first !== 'object') return false;
-        const keys = Object.keys(first);
-        if (keys.some(k => k.includes('Solar Energy'))) return true;
-        const hasDateTime = 'Date time' in first || 'Date Time' in first;
-        if (!hasDateTime) return false;
-        const matchedCols = TESLA_ENERGY_COLUMNS.filter(col => col in first);
+        if (getFieldCI(first, ...TESLA_TIME_COLUMNS) === undefined) return false;
+
+        const lowerKeys = Object.keys(first).map(k => k.trim().toLowerCase());
+        if (lowerKeys.some(k => k.includes('solar energy'))) return true;
+
+        if (getFieldCI(first, 'Date time', 'Date/Time', 'DateTime') === undefined) return false;
+        const lowerSet = new Set(lowerKeys);
+        const matchedCols = TESLA_ENERGY_COLUMNS.filter(col => lowerSet.has(col.toLowerCase()));
         return matchedCols.length >= 2;
     }
 
     static detectConfidence(rows, context = {}) {
         if (!this.detect(rows, context)) return 0;
         const first = rows[0];
-        const hasDateTime = 'Date time' in first || 'Date Time' in first;
-        return hasDateTime ? 88 : 75;
+        const hasDateTime = getFieldCI(first, 'Date time', 'Date/Time', 'DateTime') !== undefined;
+        return hasDateTime ? 88 : 78;
     }
 
     static mapRow(row, context = {}) {
-        const timeStr = row['Date time'] ?? row['Date Time'];
+        const timeStr = getFieldCI(row, ...TESLA_TIME_COLUMNS);
         if (!timeStr) return null;
 
         const isoTime = parseFlexibleTimestamp(timeStr);
@@ -79,29 +110,39 @@ export class TeslaImporter extends BaseImporter {
         const location = extractOptionalLocation(row, context);
 
         let batteryKwh = 0;
-        if ('From Powerwall (kWh)' in row && row['From Powerwall (kWh)'] !== '') {
-            batteryKwh = parseFloat(row['From Powerwall (kWh)']) || 0;
-        } else if ('Powerwall (kWh)' in row && row['Powerwall (kWh)'] !== '') {
-            batteryKwh = parseFloat(row['Powerwall (kWh)']) || 0;
+        const fromPw = getFieldCI(row, 'From Powerwall (kWh)');
+        const pw = getFieldCI(row, 'Powerwall (kWh)');
+        if (fromPw !== undefined && fromPw !== '') {
+            batteryKwh = parseFloat(fromPw) || 0;
+        } else if (pw !== undefined && pw !== '') {
+            batteryKwh = parseFloat(pw) || 0;
         }
+
+        const solarRaw = getFieldCI(row, 'Solar Energy (kWh)', 'Solar (kWh)');
+        const homeRaw = getFieldCI(row, 'Home (kWh)', 'Home Usage (kWh)');
+        const vehicleRaw = getFieldCI(row, 'Vehicle (kWh)', 'Wall Connector (kWh)');
 
         const data = {
             timestamp: isoTime,
-            solar_kwh: parseFloat(row['Solar Energy (kWh)']) || 0,
-            home_consumption_kwh: parseFloat(row['Home (kWh)']) || 0,
-            vehicle_kwh: parseFloat(row['Vehicle (kWh)']) || 0,
+            solar_kwh: parseFloat(solarRaw) || 0,
+            home_consumption_kwh: parseFloat(homeRaw) || 0,
+            vehicle_kwh: parseFloat(vehicleRaw) || 0,
             battery_kwh: batteryKwh
         };
         if (location) data.location = location;
 
-        if ('From Grid (kWh)' in row && row['From Grid (kWh)'] !== '') {
-            data.grid_import_kwh = parseFloat(row['From Grid (kWh)']) || 0;
+        const fromGrid = getFieldCI(row, 'From Grid (kWh)');
+        const toGrid = getFieldCI(row, 'To Grid (kWh)');
+        const netGridRaw = getFieldCI(row, 'Grid (kWh)');
+
+        if (fromGrid !== undefined && fromGrid !== '') {
+            data.grid_import_kwh = parseFloat(fromGrid) || 0;
         }
-        if ('To Grid (kWh)' in row && row['To Grid (kWh)'] !== '') {
-            data.grid_export_kwh = parseFloat(row['To Grid (kWh)']) || 0;
+        if (toGrid !== undefined && toGrid !== '') {
+            data.grid_export_kwh = parseFloat(toGrid) || 0;
         }
-        if (!('grid_import_kwh' in data) && !('grid_export_kwh' in data) && 'Grid (kWh)' in row && row['Grid (kWh)'] !== '') {
-            const netGrid = parseFloat(row['Grid (kWh)']) || 0;
+        if (!('grid_import_kwh' in data) && !('grid_export_kwh' in data) && netGridRaw !== undefined && netGridRaw !== '') {
+            const netGrid = parseFloat(netGridRaw) || 0;
             if (netGrid >= 0) {
                 data.grid_import_kwh = netGrid;
                 data.grid_export_kwh = 0;

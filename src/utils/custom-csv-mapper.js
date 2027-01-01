@@ -1641,8 +1641,13 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                 case '_net_grid_kwh': {
                     const n = parseFlexibleNumber(strVal);
                     if (!Number.isNaN(n)) {
-                        if (n >= 0) out.grid_import_kwh = (out.grid_import_kwh || 0) + n;
-                        else out.grid_export_kwh = (out.grid_export_kwh || 0) + Math.abs(n);
+                        if (n >= 0) {
+                            out.grid_import_kwh = (out.grid_import_kwh || 0) + n;
+                            if (out.grid_export_kwh === undefined) out.grid_export_kwh = 0;
+                        } else {
+                            out.grid_export_kwh = (out.grid_export_kwh || 0) + Math.abs(n);
+                            if (out.grid_import_kwh === undefined) out.grid_import_kwh = 0;
+                        }
                     }
                     continue;
                 }

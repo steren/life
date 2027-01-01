@@ -1,5 +1,5 @@
 import { dbService } from '../db.js';
-import { DataImporter } from '../services/data-importer.js';
+import { computeSha256Hex, DataImporter } from '../services/data-importer.js';
 import JSZip from 'jszip';
 import * as dataRepository from '../services/data-repository.js';
 import { escapeHtml } from '../utils/html.js';
@@ -205,11 +205,13 @@ function classifyImportResult(result) {
         const skippedInvalid = Number(result.skippedInvalidRows || 0);
         const importedTables = Array.isArray(result.importedTables) ? result.importedTables : [];
         const accountNames = Array.isArray(result.accountNames) ? result.accountNames : [];
+        const energyLocations = Array.isArray(result.energyLocations) ? result.energyLocations : [];
+        const scopeLabels = [...accountNames, ...energyLocations];
         const detailParts = [];
         if (importedTables.length > 0) {
             const tableLabel = importedTables.map(t => t.table).join(', ');
-            const acctSuffix = accountNames.length > 0 ? ` (${accountNames.join(', ')})` : '';
-            detailParts.push(`→ ${tableLabel}${acctSuffix}`);
+            const scopeSuffix = scopeLabels.length > 0 ? ` (${scopeLabels.join(', ')})` : '';
+            detailParts.push(`→ ${tableLabel}${scopeSuffix}`);
         }
         if (result.minDate && result.maxDate) {
             detailParts.push(result.minDate === result.maxDate ? result.minDate : `${result.minDate} – ${result.maxDate}`);
@@ -284,7 +286,16 @@ function createImportBatchWorker() {
                             return;
                         }
                         if (typeof onEvent === 'function') {
-                            onEvent(msg);
+                            onEvent(msg, {
+                                replyLocation(requestId, payload = {}) {
+                                    worker.postMessage({
+                                        id,
+                                        action: 'provide-location',
+                                        requestId,
+                                        ...payload
+                                    });
+                                }
+                            });
                         }
                     };
 
@@ -655,8 +666,7 @@ export class ImportView extends HTMLElement {
 
     handleDocumentPaste(e) {
         if (!this.isConnected) return;
-        const searchDialog = document.getElementById('global-search-dialog');
-        if (searchDialog && searchDialog.open) return;
+        if (document.querySelector('dialog[open]')) return;
         const modal = document.getElementById('modal-overlay');
         if (modal && !modal.classList.contains('hidden')) return;
 
@@ -1137,7 +1147,7 @@ export class ImportView extends HTMLElement {
                         <div class="mapper-config-field">
                             <label for="mapper-location-input">Location / Address</label>
                             <input type="text" id="mapper-location-input" class="text-input" list="mapper-locations-datalist"
-                                value="${escapeHtml(st.defaultLocation || '')}" placeholder="Latest location (auto)">
+                                value="${escapeHtml(st.defaultLocation || '')}" placeholder="e.g. 123 Main St (prompts if blank)">
                             <datalist id="mapper-locations-datalist">
                                 ${existingEnergyLocations.map(loc => `<option value="${escapeHtml(loc)}"></option>`).join('')}
                             </datalist>
@@ -1469,6 +1479,161 @@ export class ImportView extends HTMLElement {
                 await this.scanDirectory(entry, relPath, fileList);
             }
         }
+    }
+
+    /**
+     * Prompts the user with a modal `<dialog>` when an energy or water export (e.g. Tesla, Flume,
+     * or custom CSV) has no embedded service address. Offers quick-pick chips for any existing
+     * property locations in the database plus free-text entry for a new address/site name.
+     */
+    promptForEnergyLocation({
+        filename = '',
+        importerName = '',
+        importerSource = '',
+        knownLocations = [],
+        remainingFiles = 0
+    } = {}) {
+        return new Promise((resolve) => {
+            const { dir, base } = splitFilePath(filename || 'file');
+            const providerLabel = formatProviderLabel(importerSource || importerName);
+            const cleanKnown = Array.isArray(knownLocations)
+                ? knownLocations.map(l => DataImporter.normalizeEnergyLocation(l)).filter(Boolean)
+                : [];
+            const defaultLoc = cleanKnown.length > 0 ? cleanKnown[0] : '';
+
+            const dialog = document.createElement('dialog');
+            dialog.className = 'import-location-dialog';
+            dialog.setAttribute('aria-labelledby', 'import-loc-dialog-title');
+
+            dialog.innerHTML = `
+                <form id="import-loc-form" class="import-location-dialog-body" novalidate>
+                    <div class="import-location-dialog-header">
+                        <h3 id="import-loc-dialog-title">Property Location Required</h3>
+                    </div>
+                    <p class="import-location-dialog-desc">
+                        <strong>${escapeHtml(base)}</strong>${dir ? ` <span class="text-muted">(${escapeHtml(dir)})</span>` : ''}${providerLabel ? ` · <span class="import-provider-badge">${escapeHtml(providerLabel)}</span>` : ''}
+                        does not include a service address. Select an existing property location or enter a new address so energy and water charts group it accurately.
+                    </p>
+
+                    ${cleanKnown.length > 0 ? `
+                        <div class="import-location-known-group">
+                            <span class="import-location-known-label">Existing locations in database</span>
+                            <div class="import-location-chips" role="group" aria-label="Existing property locations">
+                                ${cleanKnown.map((loc, idx) => `
+                                    <button type="button"
+                                        class="import-location-chip${idx === 0 ? ' is-selected' : ''}"
+                                        data-loc-index="${idx}">${escapeHtml(loc)}</button>
+                                `).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
+
+                    <div class="import-location-field">
+                        <label for="import-loc-input">Property address or location name</label>
+                        <input type="text" id="import-loc-input" class="text-input"
+                            value="${escapeHtml(defaultLoc)}"
+                            placeholder="e.g. 1234 Main St, Mountain View CA"
+                            autocomplete="street-address">
+                        <span id="import-loc-error" class="mapper-validation-msg is-warning" hidden>
+                            Enter or select a property location to continue.
+                        </span>
+                    </div>
+
+                    ${remainingFiles > 0 ? `
+                        <label class="checkbox-label import-location-apply-all">
+                            <input type="checkbox" id="import-loc-apply-all-cb" checked>
+                            Use this location for other locationless energy/water files in this import
+                        </label>
+                    ` : ''}
+
+                    <div class="import-location-dialog-footer">
+                        <button type="button" id="import-loc-skip-btn" class="secondary-btn">Skip File</button>
+                        <button type="submit" id="import-loc-confirm-btn" class="primary-btn">Continue Import</button>
+                    </div>
+                </form>
+            `;
+
+            document.body.appendChild(dialog);
+
+            const form = dialog.querySelector('#import-loc-form');
+            const input = dialog.querySelector('#import-loc-input');
+            const errEl = dialog.querySelector('#import-loc-error');
+            const applyAllCb = dialog.querySelector('#import-loc-apply-all-cb');
+            const skipBtn = dialog.querySelector('#import-loc-skip-btn');
+            const chipBtns = Array.from(dialog.querySelectorAll('.import-location-chip'));
+
+            let settled = false;
+            const finish = (outcome) => {
+                if (settled) return;
+                settled = true;
+                try {
+                    if (dialog.open) dialog.close();
+                } catch {}
+                dialog.remove();
+                resolve(outcome);
+            };
+
+            const syncChipHighlight = () => {
+                const normalized = DataImporter.normalizeEnergyLocation(input.value);
+                for (let idx = 0; idx < chipBtns.length; idx++) {
+                    chipBtns[idx].classList.toggle('is-selected', cleanKnown[idx] === normalized);
+                }
+                if (normalized && errEl) {
+                    errEl.hidden = true;
+                }
+            };
+
+            for (const btn of chipBtns) {
+                btn.addEventListener('click', () => {
+                    const idx = Number(btn.dataset.locIndex);
+                    if (idx >= 0 && idx < cleanKnown.length) {
+                        input.value = cleanKnown[idx];
+                        syncChipHighlight();
+                        input.focus();
+                    }
+                });
+            }
+
+            input.addEventListener('input', syncChipHighlight);
+
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                const chosen = DataImporter.normalizeEnergyLocation(input.value);
+                if (!chosen) {
+                    if (errEl) errEl.hidden = false;
+                    input.focus();
+                    return;
+                }
+                finish({
+                    location: chosen,
+                    applyToRemaining: applyAllCb ? Boolean(applyAllCb.checked) : true,
+                    cancelled: false
+                });
+            });
+
+            skipBtn.addEventListener('click', () => {
+                finish({ location: '', applyToRemaining: false, cancelled: true });
+            });
+
+            dialog.addEventListener('cancel', (e) => {
+                e.preventDefault();
+                finish({ location: '', applyToRemaining: false, cancelled: true });
+            });
+
+            dialog.addEventListener('close', () => {
+                finish({ location: '', applyToRemaining: false, cancelled: true });
+            });
+
+            if (typeof dialog.showModal === 'function') {
+                dialog.showModal();
+            } else {
+                dialog.setAttribute('open', '');
+            }
+            requestAnimationFrame(() => {
+                input.focus();
+                input.select();
+            });
+        });
     }
 
     async retryImportValidRows(filename) {
@@ -1888,8 +2053,14 @@ export class ImportView extends HTMLElement {
                         dbBytes: existingDbSnapshot,
                         files: descriptors,
                         options,
-                        onEvent: (msg) => {
-                            if (msg.type === 'zip-start') {
+                        onEvent: (msg, controls) => {
+                            if (msg.type === 'need-location') {
+                                flushUi();
+                                Promise.resolve(this.promptForEnergyLocation(msg)).then(
+                                    (reply) => controls.replyLocation(msg.requestId, reply),
+                                    () => controls.replyLocation(msg.requestId, { cancelled: true })
+                                );
+                            } else if (msg.type === 'zip-start') {
                                 const { base } = splitFilePath(msg.filename);
                                 currentHeading = `Extracting ${base}…`;
                                 scheduleUiFlush();
@@ -2086,8 +2257,10 @@ export class ImportView extends HTMLElement {
 
                 totalFiles = filesToProcess.length;
                 let lastYieldTime = Date.now();
+                let fallbackPromptedLocation = '';
 
-                for (const file of filesToProcess) {
+                for (let fileIdx = 0; fileIdx < filesToProcess.length; fileIdx++) {
+                    const file = filesToProcess[fileIdx];
                     const { dir, base } = splitFilePath(file.name);
                     currentHeading = `Importing ${base}…`;
                     scheduleUiFlush();
@@ -2106,18 +2279,92 @@ export class ImportView extends HTMLElement {
                                 ? new Uint8Array(await file.blob.arrayBuffer())
                                 : new Uint8Array(await file.arrayBuffer()));
                         const { filename: effectiveName, text, utf8Bytes } = await decodeImportBytes(rawBytes, file.name);
-                        const result = await DataImporter.import(effectiveName, text, {
+                        const sha256 = await computeSha256Hex(utf8Bytes || text);
+
+                        let result = null;
+                        const skippable = DataImporter.findSkippablePriorBatch(sha256, {
                             ...options,
-                            utf8Bytes,
-                            suppressNotify: true,
-                            yieldEveryRows: 3000,
-                            onRowProgress: (rowsDone, rowsTotal) => {
-                                if (rowsTotal >= 5000) {
-                                    currentHeading = `Importing ${base} (${rowsDone.toLocaleString()} / ${rowsTotal.toLocaleString()} rows)…`;
-                                    scheduleUiFlush();
+                            requireEnergyLocation: true
+                        });
+                        if (skippable) {
+                            result = {
+                                success: 0,
+                                skipped: 1,
+                                skippedUnchanged: true,
+                                errors: 0,
+                                importerSource: skippable.provider || null,
+                                message: `Skipped unchanged file (${skippable.provider || effectiveName}): ${skippable.rows_processed} rows already imported.`
+                            };
+                        }
+
+                        if (!result) {
+                            const parsed = await DataImporter.parseAndMap(effectiveName, text, {
+                                ...options,
+                                precomputedSha256: sha256,
+                                utf8Bytes
+                            });
+                            if (parsed.abortedResult) {
+                                result = parsed.abortedResult;
+                            } else {
+                                let fileOpts = options;
+                                if (DataImporter.parsedNeedsEnergyLocation(parsed, fileOpts)) {
+                                    let chosenLoc = fallbackPromptedLocation;
+                                    if (!chosenLoc) {
+                                        flushUi();
+                                        const reply = await this.promptForEnergyLocation({
+                                            filename: file.name,
+                                            importerName: parsed.importerName,
+                                            importerSource: parsed.importerSource,
+                                            knownLocations: DataImporter.listEnergyLocationsInDb(),
+                                            remainingFiles: Math.max(0, totalFiles - fileIdx - 1)
+                                        });
+                                        if (reply.cancelled || !reply.location) {
+                                            result = {
+                                                batchId: null,
+                                                importerName: parsed.importerName,
+                                                importerSource: parsed.importerSource,
+                                                success: 0,
+                                                skipped: 0,
+                                                errors: 1,
+                                                errorDetails: ['Skipped because no property/meter location was provided.'],
+                                                reason: 'location_required',
+                                                message: `Not imported — "${effectiveName}" requires a property/meter location.`
+                                            };
+                                        } else {
+                                            chosenLoc = reply.location;
+                                            if (reply.applyToRemaining) {
+                                                fallbackPromptedLocation = chosenLoc;
+                                            }
+                                        }
+                                    }
+                                    if (chosenLoc) {
+                                        fileOpts = {
+                                            ...fileOpts,
+                                            location: chosenLoc,
+                                            customMapping: fileOpts.customMapping
+                                                ? { ...fileOpts.customMapping, defaultLocation: chosenLoc }
+                                                : null
+                                        };
+                                    }
+                                }
+
+                                if (!result) {
+                                    result = await DataImporter.commitParsedImport(effectiveName, parsed, {
+                                        ...fileOpts,
+                                        requireEnergyLocation: true,
+                                        suppressNotify: true,
+                                        yieldEveryRows: 3000,
+                                        onRowProgress: (rowsDone, rowsTotal) => {
+                                            if (rowsTotal >= 5000) {
+                                                currentHeading = `Importing ${base} (${rowsDone.toLocaleString()} / ${rowsTotal.toLocaleString()} rows)…`;
+                                                scheduleUiFlush();
+                                            }
+                                        }
+                                    });
                                 }
                             }
-                        });
+                        }
+
                         if (result.batchId !== null || result.success > 0) {
                             dbWasMutated = true;
                         }

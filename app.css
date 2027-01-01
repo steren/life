@@ -4192,6 +4192,118 @@ input[type="search"].search-dialog-input:focus-visible {
     border-radius: calc(var(--radius) * 0.65);
 }
 
+/* Energy / Water Import Location Prompt Dialog */
+.import-location-dialog {
+    margin: auto;
+    width: min(520px, calc(100vw - 1.5rem));
+    max-height: 86vh;
+    padding: 0;
+    border: var(--border-width-strong) solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: var(--card-bg);
+    color: var(--text-color);
+    box-shadow: var(--shadow-pop);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.import-location-dialog::backdrop {
+    background: var(--overlay-bg);
+    backdrop-filter: blur(2px);
+}
+
+.import-location-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    padding: 1.15rem 1.25rem;
+}
+
+.import-location-dialog-header h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: var(--weight-heading);
+    color: var(--text-color);
+}
+
+.import-location-dialog-desc {
+    margin: 0;
+    font-size: 0.86rem;
+    line-height: 1.45;
+    color: var(--text-color);
+}
+
+.import-location-known-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.import-location-known-label,
+.import-location-field label {
+    font-size: 0.78rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+    text-transform: var(--label-transform);
+    letter-spacing: var(--label-tracking);
+}
+
+.import-location-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.import-location-chip {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 0.3rem 0.65rem;
+    border-radius: var(--radius-pill);
+    border: var(--border-width) solid var(--border-color);
+    background: var(--surface-muted);
+    color: var(--text-color);
+    font-family: var(--font-ui);
+    font-size: 0.8rem;
+    font-weight: var(--weight-strong);
+    text-align: left;
+    cursor: pointer;
+    word-break: break-word;
+}
+
+.import-location-chip:hover {
+    background: var(--hover-surface);
+}
+
+.import-location-chip.is-selected {
+    background: var(--primary-color);
+    border-color: var(--primary-color);
+    color: var(--primary-text);
+}
+
+.import-location-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.import-location-field .text-input {
+    width: 100%;
+}
+
+.import-location-apply-all {
+    font-size: 0.83rem;
+}
+
+.import-location-dialog-footer {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.55rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid var(--hairline-color);
+}
+
 /* Responsive Header Layout (placed after base header & date-control rules so overrides win) */
 @media (max-width: 1480px) {
     .search-trigger-kbd {

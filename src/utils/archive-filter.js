@@ -88,9 +88,9 @@ function archiveEntryPriority(name) {
     // `aggregates_distance/elevation/calories_*`, `raw_*` physiology streams) attach to them.
     if (WITHINGS_PRIMARY_BASENAMES.has(base)) return 0;
     if (WITHINGS_ENRICHMENT_BASENAMES.has(base) || WITHINGS_SUPPORTED_RAW_STREAM_RE.test(base)) return 2;
-    // Import location-bearing providers (Google Timeline, PG&E with service Address preamble)
-    // before locationless energy/water exports (Tesla, Flume) so the latest-location heuristic
-    // resolves immediately in a single pass.
+    // Import utility exports with embedded service Address preambles (e.g. PG&E) before
+    // locationless energy/water exports (Tesla, Flume) so known DB property addresses can
+    // be suggested immediately when prompting the user for a location.
     if (/\b(?:location|timeline|pge)\b|pg&e/.test(norm)) return 0;
     if (/\b(?:tesla|flume)\b/.test(norm)) return 2;
     return 1;

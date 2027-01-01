@@ -1,5 +1,5 @@
 import { APP_APPLICATION_ID, APP_SCHEMA_VERSION, dbService } from './src/db.js';
-import { DataImporter } from './src/services/data-importer.js';
+import { computeSha256Hex, DataImporter } from './src/services/data-importer.js';
 import { rollbackImportBatch } from './src/services/data-repository.js';
 import { compareArchiveEntryOrder, isSupportedArchiveEntry, MAX_ARCHIVE_ENTRY_BYTES } from './src/utils/archive-filter.js';
 import {
@@ -34,7 +34,87 @@ async function loadJsZip(host) {
     return cachedJsZipPromise;
 }
 
-async function importDecodedPayload(filename, text, utf8Bytes, options = {}, displayLabel = filename) {
+async function resolveCliEnergyLocation(host, parsed, displayLabel, sessionState, options = {}) {
+    if (sessionState && sessionState.promptedLocation) {
+        return { ok: true, location: sessionState.promptedLocation };
+    }
+
+    const knownLocations = DataImporter.listEnergyLocationsInDb();
+    const canPrompt = Boolean(
+        !options.useStdin &&
+        host &&
+        typeof host.isInteractive === 'function' &&
+        host.isInteractive() &&
+        typeof host.promptLine === 'function'
+    );
+
+    if (!canPrompt) {
+        console.error(
+            `Error: "${displayLabel}" (${parsed.importerName}) has no embedded location. Pass --location "<address or property name>".`
+        );
+        if (knownLocations.length > 0) {
+            console.error(`  Existing locations in database: ${knownLocations.map(l => `"${l}"`).join(', ')}`);
+        }
+        return { ok: false };
+    }
+
+    console.log(`\nLocation required for "${displayLabel}" (${parsed.importerName}):`);
+    if (knownLocations.length > 0) {
+        for (let i = 0; i < knownLocations.length; i++) {
+            console.log(`  [${i + 1}] ${knownLocations[i]}`);
+        }
+        const rangeHint = knownLocations.length > 1 ? `1-${knownLocations.length}` : '1';
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const ans = await host.promptLine(
+                `Select [${rangeHint}] (Enter for [1]) or type a new location: `
+            );
+            if (ans === null) {
+                console.error('Error: Import cancelled (no location provided).');
+                return { ok: false };
+            }
+            const trimmed = DataImporter.normalizeEnergyLocation(ans);
+            if (!trimmed) {
+                const chosen = knownLocations[0];
+                if (sessionState) sessionState.promptedLocation = chosen;
+                return { ok: true, location: chosen };
+            }
+            if (/^\d+$/.test(trimmed)) {
+                const idx = Number.parseInt(trimmed, 10) - 1;
+                if (idx >= 0 && idx < knownLocations.length) {
+                    const chosen = knownLocations[idx];
+                    if (sessionState) sessionState.promptedLocation = chosen;
+                    return { ok: true, location: chosen };
+                }
+                console.warn(`  Invalid selection "${trimmed}". Enter ${rangeHint} or type a location name.`);
+                continue;
+            }
+            if (sessionState) sessionState.promptedLocation = trimmed;
+            return { ok: true, location: trimmed };
+        }
+        console.error('Error: No valid location selected.');
+        return { ok: false };
+    }
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const ans = await host.promptLine('Enter property address or location name: ');
+        if (ans === null) {
+            console.error('Error: Import cancelled (no location provided).');
+            return { ok: false };
+        }
+        const trimmed = DataImporter.normalizeEnergyLocation(ans);
+        if (trimmed) {
+            if (sessionState) sessionState.promptedLocation = trimmed;
+            return { ok: true, location: trimmed };
+        }
+        console.warn('  Location cannot be empty.');
+    }
+
+    console.error('Error: Location is required for energy and water imports.');
+    return { ok: false };
+}
+
+async function importDecodedPayload(host, filename, text, utf8Bytes, options = {}, displayLabel = filename, sessionState = {}) {
+    let customMapping = null;
     if (options.targetTable) {
         const mappingBuild = buildTableMappingConfigForCsv(text, options.targetTable, {
             filename,
@@ -51,12 +131,53 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
             console.error(`Error mapping ${displayLabel} to "${options.targetTable}": ${mappingBuild.error}`);
             return { errors: 1, imported: 0 };
         }
+        customMapping = mappingBuild.config;
+    }
 
-        const result = await DataImporter.import(filename, text, {
-            ...options,
-            customMapping: mappingBuild.config,
-            utf8Bytes
+    let effectiveOptions = customMapping
+        ? { ...options, customMapping, utf8Bytes }
+        : { ...options, utf8Bytes };
+
+    const sha256 = await computeSha256Hex(utf8Bytes || text);
+    const skippable = DataImporter.findSkippablePriorBatch(sha256, {
+        ...effectiveOptions,
+        requireEnergyLocation: true
+    });
+    if (skippable) {
+        const skipMsg = `Skipped unchanged file (${skippable.provider || filename}): ${skippable.rows_processed} rows already imported.`;
+        console.log(options.targetTable ? skipMsg : (displayLabel !== filename ? `${displayLabel}: ${skipMsg}` : skipMsg));
+        return { errors: 0, imported: 0 };
+    }
+
+    const parsed = await DataImporter.parseAndMap(filename, text, {
+        ...effectiveOptions,
+        precomputedSha256: sha256
+    });
+
+    let result;
+    if (parsed.abortedResult) {
+        result = parsed.abortedResult;
+    } else {
+        if (DataImporter.parsedNeedsEnergyLocation(parsed, effectiveOptions)) {
+            const locChoice = await resolveCliEnergyLocation(host, parsed, displayLabel, sessionState, effectiveOptions);
+            if (!locChoice.ok) {
+                return { errors: 1, imported: 0 };
+            }
+            effectiveOptions = {
+                ...effectiveOptions,
+                location: locChoice.location,
+                customMapping: effectiveOptions.customMapping
+                    ? { ...effectiveOptions.customMapping, defaultLocation: locChoice.location }
+                    : null
+            };
+        }
+        result = await DataImporter.commitParsedImport(filename, parsed, {
+            ...effectiveOptions,
+            requireEnergyLocation: true
         });
+    }
+
+    if (options.targetTable) {
         if (result.skippedUnchanged) {
             console.log(result.message);
             return { errors: 0, imported: 0 };
@@ -78,7 +199,7 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
             ? `, skipped ${result.skippedInvalidRows} invalid row${result.skippedInvalidRows === 1 ? '' : 's'}`
             : '';
         console.log(
-            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${mappingBuild.config.source}"${skipNote}, errors: ${result.errors || 0}).`
+            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${effectiveOptions.customMapping.source}"${skipNote}, errors: ${result.errors || 0}).`
         );
         if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
             for (const detail of result.errorDetails.slice(0, 5)) {
@@ -88,7 +209,6 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
         return { errors: result.errors || 0, imported: result.success || 0 };
     }
 
-    const result = await DataImporter.import(filename, text, { ...options, utf8Bytes });
     console.log(displayLabel !== filename ? `${displayLabel}: ${result.message || 'Processed'}` : (result.message || `Processed ${displayLabel}`));
     if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
         const prefix = result.skippedInvalidRows > 0 ? 'Skipped row' : 'Row error';
@@ -102,7 +222,7 @@ async function importDecodedPayload(filename, text, utf8Bytes, options = {}, dis
     return { errors: result.errors || 0, imported: result.success || 0 };
 }
 
-async function processZipFile(host, zipPath, options = {}) {
+async function processZipFile(host, zipPath, options = {}, sessionState = {}) {
     const JSZip = await loadJsZip(host);
     const rawBytes = await host.readBytes(zipPath);
     const zip = await JSZip.loadAsync(rawBytes);
@@ -125,7 +245,7 @@ async function processZipFile(host, zipPath, options = {}) {
         }
         const entryBytes = await entry.async('uint8array');
         const { filename, text, utf8Bytes } = await decodeImportBytes(entryBytes, entry.name);
-        const outcome = await importDecodedPayload(filename, text, utf8Bytes, options, entry.name);
+        const outcome = await importDecodedPayload(host, filename, text, utf8Bytes, options, entry.name, sessionState);
         totalErrors += outcome.errors;
         totalImported += outcome.imported;
     }
@@ -133,7 +253,7 @@ async function processZipFile(host, zipPath, options = {}) {
     return { errors: totalErrors, imported: totalImported };
 }
 
-async function processPath(host, inputPath, options = {}, isRootCall = true) {
+async function processPath(host, inputPath, options = {}, isRootCall = true, sessionState = {}) {
     const stat = await host.stat(inputPath);
     let totalErrors = 0;
     let totalImported = 0;
@@ -151,12 +271,12 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
             if (!childStat.isDirectory && !isZip && options.targetTable && !/\.(?:csv|tsv|txt)(?:\.gz)?$/i.test(file)) {
                 continue;
             }
-            const outcome = await processPath(host, childPath, options, false);
+            const outcome = await processPath(host, childPath, options, false, sessionState);
             totalErrors += outcome.errors;
             totalImported += outcome.imported;
         }
     } else if (inputPath.toLowerCase().endsWith('.zip')) {
-        const outcome = await processZipFile(host, inputPath, options);
+        const outcome = await processZipFile(host, inputPath, options, sessionState);
         totalErrors += outcome.errors;
         totalImported += outcome.imported;
     } else {
@@ -167,7 +287,7 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
             console.warn(`Skipping oversized file (${Math.round(stat.size / (1024 * 1024))} MB > 100 MB): ${inputPath}`);
             return { errors: 0, imported: 0 };
         }
-        const outcome = await processFile(host, inputPath, options);
+        const outcome = await processFile(host, inputPath, options, sessionState);
         totalErrors += outcome.errors;
         totalImported += outcome.imported;
     }
@@ -175,14 +295,14 @@ async function processPath(host, inputPath, options = {}, isRootCall = true) {
     return { errors: totalErrors, imported: totalImported };
 }
 
-async function processFile(host, filePath, options = {}) {
+async function processFile(host, filePath, options = {}, sessionState = {}) {
     const rawBytes = await host.readBytes(filePath);
     const rawName = baseName(filePath);
     const { filename, text, utf8Bytes } = await decodeImportBytes(rawBytes, rawName);
-    return importDecodedPayload(filename, text, utf8Bytes, options, rawName);
+    return importDecodedPayload(host, filename, text, utf8Bytes, options, rawName, sessionState);
 }
 
-async function processStdin(host, options = {}) {
+async function processStdin(host, options = {}, sessionState = {}) {
     const rawBytes = await host.readStdinBytes();
     if (!rawBytes || rawBytes.byteLength === 0) {
         console.error('Error: Standard input is empty.');
@@ -190,7 +310,7 @@ async function processStdin(host, options = {}) {
     }
     const syntheticName = `${options.source || options.targetTable || options.provider || 'stdin'}.csv`;
     const { filename, text, utf8Bytes } = await decodeImportBytes(rawBytes, syntheticName);
-    return importDecodedPayload(filename, text, utf8Bytes, options, 'stdin');
+    return importDecodedPayload(host, filename, text, utf8Bytes, options, 'stdin', sessionState);
 }
 
 async function summary(host, dbPath) {
@@ -656,12 +776,14 @@ async function importCmd(host, rawArgs) {
             columnOverrides,
             demo,
             skipUnchangedFiles,
-            skipInvalidRows
+            skipInvalidRows,
+            useStdin
         };
+        const sessionState = { promptedLocation: '' };
 
         const outcome = useStdin
-            ? await processStdin(host, importOptions)
-            : await processPath(host, inputPath, importOptions, true);
+            ? await processStdin(host, importOptions, sessionState)
+            : await processPath(host, inputPath, importOptions, true, sessionState);
 
         if (!dbExists && !demo && outcome.imported === 0 && outcome.errors > 0) {
             return 1;
@@ -767,7 +889,7 @@ Import Options:
   --date-order <order>  Slash-date order for --table: auto (default), ymd, mdy, or dmy
   --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
   --account <name>      Target account name for finance transactions / balances imports
-  --location <name>     Property/meter location for energy & water imports (defaults to CSV or latest known location)
+  --location <name>     Property/meter location for energy & water imports (prompts interactively when omitted)
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
   --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches

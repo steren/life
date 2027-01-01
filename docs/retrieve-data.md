@@ -125,7 +125,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 * **Steps**:
   1. Ask the user to open the **Tesla** mobile app and go to the **Energy** view.
   2. Open the energy graph, set the period view to **Month** (Monthly), and tap the download/share icon (or **⋯** > **Download My Data**) in the top-right corner.
-  3. Tap **Download** (repeating per month as needed) and transfer the exported CSV file(s) to the computer. *(Because Tesla CSVs omit property address metadata, import PG&E or Google Timeline first so Life attaches the latest location automatically, or pass `--location "<address or site>"` when managing multiple properties.)*
+  3. Tap **Download** (repeating per month as needed) and transfer the exported CSV file(s) to the computer. *(Because Tesla CSVs omit property address metadata, Life prompts you to choose an existing property address or enter a new one during import; for non-interactive CLI imports, pass `--location "<address or site>"`.)*
 
 ### Flume Water
 * **Mode**: Direct web download

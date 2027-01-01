@@ -123,6 +123,36 @@ function resolveTarget(pathOrUrl) {
 }
 
 export const cliHost = {
+    isInteractive() {
+        if (
+            typeof globalThis.Deno?.stdin?.isTerminal === 'function' &&
+            typeof globalThis.Deno?.stdout?.isTerminal === 'function'
+        ) {
+            return Boolean(globalThis.Deno.stdin.isTerminal() && globalThis.Deno.stdout.isTerminal());
+        }
+        return Boolean(globalThis.process?.stdin?.isTTY && globalThis.process?.stdout?.isTTY);
+    },
+
+    async promptLine(promptText) {
+        if (typeof globalThis.Deno?.stdin?.isTerminal === 'function' && typeof globalThis.prompt === 'function') {
+            const ans = globalThis.prompt(String(promptText || '').replace(/\s+$/, ''));
+            return ans === null ? null : String(ans);
+        }
+        const stdin = globalThis.process?.stdin;
+        const stdout = globalThis.process?.stdout;
+        if (!stdin || !stdout) return null;
+        const specifier = 'node:readline/promises';
+        const readlineMod = await import(specifier);
+        const rl = readlineMod.createInterface({ input: stdin, output: stdout });
+        try {
+            return await rl.question(String(promptText || ''));
+        } catch {
+            return null;
+        } finally {
+            rl.close();
+        }
+    },
+
     async exists(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
         if (globalThis.Deno?.stat) {

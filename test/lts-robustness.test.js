@@ -426,7 +426,7 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         const sampleCsv = path.join(dir, 'flume.csv');
         fs.writeFileSync(sampleCsv, 'datetime,liters\n2025-05-01 00:00:00,250.0\n2025-05-02 00:00:00,275.5\n');
 
-        execFileSync(process.execPath, [cliPath, 'import', dbPath, sampleCsv], { stdio: 'pipe' });
+        execFileSync(process.execPath, [cliPath, 'import', dbPath, sampleCsv, '--location', '123 Main St'], { stdio: 'pipe' });
         const verifyOut = execFileSync(process.execPath, [cliPath, 'verify', dbPath], { encoding: 'utf-8' });
         assert.match(verifyOut, /SQLite integrity_check\s*:\s*ok/i);
 
@@ -463,7 +463,13 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
         const decoder = new TextDecoder();
         files.set('/virtual/flume.csv', encoder.encode('datetime,liters\n2025-06-01 00:00:00,180.5\n'));
 
+        let promptedCount = 0;
         const memoryHost = {
+            isInteractive() { return true; },
+            async promptLine() {
+                promptedCount++;
+                return '123 Virtual Ave';
+            },
             async exists(p) { return files.has(String(p)); },
             async stat(p) {
                 const b = files.get(String(p));
@@ -490,6 +496,7 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
         const importCode = await runCli(['import', '/virtual/life.sqlite', '/virtual/flume.csv'], memoryHost);
         assert.strictEqual(importCode, 0);
+        assert.strictEqual(promptedCount, 1, 'Interactive CLI host should prompt once for missing energy/water location');
         assert.ok(files.get('/virtual/life.sqlite') instanceof Uint8Array);
         assert.ok(files.get('/virtual/life.sqlite').byteLength > 4096);
 
@@ -498,8 +505,9 @@ describe('Long-Term Support & Forward Compatibility Guarantees', () => {
 
         const exportCode = await runCli(['export', '/virtual/life.sqlite', '/virtual/out', '--format', 'jsonl'], memoryHost);
         assert.strictEqual(exportCode, 0);
-        const exportedWater = decoder.decode(files.get('/virtual/out/water_daily.jsonl')).trim();
-        assert.strictEqual(JSON.parse(exportedWater).date, '2025-06-01');
+        const exportedWater = JSON.parse(decoder.decode(files.get('/virtual/out/water_daily.jsonl')).trim());
+        assert.strictEqual(exportedWater.date, '2025-06-01');
+        assert.strictEqual(exportedWater.location, '123 Virtual Ave');
     });
 
     it('skips real-world CSV metadata preambles, decompresses .gz streams, and decodes UTF-16LE / Windows-1252', async () => {

@@ -14,7 +14,14 @@ if (await cliHost.exists(dbPath)) {
 }
 
 console.log('Generating demo database using life.js...');
-let exitCode = await runCli(['import', dbPath, samplesDir, '--demo']);
+let exitCode = await runCli([
+    'import',
+    dbPath,
+    samplesDir,
+    '--demo',
+    '--location',
+    '1234 STREET, MOUNTAIN VIEW CA 900003863'
+]);
 if (exitCode === 0) {
     exitCode = await runCli(['import', dbPath, diveLogsCsvPath, '--table', 'dives', '--source', 'divelog', '--demo']);
 }

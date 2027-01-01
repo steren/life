@@ -207,4 +207,50 @@ test('CLI Tool tests', async (t) => {
         assert.match(badColsRes.stderr, /Schema columns/);
         assert.strictEqual(fs.existsSync(missingDb2), false);
     });
+
+    await t.test('requires --location for non-interactive locationless energy/water imports and lists known DB locations', () => {
+        const dir = makeTempDir();
+        const energyDb = path.join(dir, 'energy.sqlite');
+        const pgePath = path.join(dir, 'pge.csv');
+        const teslaPath = path.join(dir, 'data');
+
+        fs.writeFileSync(pgePath, [
+            'Name,JANE DOE',
+            'Address,"2342 HILO CT, MOUNTAIN VIEW CA 940403863"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-11-01,07:00,07:59,0.40,0.00,$0.15,',
+            'Electric usage,2025-11-02,07:00,07:59,0.35,0.00,$0.13,'
+        ].join('\n'));
+        fs.writeFileSync(teslaPath, [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh),From Grid (kWh),To Grid (kWh)',
+            '2025-11-01 07:00:00,26.8,0.0,0.0,36.8,2.0,12.0',
+            '2025-11-02 07:00:00,24.1,0.0,0.0,34.2,1.8,11.5'
+        ].join('\n'));
+
+        // PG&E with embedded Address preamble imports without --location
+        execFileSync('node', [cliPath, 'import', energyDb, pgePath], { encoding: 'utf8' });
+
+        // Non-TTY Tesla import without --location fails and lists the existing DB location
+        const failRes = spawnSync('node', [cliPath, 'import', energyDb, teslaPath], { encoding: 'utf8' });
+        assert.notStrictEqual(failRes.status, 0);
+        assert.match(failRes.stderr, /Pass --location/);
+        assert.match(failRes.stderr, /2342 HILO CT, MOUNTAIN VIEW CA 940403863/);
+
+        // Passing --location merges Tesla cleanly onto the PG&E property
+        execFileSync('node', [
+            cliPath, 'import', energyDb, teslaPath, '--location', '2342 HILO CT, MOUNTAIN VIEW CA 940403863'
+        ], { encoding: 'utf8' });
+
+        const db = new DatabaseSync(energyDb);
+        const rows = db.prepare('SELECT location, solar_kwh, home_consumption_kwh, grid_import_kwh, source FROM electricity_hourly ORDER BY timestamp ASC').all();
+        db.close();
+
+        assert.strictEqual(rows.length, 2);
+        assert.strictEqual(rows[0].location, '2342 HILO CT, MOUNTAIN VIEW CA 940403863');
+        assert.strictEqual(rows[0].solar_kwh, 36.8);
+        assert.strictEqual(rows[0].home_consumption_kwh, 26.8);
+        assert.strictEqual(rows[0].grid_import_kwh, 0.4);
+        assert.strictEqual(rows[0].source, 'pge,tesla');
+    });
 });

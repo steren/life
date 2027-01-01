@@ -288,17 +288,14 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(bal7777[0].balance_cents, 50000, 'Posted closing balance ($500.00) should win over Pending ($490) and morning ($550)');
     });
 
-    await t.test('ties energy & water data to location with PG&E preamble extraction, Tesla/Flume latest-location heuristic, multi-property separation, row error details, table sorting, and duration breakdown', async () => {
+    await t.test('ties energy & water data to explicit/preamble locations without auto-guessing, cleans up prior unlocated rows, and avoids fake 0 kWh solar on PG&E rows', async () => {
         await dbService.connectBytes(null);
 
-        // 1. If Tesla is imported first into an empty DB, then PG&E arrives with a preamble Address,
-        //    unlocated Tesla rows backfill to PG&E's address and merge at (timestamp, location).
         const teslaFirstCsv = [
             'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh)',
             '2025-09-01 12:00:00,2.5,0.0,0.0,6.2',
             '2025-09-01 13:00:00,3.1,0.0,0.0,6.8'
         ].join('\n');
-        await DataImporter.import('tesla_sept.csv', teslaFirstCsv);
 
         const pgeWithPreamble = [
             'Name,JANE DOE',
@@ -307,29 +304,76 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             'Service,Service 1',
             '',
             'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-09-01,11:00,11:59,0.55,0.00,$0.22,',
             'Electric usage,2025-09-01,12:00,12:59,0.20,3.70,$0.08,'
         ].join('\n');
+
+        // 1. parsedNeedsEnergyLocation flags locationless Tesla/Flume exports, but NOT PG&E with preamble
+        const parsedTesla = await DataImporter.parseAndMap('data', teslaFirstCsv);
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedTesla), true);
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedTesla, { location: '742 HILO AVE, PALO ALTO CA 94301' }), false);
+
+        const parsedPge = await DataImporter.parseAndMap('pge_sept.csv', pgeWithPreamble);
+        assert.strictEqual(DataImporter.parsedNeedsEnergyLocation(parsedPge), false);
+
+        // requireEnergyLocation aborts cleanly when location is missing
+        const rejected = await DataImporter.commitParsedImport('data', parsedTesla, { requireEnergyLocation: true });
+        assert.strictEqual(rejected.reason, 'location_required');
+        assert.strictEqual(rejected.success, 0);
+
+        // 2. If an older database had unlocated (`location IS NULL`) Tesla rows, re-importing Tesla
+        //    with the chosen location cleans up those orphaned rows and merges cleanly with PG&E
+        //    even when `skipUnchangedFiles` is enabled.
+        await DataImporter.import('data', teslaFirstCsv);
+        assert.strictEqual(
+            dbService.query('SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE location IS NULL')[0].cnt,
+            2
+        );
+
         await DataImporter.import('pge_sept.csv', pgeWithPreamble);
+        assert.deepStrictEqual(DataImporter.listEnergyLocationsInDb(), ['742 HILO AVE, PALO ALTO CA 94301']);
+
+        // PG&E-only 11:00 hour stores NULL (not 0) for solar_kwh and home_consumption_kwh
+        const elevenAmTs = new Date('2025-09-01T11:00:00').getTime();
+        const pgeOnlyRow = dbService.query('SELECT * FROM electricity_hourly WHERE timestamp = ?', [elevenAmTs])[0];
+        assert.strictEqual(pgeOnlyRow.solar_kwh, null);
+        assert.strictEqual(pgeOnlyRow.home_consumption_kwh, null);
+
+        // Re-importing identical Tesla file with explicit location + skipUnchangedFiles must NOT be skipped
+        // because the prior batch left unlocated rows.
+        const fixedTeslaRes = await DataImporter.import('data', teslaFirstCsv, {
+            location: '742 HILO AVE, PALO ALTO CA 94301',
+            skipUnchangedFiles: true
+        });
+        assert.strictEqual(fixedTeslaRes.success, 2);
+        assert.deepStrictEqual(fixedTeslaRes.energyLocations, ['742 HILO AVE, PALO ALTO CA 94301']);
+        assert.strictEqual(
+            dbService.query('SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE location IS NULL')[0].cnt,
+            0,
+            'Orphaned unlocated Tesla rows should be cleaned up on located re-import'
+        );
 
         const noonTs = new Date('2025-09-01T12:00:00').getTime();
         const onePmTs = new Date('2025-09-01T13:00:00').getTime();
         const hiloRows = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
-        assert.strictEqual(hiloRows.length, 2);
-        assert.strictEqual(hiloRows[0].timestamp, noonTs);
-        assert.strictEqual(hiloRows[0].location, '742 HILO AVE, PALO ALTO CA 94301');
-        assert.strictEqual(hiloRows[0].solar_kwh, 6.2);
-        assert.strictEqual(hiloRows[0].grid_export_kwh, 3.7);
-        assert.strictEqual(hiloRows[0].source, 'pge,tesla');
-        assert.strictEqual(hiloRows[1].timestamp, onePmTs);
+        assert.strictEqual(hiloRows.length, 3);
+        assert.strictEqual(hiloRows[1].timestamp, noonTs);
         assert.strictEqual(hiloRows[1].location, '742 HILO AVE, PALO ALTO CA 94301');
+        assert.strictEqual(hiloRows[1].solar_kwh, 6.2);
+        assert.strictEqual(hiloRows[1].grid_export_kwh, 3.7);
+        assert.strictEqual(hiloRows[1].source, 'pge,tesla');
+        assert.strictEqual(hiloRows[2].timestamp, onePmTs);
+        assert.strictEqual(hiloRows[2].location, '742 HILO AVE, PALO ALTO CA 94301');
 
-        // 2. Subsequent Flume water CSV (no location column) inherits the latest energy location automatically
-        await DataImporter.import('flume_sept.csv', 'datetime,liters\n2025-09-01 00:00:00,512.4');
+        // 3. Flume water CSV imported with explicit chosen location attaches to that property
+        await DataImporter.import('flume_sept.csv', 'datetime,liters\n2025-09-01 00:00:00,512.4', {
+            location: '742 HILO AVE, PALO ALTO CA 94301'
+        });
         const waterRows = dbService.query('SELECT * FROM water_daily');
         assert.strictEqual(waterRows.length, 1);
         assert.strictEqual(waterRows[0].location, '742 HILO AVE, PALO ALTO CA 94301');
 
-        // 3. Second property at the exact same timestamp coexists cleanly without overwriting Property 1
+        // 4. Second property at the exact same timestamp coexists cleanly without overwriting Property 1
         const cabinPge = [
             'Name,JANE DOE',
             'Address,"88 TAHOE CABIN RD, TRUCKEE CA 96161"',
@@ -347,15 +391,17 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         const hiloOnly = getElectricitySeries('2025-09-01', '2025-09-01', { location: '742 HILO AVE, PALO ALTO CA 94301' });
         const cabinOnly = getElectricitySeries('2025-09-01', '2025-09-01', { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
         const allCombined = getElectricitySeries('2025-09-01', '2025-09-01');
-        assert.strictEqual(hiloOnly.length, 2);
+        assert.strictEqual(hiloOnly.length, 3);
         assert.strictEqual(cabinOnly.length, 1);
-        assert.strictEqual(allCombined.length, 2, 'All Locations sums concurrent timestamps across properties');
-        assert.strictEqual(Math.round(allCombined[0].cost_usd * 100) / 100, 0.73);
+        assert.strictEqual(cabinOnly[0].solar_kwh, null, 'PG&E cabin row has NULL solar_kwh');
+        assert.strictEqual(allCombined.length, 3, 'All Locations sums concurrent timestamps across properties');
+        const noonCombined = allCombined.find(r => r.timestamp === noonTs);
+        assert.strictEqual(Math.round(noonCombined.cost_usd * 100) / 100, 0.73);
 
         const waterFiltered = getEnergyDailySeries('water_daily', '2025-09-01', '2025-09-01', { location: '88 TAHOE CABIN RD, TRUCKEE CA 96161' });
         assert.strictEqual(waterFiltered.length, 0);
 
-        // 4. Fallback to latest place_visits address when no energy table has a location yet
+        // 5. Google Timeline place_visits do NOT leak into energy locations when Tesla is imported without location
         await dbService.connectBytes(null);
         await DataImporter.import('takeout.json', JSON.stringify({
             timelineObjects: [{
@@ -373,10 +419,10 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
             }]
         }));
         await DataImporter.import('tesla_only.csv', teslaFirstCsv);
-        const fallbackElec = dbService.query('SELECT location FROM electricity_hourly');
-        assert.strictEqual(fallbackElec[0].location, '500 UNIVERSITY AVE, PALO ALTO CA');
+        const unlocatedElec = dbService.query('SELECT location FROM electricity_hourly');
+        assert.strictEqual(unlocatedElec[0].location, null);
 
-        // 5. Cross-export place_id enrichment: newer on-device Timeline.json visit without name/address
+        // 6. Cross-export place_id enrichment: newer on-device Timeline.json visit without name/address
         //    inherits name & address from prior Google Takeout visit sharing placeId
         await DataImporter.import('ondevice_timeline.json', JSON.stringify({
             semanticSegments: [{

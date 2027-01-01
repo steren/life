@@ -23,7 +23,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **File Type**: CSV (including Green Button CSV exports with leading `Name`/`Address`/`Account Number` metadata preambles, or `.csv.gz`)
 *   **Detection**: Checks case-insensitively for `TYPE` and `DATE` plus usage/time columns (`START TIME`, `IMPORT (kWh)`, `EXPORT (kWh)`, `USAGE (kWh)`, `USAGE (therms)`, or `USAGE`).
 *   **Data Processed**:
-    *   Extracts `location` automatically from the Green Button CSV `Address` / `Service Address` preamble (or row `Location` / `Address` column, falling back to `--location` or the latest known location in the database).
+    *   Extracts `location` automatically from the Green Button CSV `Address` / `Service Address` preamble (or row `Location` / `Address` column; prompts for a location or accepts `--location` when absent).
     *   **Electric usage**: Imports into `electricity_hourly` keyed by `(timestamp, location)` (automatically bucketing sub-hourly 15-minute intervals into 1-hour sums). Supports both split `IMPORT (kWh)` / `EXPORT (kWh)` columns and single signed `USAGE (kWh)` net-meter exports (mapping positive values to `grid_import_kwh` and negative values to `grid_export_kwh`), plus `COST` -> `cost_usd` and `NOTES` -> `note`.
     *   **Natural gas usage**: Imports into `gas_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`, with or without `START TIME`). Maps `USAGE (therms)` / `Usage` / `USAGE` to `usage_therms`, `COST` / `Cost` to `cost_usd`, and `NOTES` -> `note`.
 
@@ -31,7 +31,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **File Type**: CSV (Tesla App Export, including extensionless `data` files)
 *   **Detection**: Checks for `Solar Energy` columns or `Date time` paired with at least two Tesla energy columns (`Home (kWh)`, `From Powerwall (kWh)`, `Powerwall (kWh)`, `Vehicle (kWh)`, `From Grid (kWh)`, `To Grid (kWh)`, `Grid (kWh)`).
 *   **Data Processed**:
-    *   Imports into `electricity_hourly` keyed by `(timestamp, location)`: because Tesla app CSV exports do not embed a service address, `location` is resolved via `--location` or the latest-location heuristic (preferring the most recent utility meter `location` across energy tables so Tesla merges cleanly with PG&E at `(timestamp, location)` as `source = 'pge,tesla'`, or falling back to the latest `place_visits` / `location` record; if Tesla is imported before PG&E, unlocated rows are automatically reconciled to the first concrete utility location). Aggregates sub-hourly (5-min / 15-min) exports into 1-hour buckets and prevents 24-hour daily summary exports from overwriting hourly utility-metered `grid_import_kwh` / `grid_export_kwh` values.
+    *   Imports into `electricity_hourly` keyed by `(timestamp, location)`: because Tesla app CSV exports do not embed a service address, both the web app and `life.js` CLI prompt the user to select an existing property location or enter a new address (or accept `--location "<address>"` in non-interactive CLI runs) so Tesla merges cleanly with PG&E at `(timestamp, location)` as `source = 'pge,tesla'`. Aggregates sub-hourly (5-min / 15-min) exports into 1-hour buckets and prevents 24-hour daily summary exports from overwriting hourly utility-metered `grid_import_kwh` / `grid_export_kwh` values.
     *   `Solar Energy (kWh)` -> `solar_kwh`
     *   `Home (kWh)` -> `home_consumption_kwh`
     *   `Vehicle (kWh)` -> `vehicle_kwh`
@@ -132,4 +132,4 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 ### Flume
 *   **File Type**: CSV
 *   **Detection**: Checks case-insensitively for `datetime` / `date_time` alongside `liters`, `gallons`, `water_usage_l`, or `water_usage_gal`.
-*   **Data Processed**: Imports into `water_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`) and `usage_liters` (converting US gallons via `1 gal = 3.785411784 L`, summing intraday hourly/minute buckets per calendar date, and resolving `location` via `--location` or the latest-location heuristic when no location column is present).
+*   **Data Processed**: Imports into `water_daily` keyed by `(date, location, source)` (`YYYY-MM-DD`) and `usage_liters` (converting US gallons via `1 gal = 3.785411784 L`, summing intraday hourly/minute buckets per calendar date, and prompting for `location` or using `--location` when no location column is present).

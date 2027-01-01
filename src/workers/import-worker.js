@@ -16,6 +16,9 @@ import { decodeImportBytes } from '../utils/file-decoder.js';
  * - Full WebAssembly SQLite transaction commits, integrity verification, and DB export
  */
 
+const pendingLocationResolvers = new Map();
+let locationRequestSeq = 0;
+
 async function readDescriptorBytes(desc) {
     if (desc.bytes instanceof Uint8Array) return desc.bytes;
     if (desc.buffer instanceof ArrayBuffer) return new Uint8Array(desc.buffer);
@@ -99,6 +102,8 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
         const totalFiles = workQueue.length;
         self.postMessage({ id, type: 'queue-ready', totalFiles });
 
+        let batchPromptedLocation = '';
+
         for (let i = 0; i < totalFiles; i++) {
             const item = workQueue[i];
             workQueue[i] = null; // Release closure reference promptly after consumption
@@ -118,26 +123,19 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                 let result = null;
                 const sha256 = await computeSha256Hex(utf8Bytes || text);
 
-                if (importOpts.skipUnchangedFiles && !importOpts.demo && sha256 && dbService.getTables().includes('import_batches')) {
-                    const prior = dbService.query(
-                        'SELECT id, provider, rows_processed FROM import_batches WHERE sha256 = ? AND errors_count = 0 LIMIT 1',
-                        [sha256]
-                    );
-                    const forcedSource = importOpts.customMapping
-                        ? (String(importOpts.customMapping.source || 'custom_csv').trim() || 'custom_csv')
-                        : (importOpts.provider
-                            ? DataImporter.resolveProvider(importOpts.provider)?.source
-                            : null);
-                    if (prior.length > 0 && (!forcedSource || prior[0].provider === forcedSource)) {
-                        result = {
-                            success: 0,
-                            skipped: 1,
-                            skippedUnchanged: true,
-                            errors: 0,
-                            importerSource: prior[0].provider || null,
-                            message: `Skipped unchanged file (${prior[0].provider || effectiveName}): ${prior[0].rows_processed} rows already imported.`
-                        };
-                    }
+                const skippable = DataImporter.findSkippablePriorBatch(sha256, {
+                    ...importOpts,
+                    requireEnergyLocation: true
+                });
+                if (skippable) {
+                    result = {
+                        success: 0,
+                        skipped: 1,
+                        skippedUnchanged: true,
+                        errors: 0,
+                        importerSource: skippable.provider || null,
+                        message: `Skipped unchanged file (${skippable.provider || effectiveName}): ${skippable.rows_processed} rows already imported.`
+                    };
                 }
 
                 if (!result) {
@@ -149,25 +147,77 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
                     if (parsed.abortedResult) {
                         result = parsed.abortedResult;
                     } else {
-                        result = await DataImporter.commitParsedImport(effectiveName, parsed, {
-                            ...importOpts,
-                            suppressNotify: true,
-                            onRowProgress: (rowsDone, rowsTotal) => {
-                                if (rowsTotal >= 5000) {
+                        let fileOpts = importOpts;
+                        if (DataImporter.parsedNeedsEnergyLocation(parsed, fileOpts)) {
+                            let chosenLoc = batchPromptedLocation;
+                            if (!chosenLoc) {
+                                const requestId = `${id}-loc-${++locationRequestSeq}`;
+                                const knownLocations = DataImporter.listEnergyLocationsInDb();
+                                const reply = await new Promise((resolve) => {
+                                    pendingLocationResolvers.set(requestId, resolve);
                                     self.postMessage({
                                         id,
-                                        type: 'row-progress',
-                                        index: i,
-                                        totalFiles,
+                                        type: 'need-location',
+                                        requestId,
                                         filename: item.name,
-                                        rowsDone,
-                                        rowsTotal
+                                        importerName: parsed.importerName,
+                                        importerSource: parsed.importerSource,
+                                        knownLocations,
+                                        remainingFiles: Math.max(0, totalFiles - i - 1)
                                     });
+                                });
+                                if (reply.cancelled || !reply.location) {
+                                    result = {
+                                        batchId: null,
+                                        importerName: parsed.importerName,
+                                        importerSource: parsed.importerSource,
+                                        success: 0,
+                                        skipped: 0,
+                                        errors: 1,
+                                        errorDetails: ['Skipped because no property/meter location was provided.'],
+                                        reason: 'location_required',
+                                        message: `Not imported — "${effectiveName}" requires a property/meter location.`
+                                    };
+                                } else {
+                                    chosenLoc = reply.location;
+                                    if (reply.applyToRemaining) {
+                                        batchPromptedLocation = chosenLoc;
+                                    }
                                 }
                             }
-                        });
-                        if (result.batchId !== null || result.success > 0) {
-                            dbModified = true;
+                            if (chosenLoc) {
+                                fileOpts = {
+                                    ...fileOpts,
+                                    location: chosenLoc,
+                                    customMapping: fileOpts.customMapping
+                                        ? { ...fileOpts.customMapping, defaultLocation: chosenLoc }
+                                        : null
+                                };
+                            }
+                        }
+
+                        if (!result) {
+                            result = await DataImporter.commitParsedImport(effectiveName, parsed, {
+                                ...fileOpts,
+                                requireEnergyLocation: true,
+                                suppressNotify: true,
+                                onRowProgress: (rowsDone, rowsTotal) => {
+                                    if (rowsTotal >= 5000) {
+                                        self.postMessage({
+                                            id,
+                                            type: 'row-progress',
+                                            index: i,
+                                            totalFiles,
+                                            filename: item.name,
+                                            rowsDone,
+                                            rowsTotal
+                                        });
+                                    }
+                                }
+                            });
+                            if (result.batchId !== null || result.success > 0) {
+                                dbModified = true;
+                            }
                         }
                     }
                 }
@@ -221,8 +271,29 @@ async function handleImportBatch({ id, dbBytes, files, options }) {
 
 self.onmessage = async (event) => {
     const data = event.data || {};
+    if (data.action === 'provide-location') {
+        const resolver = pendingLocationResolvers.get(data.requestId);
+        if (resolver) {
+            pendingLocationResolvers.delete(data.requestId);
+            resolver({
+                location: DataImporter.normalizeEnergyLocation(data.location),
+                applyToRemaining: Boolean(data.applyToRemaining),
+                cancelled: Boolean(data.cancelled)
+            });
+        }
+        return;
+    }
     if (data.action === 'import-batch') {
-        await handleImportBatch(data);
+        try {
+            await handleImportBatch(data);
+        } finally {
+            const prefix = `${data.id}-loc-`;
+            for (const key of pendingLocationResolvers.keys()) {
+                if (String(key).startsWith(prefix)) {
+                    pendingLocationResolvers.delete(key);
+                }
+            }
+        }
         return;
     }
 
