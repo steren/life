@@ -347,6 +347,99 @@ describe('GoogleTimelineImporter', () => {
         assert.strictEqual(rawFix.activity_type, 'IN_PASSENGER_VEHICLE');
     });
 
+    it('skips UNKNOWN_ACTIVITY_TYPE gap-bridge placeholders from travels while keeping simplifiedRawPath fixes and pre-2014 modes', () => {
+        const out = mapAndPostProcess({
+            semanticSegments: [
+                {
+                    startTime: '2010-12-21T23:30:24.000-08:00',
+                    endTime: '2011-01-10T03:57:18.000-08:00',
+                    activity: {
+                        start: { latLng: '48.8775925°, 2.3607388°' },
+                        end: { latLng: '48.859575°, 2.347055°' },
+                        distanceMeters: 0,
+                        topCandidate: { type: 'UNKNOWN_ACTIVITY_TYPE', probability: 0 }
+                    }
+                }
+            ],
+            timelineObjects: [
+                {
+                    // 19-day gap-bridge with 1 real simplifiedRawPath fix on arrival morning
+                    activitySegment: {
+                        startLocation: { latitudeE7: 488775925, longitudeE7: 23607388 },
+                        endLocation: { latitudeE7: 488595750, longitudeE7: 23470550 },
+                        duration: {
+                            startTimestamp: '2010-12-22T07:30:24.981Z',
+                            endTimestamp: '2011-01-10T11:57:18.169Z'
+                        },
+                        activityType: 'UNKNOWN_ACTIVITY_TYPE',
+                        activities: [{ activityType: 'UNKNOWN_ACTIVITY_TYPE', probability: 0 }],
+                        simplifiedRawPath: {
+                            points: [
+                                {
+                                    latE7: 488565640,
+                                    lngE7: 22888040,
+                                    accuracyMeters: 500,
+                                    timestamp: '2011-01-10T08:28:12.322Z'
+                                }
+                            ],
+                            distanceMeters: 11606.9
+                        }
+                    }
+                },
+                {
+                    // Pre-2014 Takeout segment with probability: 0 on all activities[] + waypointPath.travelMode
+                    activitySegment: {
+                        startLocation: {},
+                        endLocation: {},
+                        duration: {
+                            startTimestamp: '2010-12-22T06:28:43.305Z',
+                            endTimestamp: '2010-12-22T06:52:53.851Z'
+                        },
+                        distance: 6751,
+                        activities: [
+                            { activityType: 'WALKING', probability: 0 },
+                            { activityType: 'IN_VEHICLE', probability: 0 }
+                        ],
+                        waypointPath: {
+                            waypoints: [
+                                { latE7: 488472061, lngE7: 22786850 },
+                                { latE7: 488762550, lngE7: 23589704 }
+                            ],
+                            travelMode: 'DRIVE',
+                            confidence: 1
+                        }
+                    }
+                },
+                {
+                    // Pre-2014 flight without waypointPath where ranked activities[0] is FLYING (probability: 0)
+                    activitySegment: {
+                        startLocation: { latitudeE7: 488566000, longitudeE7: 23522000 },
+                        endLocation: { latitudeE7: 377749000, longitudeE7: -1224194000 },
+                        duration: {
+                            startTimestamp: '2010-09-14T19:15:31.645Z',
+                            endTimestamp: '2010-09-15T07:27:00.000Z'
+                        },
+                        distance: 8950000,
+                        activities: [
+                            { activityType: 'FLYING', probability: 0 },
+                            { activityType: 'IN_VEHICLE', probability: 0 }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        // Only the 2 real trips (Paris drive + transatlantic flight) become `travels`; both 19-day gap bridges are dropped
+        assert.strictEqual(out.travels.length, 2);
+        assert.strictEqual(out.travels[0].activity_type, 'IN_PASSENGER_VEHICLE');
+        assert.strictEqual(out.travels[1].activity_type, 'FLYING');
+
+        // The real simplifiedRawPath fix on 2011-01-10 IS preserved in `location`
+        assert.ok(out.location.some(p => p.lat === 48.856564 && p.accuracy_meters === 500));
+        // Synthetic gap-bridge startLocation (2010-12-22T07:30:24.981Z) is NOT emitted as a standalone point
+        assert.ok(!out.location.some(p => p.lat === 48.8775925));
+    });
+
     it('extracts legacy Records.json locations array and handles 200,000+ points without call-stack overflow', () => {
         const recOut = mapAndPostProcess({
             locations: [

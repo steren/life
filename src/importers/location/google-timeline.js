@@ -145,15 +145,21 @@ function findActivityAtTimestamp(intervals, ts) {
 
 function resolveLegacyActivityType(segment) {
     if (!segment) return null;
-    const direct = normalizeActivityType(segment.activityType);
+    const rawDirect = typeof segment.activityType === 'string' ? segment.activityType.trim() : '';
+    const isExplicitUnknown = /^UNKNOWN(?:_ACTIVITY_TYPE|_TRAVEL_MODE)?$/i.test(rawDirect);
+    const direct = normalizeActivityType(rawDirect);
     if (direct) return direct;
 
+    let firstRankedZeroProbType = null;
     if (Array.isArray(segment.activities) && segment.activities.length > 0) {
         let bestType = null;
-        let bestProb = -1;
+        let bestProb = 0;
         for (const cand of segment.activities) {
             const t = normalizeActivityType(cand && (cand.activityType || cand.type));
             if (!t) continue;
+            if (!firstRankedZeroProbType) {
+                firstRankedZeroProbType = t;
+            }
             const p = Number(cand.probability ?? cand.confidence ?? 0);
             const prob = Number.isFinite(p) ? p : 0;
             if (prob > bestProb) {
@@ -171,6 +177,13 @@ function resolveLegacyActivityType(segment) {
 
     if (segment.transitPath) {
         return 'IN_TRANSIT_VEHICLE';
+    }
+
+    // Pre-2014 Takeout files serialize all `activities[].probability` values as 0 in rank order
+    // (e.g. flights without a road `waypointPath`), whereas gap-bridge placeholders mark
+    // `activityType` or `activities[0].activityType` as `UNKNOWN_ACTIVITY_TYPE`.
+    if (!isExplicitUnknown && firstRankedZeroProbType) {
+        return firstRankedZeroProbType;
     }
 
     return null;
@@ -358,33 +371,37 @@ export class GoogleTimelineImporter extends BaseImporter {
                 const startCoords = parseCoords(act.start);
                 const endCoords = parseCoords(act.end);
 
-                if (Number.isFinite(startTs)) {
-                    items.push({
-                        kind: 'travel',
-                        timestamp: startTs,
-                        end_timestamp: Number.isFinite(endTs) ? endTs : null,
-                        activity_type: inlineActType,
-                        distance_meters: roundNonNegativeMetric(act.distanceMeters, 100),
-                        startCoords,
-                        endCoords
-                    });
-                }
+                // Skip `UNKNOWN_ACTIVITY_TYPE` gap-bridge placeholders that Google inserts across
+                // multi-day tracking blackouts so empty gap days are not filled with phantom travels.
+                if (inlineActType) {
+                    if (Number.isFinite(startTs)) {
+                        items.push({
+                            kind: 'travel',
+                            timestamp: startTs,
+                            end_timestamp: Number.isFinite(endTs) ? endTs : null,
+                            activity_type: inlineActType,
+                            distance_meters: roundNonNegativeMetric(act.distanceMeters, 100),
+                            startCoords,
+                            endCoords
+                        });
+                    }
 
-                if (startCoords && segment.startTime && !pathTimes.has(segment.startTime) && Number.isFinite(startTs)) {
-                    items.push({
-                        kind: 'point',
-                        coords: startCoords,
-                        timestamp: startTs,
-                        activity_type: inlineActType
-                    });
-                }
-                if (endCoords && segment.endTime && !pathTimes.has(segment.endTime) && Number.isFinite(endTs)) {
-                    items.push({
-                        kind: 'point',
-                        coords: endCoords,
-                        timestamp: endTs,
-                        activity_type: inlineActType
-                    });
+                    if (startCoords && segment.startTime && !pathTimes.has(segment.startTime) && Number.isFinite(startTs)) {
+                        items.push({
+                            kind: 'point',
+                            coords: startCoords,
+                            timestamp: startTs,
+                            activity_type: inlineActType
+                        });
+                    }
+                    if (endCoords && segment.endTime && !pathTimes.has(segment.endTime) && Number.isFinite(endTs)) {
+                        items.push({
+                            kind: 'point',
+                            coords: endCoords,
+                            timestamp: endTs,
+                            activity_type: inlineActType
+                        });
+                    }
                 }
 
                 if (act.parking && act.parking.location && act.parking.startTime) {
@@ -493,32 +510,34 @@ export class GoogleTimelineImporter extends BaseImporter {
                     editActivityIntervals.push({ startTs, endTs, activityType: actType });
                 }
 
-                items.push({
-                    kind: 'travel',
-                    timestamp: startTs,
-                    end_timestamp: Number.isFinite(endTs) ? endTs : null,
-                    activity_type: actType,
-                    distance_meters: roundNonNegativeMetric(act.distanceMeters, 100),
-                    startCoords,
-                    endCoords,
-                    userEdited: isUserEdited
-                });
-
-                if (startCoords) {
+                if (actType || isUserEdited) {
                     items.push({
-                        kind: 'point',
-                        coords: startCoords,
+                        kind: 'travel',
                         timestamp: startTs,
-                        activity_type: actType
+                        end_timestamp: Number.isFinite(endTs) ? endTs : null,
+                        activity_type: actType,
+                        distance_meters: roundNonNegativeMetric(act.distanceMeters, 100),
+                        startCoords,
+                        endCoords,
+                        userEdited: isUserEdited
                     });
-                }
-                if (endCoords && Number.isFinite(endTs)) {
-                    items.push({
-                        kind: 'point',
-                        coords: endCoords,
-                        timestamp: endTs,
-                        activity_type: actType
-                    });
+
+                    if (startCoords) {
+                        items.push({
+                            kind: 'point',
+                            coords: startCoords,
+                            timestamp: startTs,
+                            activity_type: actType
+                        });
+                    }
+                    if (endCoords && Number.isFinite(endTs)) {
+                        items.push({
+                            kind: 'point',
+                            coords: endCoords,
+                            timestamp: endTs,
+                            activity_type: actType
+                        });
+                    }
                 }
             }
         }
@@ -685,87 +704,91 @@ export class GoogleTimelineImporter extends BaseImporter {
                     ?? segment.simplifiedRawPath?.distanceMeters
                     ?? null;
 
-                if (Number.isFinite(startTs)) {
-                    items.push({
-                        kind: 'travel',
-                        timestamp: startTs,
-                        end_timestamp: Number.isFinite(endTs) ? endTs : null,
-                        activity_type: activityType,
-                        distance_meters: roundNonNegativeMetric(rawDist, 100),
-                        startCoords,
-                        endCoords,
-                        transit_line: transitLine,
-                        from_stop: fromStop,
-                        to_stop: toStop
-                    });
-                }
-
                 const emittedRawCount = extractRawPathPoints(segment.simplifiedRawPath, activityType);
 
-                // When simplifiedRawPath is absent, reconstruct path geometry from waypointPath or transitStops
-                if (emittedRawCount === 0 && Number.isFinite(startTs) && Number.isFinite(endTs) && endTs >= startTs) {
-                    if (wpPts.length >= 2) {
-                        const span = endTs - startTs;
-                        const denom = wpPts.length - 1;
-                        for (let i = 0; i < wpPts.length; i++) {
-                            const c = parseCoords(wpPts[i]);
-                            if (!c) continue;
-                            const interpTs = Math.round(startTs + (span * i) / denom);
-                            items.push({
-                                kind: 'point',
-                                coords: c,
-                                timestamp: interpTs,
-                                activity_type: activityType
-                            });
-                        }
-                    } else if (transitStops.length >= 2) {
-                        const stopTimes = Array.isArray(transit?.stopTimesInfo) ? transit.stopTimesInfo : [];
-                        const span = endTs - startTs;
-                        const denom = transitStops.length - 1;
-                        for (let i = 0; i < transitStops.length; i++) {
-                            const c = parseCoords(transitStops[i]);
-                            if (!c) continue;
-                            const stInfo = stopTimes[i];
-                            const schedTs = stInfo
-                                ? parseTimestampValue(
-                                    stInfo.realtimeArrivalTimestamp
-                                    ?? stInfo.realtimeDepartureTimestamp
-                                    ?? stInfo.scheduleArrivalTimestamp
-                                    ?? stInfo.scheduledDepartureTimestamp
-                                )
-                                : NaN;
-                            const ptTs = Number.isFinite(schedTs) ? schedTs : Math.round(startTs + (span * i) / denom);
-                            items.push({
-                                kind: 'point',
-                                coords: c,
-                                timestamp: ptTs,
-                                activity_type: activityType
-                            });
+                // Skip `UNKNOWN_ACTIVITY_TYPE` gap-bridge placeholders for `travels` while preserving
+                // any real `simplifiedRawPath` GPS fixes captured inside them above.
+                if (activityType) {
+                    if (Number.isFinite(startTs)) {
+                        items.push({
+                            kind: 'travel',
+                            timestamp: startTs,
+                            end_timestamp: Number.isFinite(endTs) ? endTs : null,
+                            activity_type: activityType,
+                            distance_meters: roundNonNegativeMetric(rawDist, 100),
+                            startCoords,
+                            endCoords,
+                            transit_line: transitLine,
+                            from_stop: fromStop,
+                            to_stop: toStop
+                        });
+                    }
+
+                    // When simplifiedRawPath is absent, reconstruct path geometry from waypointPath or transitStops
+                    if (emittedRawCount === 0 && Number.isFinite(startTs) && Number.isFinite(endTs) && endTs >= startTs) {
+                        if (wpPts.length >= 2) {
+                            const span = endTs - startTs;
+                            const denom = wpPts.length - 1;
+                            for (let i = 0; i < wpPts.length; i++) {
+                                const c = parseCoords(wpPts[i]);
+                                if (!c) continue;
+                                const interpTs = Math.round(startTs + (span * i) / denom);
+                                items.push({
+                                    kind: 'point',
+                                    coords: c,
+                                    timestamp: interpTs,
+                                    activity_type: activityType
+                                });
+                            }
+                        } else if (transitStops.length >= 2) {
+                            const stopTimes = Array.isArray(transit?.stopTimesInfo) ? transit.stopTimesInfo : [];
+                            const span = endTs - startTs;
+                            const denom = transitStops.length - 1;
+                            for (let i = 0; i < transitStops.length; i++) {
+                                const c = parseCoords(transitStops[i]);
+                                if (!c) continue;
+                                const stInfo = stopTimes[i];
+                                const schedTs = stInfo
+                                    ? parseTimestampValue(
+                                        stInfo.realtimeArrivalTimestamp
+                                        ?? stInfo.realtimeDepartureTimestamp
+                                        ?? stInfo.scheduleArrivalTimestamp
+                                        ?? stInfo.scheduledDepartureTimestamp
+                                    )
+                                    : NaN;
+                                const ptTs = Number.isFinite(schedTs) ? schedTs : Math.round(startTs + (span * i) / denom);
+                                items.push({
+                                    kind: 'point',
+                                    coords: c,
+                                    timestamp: ptTs,
+                                    activity_type: activityType
+                                });
+                            }
                         }
                     }
-                }
 
-                const directStart = parseCoords(segment.startLocation);
-                if (directStart && Number.isFinite(startTs)) {
-                    items.push({
-                        kind: 'point',
-                        coords: directStart,
-                        timestamp: startTs,
-                        altitude_meters: roundMetric(segment.startLocation?.altitudeMeters, 100),
-                        accuracy_meters: roundNonNegativeMetric(segment.startLocation?.accuracyMeters, 100),
-                        activity_type: activityType
-                    });
-                }
-                const directEnd = parseCoords(segment.endLocation);
-                if (directEnd && Number.isFinite(endTs)) {
-                    items.push({
-                        kind: 'point',
-                        coords: directEnd,
-                        timestamp: endTs,
-                        altitude_meters: roundMetric(segment.endLocation?.altitudeMeters, 100),
-                        accuracy_meters: roundNonNegativeMetric(segment.endLocation?.accuracyMeters, 100),
-                        activity_type: activityType
-                    });
+                    const directStart = parseCoords(segment.startLocation);
+                    if (directStart && Number.isFinite(startTs)) {
+                        items.push({
+                            kind: 'point',
+                            coords: directStart,
+                            timestamp: startTs,
+                            altitude_meters: roundMetric(segment.startLocation?.altitudeMeters, 100),
+                            accuracy_meters: roundNonNegativeMetric(segment.startLocation?.accuracyMeters, 100),
+                            activity_type: activityType
+                        });
+                    }
+                    const directEnd = parseCoords(segment.endLocation);
+                    if (directEnd && Number.isFinite(endTs)) {
+                        items.push({
+                            kind: 'point',
+                            coords: directEnd,
+                            timestamp: endTs,
+                            altitude_meters: roundMetric(segment.endLocation?.altitudeMeters, 100),
+                            accuracy_meters: roundNonNegativeMetric(segment.endLocation?.accuracyMeters, 100),
+                            activity_type: activityType
+                        });
+                    }
                 }
 
                 if (segment.parkingEvent && segment.parkingEvent.location && segment.parkingEvent.timestamp) {
