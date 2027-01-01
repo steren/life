@@ -1,6 +1,6 @@
 # Database Schema
 
-This document outlines the expected database schema for the Life Dashboard application. Both the browser UI and the `life.js` CLI use the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`).
+This document outlines the expected database schema for the Life Dashboard application. Both the browser UI and the `life.js` CLI use the exact same vendored WebAssembly SQLite engine (`vendor/sql-wasm.wasm`). For database design and column naming conventions, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Location (Map)
 

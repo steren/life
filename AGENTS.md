@@ -29,7 +29,7 @@ Life stores personal data (Location, Calendar, Health, Finance, Energy, Music, S
   node life.js optimize <db_path>
   ```
 
-## Adding a New Data Source or Developing Life
+## Developing Life & Adding a New Data Source
 
-- Read [README.md](README.md) for project architecture, tech stack, and testing (`node --test`).
-- Read and follow [.agents/skills/adding-a-new-data-type/SKILL.md](.agents/skills/adding-a-new-data-type/SKILL.md) before adding or modifying any data source, importer, database table, or visualization.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before modifying code — it includes the [codebase map](CONTRIBUTING.md#codebase-map), [local UI & targeted test commands](CONTRIBUTING.md#running-locally--testing) (including `demo.sqlite`), coding/database/theme conventions, and [repo-wide CI invariants & data safety rules](CONTRIBUTING.md#repo-wide-invariants--data-safety).
+- Read and follow [.agents/skills/adding-a-new-data-type/SKILL.md](.agents/skills/adding-a-new-data-type/SKILL.md) when adding a new data source or importer.
