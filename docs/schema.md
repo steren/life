@@ -102,7 +102,7 @@ Stores daily step count aggregates keyed by calendar date.
 | :--- | :--- | :--- |
 | `id` | INTEGER | Primary Key |
 | `date` | TEXT | Calendar date (`YYYY-MM-DD`) |
-| `count` | INTEGER | Total steps for the day |
+| `count` | INTEGER | Total steps for the day (`NULL` when untracked) |
 | `type` | TEXT | Measurement type (e.g. `"Daily Aggregate"`) |
 | `distance_meters` | REAL | Distance covered (meters) |
 | `calories_kcal` | REAL | Active calories burned (kcal) |

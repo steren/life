@@ -14,9 +14,13 @@ import {
     getEnergyOldestDate,
     getPlaceVisitsInRange,
     getAccountTransactionCounts,
+    getSteps,
     getTablePage,
     getTableRowCounts,
-    getTransactionsPage
+    getTimeSeriesData,
+    getTimestampRangeData,
+    getTransactionsPage,
+    tableHasPositive
 } from '../src/services/data-repository.js';
 import { buildTableMappingConfigForCsv } from '../src/utils/custom-csv-mapper.js';
 import { formatDurationBreakdown } from '../src/utils/math.js';
@@ -488,5 +492,43 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.deepStrictEqual(formatDurationBreakdown(42 * 60000), [
             { value: '42', unit: 'min' }
         ]);
+    });
+
+    await t.test('normalizes legacy 0-step rows in steps queries to null so charts break cleanly across unworn gaps', async () => {
+        dbService.query(
+            'INSERT INTO steps (date, count, distance_meters, calories_kcal, passive_calories_kcal, elevation_meters, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ['2020-07-01', 0, 0, 0, 1740.5, 0, 'withings']
+        );
+        dbService.query(
+            'INSERT INTO steps (date, count, distance_meters, calories_kcal, passive_calories_kcal, elevation_meters, source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            ['2023-05-01', 6840, 5210.4, 245.2, 1760.0, 48.0, 'withings']
+        );
+
+        const series = getTimeSeriesData('steps', '2020-01-01', '2023-12-31', 'ASC');
+        assert.strictEqual(series.length, 2);
+        assert.strictEqual(series[0].date, '2020-07-01');
+        assert.strictEqual(series[0].count, null);
+        assert.strictEqual(series[0].distance_meters, null);
+        assert.strictEqual(series[0].calories_kcal, null);
+        assert.strictEqual(series[0].passive_calories_kcal, 1740.5);
+        assert.strictEqual(series[0].elevation_meters, null);
+
+        assert.strictEqual(series[1].date, '2023-05-01');
+        assert.strictEqual(series[1].count, 6840);
+        assert.strictEqual(series[1].elevation_meters, 48.0);
+
+        const tsSeries = getTimestampRangeData(
+            'steps',
+            new Date('2020-01-01T00:00:00').getTime(),
+            new Date('2020-12-31T23:59:59').getTime(),
+            'ASC'
+        );
+        assert.strictEqual(tsSeries.length, 1);
+        assert.strictEqual(tsSeries[0].count, null);
+
+        const stepList = getSteps({ startDate: '2020-01-01', endDate: '2020-12-31' });
+        assert.strictEqual(stepList[0].count, null);
+
+        assert.strictEqual(tableHasPositive('steps', 'elevation_meters'), true);
     });
 });

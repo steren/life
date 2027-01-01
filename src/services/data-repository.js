@@ -80,6 +80,28 @@ export function tableHasNonNull(tableName, columnNames) {
     return rows.length > 0;
 }
 
+export function tableHasPositive(tableName, columnNames) {
+    const tables = getTables();
+    if (!tables.includes(tableName)) return false;
+    const validCols = new Set(getTableColumns(tableName).map(c => c.name));
+    const cols = (Array.isArray(columnNames) ? columnNames : [columnNames]).filter(c => validCols.has(c));
+    if (cols.length === 0) return false;
+    const cond = cols.map(c => `"${c}" > 0`).join(' OR ');
+    const rows = dbService.query(`SELECT 1 AS hit FROM "${tableName}" WHERE ${cond} LIMIT 1`);
+    return rows.length > 0;
+}
+
+function normalizeStepsRow(row) {
+    return {
+        ...row,
+        count: row.count !== null && row.count !== undefined && row.count > 0 ? row.count : null,
+        distance_meters: row.distance_meters !== null && row.distance_meters !== undefined && row.distance_meters > 0 ? row.distance_meters : null,
+        calories_kcal: row.calories_kcal !== null && row.calories_kcal !== undefined && row.calories_kcal > 0 ? row.calories_kcal : null,
+        passive_calories_kcal: row.passive_calories_kcal !== null && row.passive_calories_kcal !== undefined && row.passive_calories_kcal > 0 ? row.passive_calories_kcal : null,
+        elevation_meters: row.elevation_meters !== null && row.elevation_meters !== undefined && row.elevation_meters > 0 ? row.elevation_meters : null
+    };
+}
+
 export function getEcgRecordings({ startDate, endDate, limit = 60 } = {}) {
     const tables = getTables();
     if (!tables.includes('heart')) return [];
@@ -869,10 +891,14 @@ export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC'
             params.push(startDate, endDate);
         }
         query += ` ORDER BY date ${orderBy}`;
-        return dbService.query(query, params).map(row => ({
-            ...row,
-            timestamp: parseLocalDate(row.date).getTime()
-        }));
+        const isSteps = tableName === 'steps';
+        return dbService.query(query, params).map(row => {
+            const mapped = {
+                ...row,
+                timestamp: parseLocalDate(row.date).getTime()
+            };
+            return isSteps ? normalizeStepsRow(mapped) : mapped;
+        });
     }
 
     let startTs = null;
@@ -987,10 +1013,14 @@ export function getTimestampRangeData(tableName, startTs, endTs, orderBy = 'ASC'
             params.push(toDayKey(startTs), toDayKey(endTs));
         }
         query += ` ORDER BY date ${orderBy}`;
-        const rows = dbService.query(query, params).map(row => ({
-            ...row,
-            timestamp: localNoonTs(row.date)
-        }));
+        const isSteps = tableName === 'steps';
+        const rows = dbService.query(query, params).map(row => {
+            const mapped = {
+                ...row,
+                timestamp: localNoonTs(row.date)
+            };
+            return isSteps ? normalizeStepsRow(mapped) : mapped;
+        });
         if (startTs != null && endTs != null) {
             return rows.filter(r => r.timestamp >= startTs && r.timestamp <= endTs);
         }
@@ -1480,7 +1510,7 @@ export function getSteps({ startDate, endDate, type } = {}) {
 
     query += ' ORDER BY date DESC';
 
-    return dbService.query(query, params).map(row => ({
+    return dbService.query(query, params).map(row => normalizeStepsRow({
         ...row,
         timestamp: parseLocalDate(row.date).getTime()
     }));

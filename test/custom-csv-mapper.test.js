@@ -330,4 +330,41 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
             }
         }
     });
+
+    it('treats 0 daily step counts as null in custom CSV imports while preserving passive-calorie/noted days and rejecting invalid counts', async () => {
+        const dbPath = makeTempDbPath('steps-null');
+        await dbService.connectNode(dbPath);
+
+        const stepsCsv = [
+            'date,count,passive_calories_kcal,note',
+            '2025-04-01,8120,1750.0,',
+            '2025-04-02,0,,',
+            '2025-04-03,0,1742.5,',
+            '2025-04-04,,1748.0,Rest day without watch'
+        ].join('\n');
+
+        const build = buildTableMappingConfigForCsv(stepsCsv, 'steps', { source: 'pedometer_csv' });
+        assert.strictEqual(build.ok, true);
+
+        const res = await DataImporter.import('steps.csv', stepsCsv, { customMapping: build.config });
+        assert.strictEqual(res.errors, 0);
+        assert.strictEqual(res.success, 3);
+
+        const rows = dbService.query('SELECT date, count, passive_calories_kcal, note FROM steps ORDER BY date ASC');
+        assert.strictEqual(rows.length, 3);
+        assert.strictEqual(rows[0].date, '2025-04-01');
+        assert.strictEqual(rows[0].count, 8120);
+        assert.strictEqual(rows[1].date, '2025-04-03');
+        assert.strictEqual(rows[1].count, null);
+        assert.strictEqual(rows[1].passive_calories_kcal, 1742.5);
+        assert.strictEqual(rows[2].date, '2025-04-04');
+        assert.strictEqual(rows[2].count, null);
+        assert.strictEqual(rows[2].note, 'Rest day without watch');
+
+        const badCsv = 'date,count\n2025-04-05,not_a_number\n2025-04-06,-100';
+        const badBuild = buildTableMappingConfigForCsv(badCsv, 'steps', { source: 'pedometer_csv' });
+        const badRes = await DataImporter.import('bad-steps.csv', badCsv, { customMapping: badBuild.config });
+        assert.strictEqual(badRes.success, 0);
+        assert.strictEqual(badRes.errors, 2);
+    });
 });

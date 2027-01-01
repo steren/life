@@ -39,10 +39,10 @@ export class HealthActivityView extends DataView {
         const startDate = this.startDate;
         const endDate = this.endDate;
 
-        const hasPassiveCalories = dataRepository.tableHasNonNull('steps', 'passive_calories_kcal');
-        const hasActiveCalories = dataRepository.tableHasNonNull('steps', 'calories_kcal');
+        const hasPassiveCalories = dataRepository.tableHasPositive('steps', 'passive_calories_kcal');
+        const hasActiveCalories = dataRepository.tableHasPositive('steps', 'calories_kcal');
         const hasDailyCalories = hasPassiveCalories || hasActiveCalories;
-        const hasDailyElevation = dataRepository.tableHasNonNull('steps', 'elevation_meters');
+        const hasDailyElevation = dataRepository.tableHasPositive('steps', 'elevation_meters');
         const hasVo2Max = dataRepository.tableHasNonNull('activities', 'vo2_max');
 
         this.innerHTML = `

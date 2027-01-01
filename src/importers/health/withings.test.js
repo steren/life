@@ -100,6 +100,49 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(stepRows[0].calories_kcal, 312.46);
             assert.strictEqual(dbService.query('SELECT spo2_percent FROM heart')[0].spo2_percent, 98);
         });
+
+        await t.test('omits 0-step unworn placeholder days as null instead of 0 and handles all-zero aggregate files cleanly', async () => {
+            // Detection must still succeed when leading rows are 0
+            const zeroLeadingRows = [
+                { date: '2025-06-12', value: '0' },
+                { date: '2025-06-11', value: '0' },
+                { date: '2025-06-10', value: '8450' }
+            ];
+            assert.strictEqual(WithingsImporter.detect(zeroLeadingRows, { filename: 'aggregates_steps.csv' }), true);
+            assert.strictEqual(WithingsImporter.mapRow({ date: '2025-06-12', value: '0' }, { filename: 'aggregates_steps.csv' }), null);
+            assert.strictEqual(WithingsImporter.mapRow({ date: '2025-06-12', value: '0' }, { filename: 'aggregates_distance.csv' }), null);
+            assert.strictEqual(WithingsImporter.mapRow({ date: '2025-06-12', value: '0' }, { filename: 'aggregates_calories_earned.csv' }), null);
+            assert.strictEqual(WithingsImporter.mapRow({ date: '2025-06-12', value: '0' }, { filename: 'aggregates_calories_passive.csv' }), null);
+            assert.strictEqual(WithingsImporter.mapRow({ date: '2025-06-12', value: '0' }, { filename: 'aggregates_elevation.csv' }), null);
+
+            await dbService.connectBytes(null);
+            await DataImporter.import('aggregates_steps.csv', [
+                'date,value',
+                '2025-06-10,7200',
+                '2025-06-11,0',
+                '2025-06-12,0'
+            ].join('\n'));
+            await DataImporter.import('aggregates_calories_passive.csv', [
+                'date,value',
+                '2025-06-10,1750.2',
+                '2025-06-11,1748.6',
+                '2025-06-12,0'
+            ].join('\n'));
+
+            const rows = dbService.query('SELECT date, count, passive_calories_kcal FROM steps ORDER BY date ASC');
+            assert.strictEqual(rows.length, 2, 'Completely unmeasured 0-value day (2025-06-12) should not insert a ghost row');
+            assert.strictEqual(rows[0].date, '2025-06-10');
+            assert.strictEqual(rows[0].count, 7200);
+            assert.strictEqual(rows[0].passive_calories_kcal, 1750.2);
+            assert.strictEqual(rows[1].date, '2025-06-11');
+            assert.strictEqual(rows[1].count, null, 'Unworn 0-step day with passive BMR calories must store count as null, not 0');
+            assert.strictEqual(rows[1].passive_calories_kcal, 1748.6);
+
+            // All-zero aggregate stream (e.g. watch without altimeter or scale-only account) reports benignEmpty
+            const allZeroElev = await DataImporter.import('aggregates_elevation.csv', 'date,value\n2025-06-10,0\n2025-06-11,0\n');
+            assert.strictEqual(allZeroElev.benignEmpty, true);
+            assert.strictEqual(allZeroElev.errors, 0);
+        });
     });
 
     await t.test('Sleep Data', async (t) => {
