@@ -177,7 +177,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['weight', 'poids', 'fat mass', 'muscle mass', 'bone mass', 'hydration', 'body fat', 'visceral fat', 'bmr'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp', 'measured at'] },
@@ -196,10 +196,23 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'extracellular_water_kg', label: 'Extracellular Water (kg)', type: 'decimal', aliases: ['extracellular water', 'ecw (kg)'] },
             { key: 'intracellular_water_kg', label: 'Intracellular Water (kg)', type: 'decimal', aliases: ['intracellular water', 'icw (kg)'] },
             { key: 'nerve_health_score', label: 'Nerve Health / EDA Score', type: 'decimal', aliases: ['nerve health score', 'nerve response score', 'electrodermal activity'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'fat_mass_torso_kg', label: 'Torso Fat Mass (kg)', type: 'decimal', aliases: ['torso fat mass (kg)', 'torso fat (kg)', 'fat_mass_torso_kg'] },
+            { key: 'fat_mass_left_arm_kg', label: 'Left Arm Fat Mass (kg)', type: 'decimal', aliases: ['left arm fat mass (kg)', 'left arm fat (kg)', 'fat_mass_left_arm_kg'] },
+            { key: 'fat_mass_right_arm_kg', label: 'Right Arm Fat Mass (kg)', type: 'decimal', aliases: ['right arm fat mass (kg)', 'right arm fat (kg)', 'fat_mass_right_arm_kg'] },
+            { key: 'fat_mass_left_leg_kg', label: 'Left Leg Fat Mass (kg)', type: 'decimal', aliases: ['left leg fat mass (kg)', 'left leg fat (kg)', 'fat_mass_left_leg_kg'] },
+            { key: 'fat_mass_right_leg_kg', label: 'Right Leg Fat Mass (kg)', type: 'decimal', aliases: ['right leg fat mass (kg)', 'right leg fat (kg)', 'fat_mass_right_leg_kg'] },
+            { key: 'muscle_mass_torso_kg', label: 'Torso Muscle Mass (kg)', type: 'decimal', aliases: ['torso muscle mass (kg)', 'torso muscle (kg)', 'muscle_mass_torso_kg'] },
+            { key: 'muscle_mass_left_arm_kg', label: 'Left Arm Muscle Mass (kg)', type: 'decimal', aliases: ['left arm muscle mass (kg)', 'left arm muscle (kg)', 'muscle_mass_left_arm_kg'] },
+            { key: 'muscle_mass_right_arm_kg', label: 'Right Arm Muscle Mass (kg)', type: 'decimal', aliases: ['right arm muscle mass (kg)', 'right arm muscle (kg)', 'muscle_mass_right_arm_kg'] },
+            { key: 'muscle_mass_left_leg_kg', label: 'Left Leg Muscle Mass (kg)', type: 'decimal', aliases: ['left leg muscle mass (kg)', 'left leg muscle (kg)', 'muscle_mass_left_leg_kg'] },
+            { key: 'muscle_mass_right_leg_kg', label: 'Right Leg Muscle Mass (kg)', type: 'decimal', aliases: ['right leg muscle mass (kg)', 'right leg muscle (kg)', 'muscle_mass_right_leg_kg'] },
+            { key: 'fat_free_mass_torso_kg', label: 'Torso Fat-Free Mass (kg)', type: 'decimal', aliases: ['torso fat-free mass (kg)', 'fat_free_mass_torso_kg'] },
+            { key: 'fat_free_mass_left_arm_kg', label: 'Left Arm Fat-Free Mass (kg)', type: 'decimal', aliases: ['left arm fat-free mass (kg)', 'fat_free_mass_left_arm_kg'] },
+            { key: 'fat_free_mass_right_arm_kg', label: 'Right Arm Fat-Free Mass (kg)', type: 'decimal', aliases: ['right arm fat-free mass (kg)', 'fat_free_mass_right_arm_kg'] },
+            { key: 'fat_free_mass_left_leg_kg', label: 'Left Leg Fat-Free Mass (kg)', type: 'decimal', aliases: ['left leg fat-free mass (kg)', 'fat_free_mass_left_leg_kg'] },
+            { key: 'fat_free_mass_right_leg_kg', label: 'Right Leg Fat-Free Mass (kg)', type: 'decimal', aliases: ['right leg fat-free mass (kg)', 'fat_free_mass_right_leg_kg'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments', 'comment'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -208,7 +221,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['workout', 'activity type', 'running', 'cycling', 'elevation', 'pace', 'average heart rate', 'strava', 'garmin'],
         fields: [
             { key: 'timestamp', label: 'Start Date / Timestamp', type: 'datetime', required: true, aliases: ['start', 'from', 'date', 'datetime', 'start time', 'activity date', 'timestamp'] },
@@ -227,10 +240,8 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'vo2_max', label: 'VO2 Max (mL/kg/min)', type: 'decimal', aliases: ['vo2 max', 'vo2max', 'vo2_max'] },
             { key: 'training_load', label: 'Training Load', type: 'decimal', aliases: ['training load', 'training_load'] },
             { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'title', 'description', 'comments'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -260,7 +271,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['sleep', 'bedtime', 'wake up', 'rem', 'deep sleep', 'light sleep', 'awake', 'snoring'],
         fields: [
             { key: 'timestamp', label: 'Wake-Up / End Timestamp', type: 'datetime', required: true, aliases: ['to', 'wake up', 'end', 'wake time', 'date', 'timestamp'] },
@@ -287,10 +298,11 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'spo2_percent', label: 'Blood Oxygen SpO2 (%)', type: 'decimal', aliases: ['spo2', 'spo2 (%)', 'spo2_percent'] },
             { key: 'hrv_rmssd_ms', label: 'Sleep HRV RMSSD (ms)', type: 'decimal', aliases: ['hrv', 'rmssd', 'hrv (ms)', 'hrv_rmssd_ms'] },
             { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
+            { key: 'sleep_stages', label: 'Sleep Hypnogram Stages', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['sleep_stages'] },
+            { key: 'hr_series', label: 'Overnight Heart Rate Series', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['hr_series'] },
+            { key: 'snoring_runs', label: 'Overnight Snoring Intervals', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['snoring_runs'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -299,7 +311,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['systolic', 'diastolic', 'blood pressure', 'mmhg', 'pulse', 'heart rate', 'ecg', 'qrs', 'qtc'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
@@ -325,10 +337,8 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'ecg_qrs_ms', label: 'ECG QRS Duration (ms)', type: 'decimal', aliases: ['qrs_ms', 'qrs interval', 'qrs duration', 'qrs (ms)', 'qrs interval duration'] },
             { key: 'ecg_qt_ms', label: 'ECG QT Interval (ms)', type: 'decimal', aliases: ['qt_ms', 'qt interval', 'qt (ms)', 'qt interval duration'] },
             { key: 'ecg_qtc_ms', label: 'ECG QTc Interval (ms)', type: 'decimal', aliases: ['qtc_ms', 'qtc', 'qtc interval', 'qtc (ms)', 'corrected qt interval duration'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -337,7 +347,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['body temperature', 'fever', 'value (°c)', 'value (°f)', 'thermometer', 'core temperature'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'timestamp'] },
@@ -345,10 +355,8 @@ export const CUSTOM_CSV_TABLES = [
             { key: '_temperature_f', label: 'Temperature (°F → °C)', type: 'decimal', aliases: ['temperature (°f)', 'temp (°f)', 'value (°f)', 'fahrenheit'] },
             { key: 'temperature_min_c', label: 'Min Temperature (°C)', type: 'decimal', aliases: ['min temp (°c)', 'temperature_min_c'] },
             { key: 'temperature_max_c', label: 'Max Temperature (°C)', type: 'decimal', aliases: ['max temp (°c)', 'temperature_max_c'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'comments'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -2091,7 +2099,7 @@ export function mapCustomCsvRows(rows, mappingConfig) {
             const d = new Date(item.timestamp);
             d.setMinutes(0, 0, 0);
             const hourTs = d.getTime();
-            const bucketKey = `${hourTs}|${item.location || ''}`;
+            const bucketKey = `${hourTs}|${item.location || ''}|${item.source || ''}`;
             const existing = byHour.get(bucketKey);
             if (!existing) {
                 const clone = { ...item, timestamp: hourTs };

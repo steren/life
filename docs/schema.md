@@ -81,7 +81,21 @@ Stores body weight and composition measurements.
 | `extracellular_water_kg` | REAL | Extracellular water mass (kg) |
 | `intracellular_water_kg` | REAL | Intracellular water mass (kg) |
 | `nerve_health_score` | REAL | Foot nerve response / electrodermal activity score |
-| `extra_json` | TEXT | JSON object of segmental body composition & foot EDA fields |
+| `fat_mass_torso_kg` | REAL | Torso fat mass (kg) |
+| `fat_mass_left_arm_kg` | REAL | Left arm fat mass (kg) |
+| `fat_mass_right_arm_kg` | REAL | Right arm fat mass (kg) |
+| `fat_mass_left_leg_kg` | REAL | Left leg fat mass (kg) |
+| `fat_mass_right_leg_kg` | REAL | Right leg fat mass (kg) |
+| `muscle_mass_torso_kg` | REAL | Torso muscle mass (kg) |
+| `muscle_mass_left_arm_kg` | REAL | Left arm muscle mass (kg) |
+| `muscle_mass_right_arm_kg` | REAL | Right arm muscle mass (kg) |
+| `muscle_mass_left_leg_kg` | REAL | Left leg muscle mass (kg) |
+| `muscle_mass_right_leg_kg` | REAL | Right leg muscle mass (kg) |
+| `fat_free_mass_torso_kg` | REAL | Torso fat-free mass (kg) |
+| `fat_free_mass_left_arm_kg` | REAL | Left arm fat-free mass (kg) |
+| `fat_free_mass_right_arm_kg` | REAL | Right arm fat-free mass (kg) |
+| `fat_free_mass_left_leg_kg` | REAL | Left leg fat-free mass (kg) |
+| `fat_free_mass_right_leg_kg` | REAL | Right leg fat-free mass (kg) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -112,7 +126,9 @@ Stores sleep duration and detailed sleep metrics.
 | `spo2_percent` | REAL | Average blood oxygen saturation SpO2 during sleep (%) |
 | `hrv_rmssd_ms` | REAL | Average heart rate variability RMSSD during sleep (ms) |
 | `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes (e.g. `-480` for PST) |
-| `extra_json` | TEXT | JSON object of additional sleep sensor fields |
+| `sleep_stages` | TEXT | Hypnogram sleep stage intervals (`[[offset_s, duration_s, stage], ...]`) |
+| `hr_series` | TEXT | Downsampled overnight heart-rate series (`[[offset_s, bpm], ...]`) |
+| `snoring_runs` | TEXT | Overnight snoring intervals (`[[offset_s, duration_s], ...]`) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -151,7 +167,6 @@ Stores workout and activity sessions (Running, Cycling, Swimming, Walking, etc.)
 | `vo2_max` | REAL | Estimated VO2 max (mL/kg/min) |
 | `training_load` | REAL | Workout training load score |
 | `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes |
-| `extra_json` | TEXT | JSON object of additional workout metrics |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -184,7 +199,6 @@ Stores heart and cardiovascular measurements: blood pressure, heart rate, HRV, S
 | `ecg_qrs_ms` | REAL | ECG QRS complex duration (ms) |
 | `ecg_qt_ms` | REAL | ECG QT interval duration (ms) |
 | `ecg_qtc_ms` | REAL | ECG corrected QT (QTc) interval duration (ms) |
-| `extra_json` | TEXT | JSON object of additional cardiovascular fields |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
@@ -199,7 +213,6 @@ Stores body temperature measurements.
 | `temperature_c` | REAL | Temperature (°C) |
 | `temperature_min_c` | REAL | Minimum temperature (°C) |
 | `temperature_max_c` | REAL | Maximum temperature (°C) |
-| `extra_json` | TEXT | JSON object of additional temperature & symptom notes |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |

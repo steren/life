@@ -41,13 +41,13 @@ export function formatStageShortDuration(seconds) {
     return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
-function parseSleepExtraObject(extraJson) {
-    if (!extraJson) return null;
-    if (typeof extraJson === 'object' && !Array.isArray(extraJson)) return extraJson;
-    if (typeof extraJson === 'string') {
+function parseJsonArray(raw) {
+    if (!raw) return null;
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === 'string') {
         try {
-            const parsed = JSON.parse(extraJson);
-            return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : null;
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : null;
         } catch {
             return null;
         }
@@ -55,14 +55,13 @@ function parseSleepExtraObject(extraJson) {
     return null;
 }
 
-export function extractSleepStages(extraJson) {
-    if (typeof extraJson === 'string' && !extraJson.includes('"stages"')) return null;
-    const parsed = parseSleepExtraObject(extraJson);
-    if (!parsed || !Array.isArray(parsed.stages) || parsed.stages.length === 0) {
+export function extractSleepStages(stagesInput) {
+    const list = parseJsonArray(stagesInput);
+    if (!Array.isArray(list) || list.length === 0) {
         return null;
     }
     const valid = [];
-    for (const seg of parsed.stages) {
+    for (const seg of list) {
         if (!Array.isArray(seg) || seg.length < 3) continue;
         const off = Number(seg[0]);
         const dur = Number(seg[1]);
@@ -74,7 +73,7 @@ export function extractSleepStages(extraJson) {
     return valid.length > 0 ? valid : null;
 }
 
-function buildSleepPhysiologyStripHtml(sleep, extraObj) {
+function buildSleepPhysiologyStripHtml(sleep, snoringRuns) {
     const pills = [];
     const avgHr = Number(sleep.average_heart_rate_bpm);
     if (Number.isFinite(avgHr) && avgHr > 0) {
@@ -104,8 +103,8 @@ function buildSleepPhysiologyStripHtml(sleep, extraObj) {
     const snoreSec = Number(sleep.snoring_seconds);
     if (Number.isFinite(snoreSec) && snoreSec >= 60) {
         pills.push(`<span class="sleep-physiology-pill">Snoring <strong>${escapeHtml(formatStageShortDuration(snoreSec))}</strong></span>`);
-    } else if (extraObj && Array.isArray(extraObj.snoring_runs) && extraObj.snoring_runs.length > 0) {
-        const totalRunSec = extraObj.snoring_runs.reduce((s, r) => s + (Number(r?.[1]) || 0), 0);
+    } else if (Array.isArray(snoringRuns) && snoringRuns.length > 0) {
+        const totalRunSec = snoringRuns.reduce((s, r) => s + (Number(r?.[1]) || 0), 0);
         if (totalRunSec >= 60) {
             pills.push(`<span class="sleep-physiology-pill">Snoring <strong>${escapeHtml(formatStageShortDuration(totalRunSec))}</strong></span>`);
         }
@@ -115,7 +114,7 @@ function buildSleepPhysiologyStripHtml(sleep, extraObj) {
 
 /**
  * Renders the sleep night breakdown panel (full time-resolved hypnogram SVG when
- * minute-level `stages` are present on `sleep.extra_json`, or a clean proportional
+ * minute-level `sleep_stages` are present on `sleep`, or a clean proportional
  * stage summary bar + legend otherwise).
  */
 export function buildSleepNightBreakdownHtml(sleep) {
@@ -147,15 +146,16 @@ export function buildSleepNightBreakdownHtml(sleep) {
         2: deepSec
     };
 
-    const extraObj = parseSleepExtraObject(sleep.extra_json);
-    const stages = extractSleepStages(extraObj || sleep.extra_json);
-    const hrSeries = (extraObj && Array.isArray(extraObj.hr_series) && extraObj.hr_series.length >= 2)
-        ? extraObj.hr_series.filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+    const stages = extractSleepStages(sleep.sleep_stages);
+    const parsedHr = parseJsonArray(sleep.hr_series);
+    const hrSeries = (parsedHr && parsedHr.length >= 2)
+        ? parsedHr.filter(p => Array.isArray(p) && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
         : null;
-    const snoringRuns = (extraObj && Array.isArray(extraObj.snoring_runs) && extraObj.snoring_runs.length > 0)
-        ? extraObj.snoring_runs.filter(r => Array.isArray(r) && Number.isFinite(Number(r[0])) && Number(r[1]) > 0)
+    const parsedSnore = parseJsonArray(sleep.snoring_runs);
+    const snoringRuns = (parsedSnore && parsedSnore.length > 0)
+        ? parsedSnore.filter(r => Array.isArray(r) && Number.isFinite(Number(r[0])) && Number(r[1]) > 0)
         : null;
-    const physiologyStripHtml = buildSleepPhysiologyStripHtml(sleep, extraObj);
+    const physiologyStripHtml = buildSleepPhysiologyStripHtml(sleep, snoringRuns);
     const legendHtml = `
         <div class="sleep-hypnogram-legend">
             ${LEGEND_ORDER.map(st => {

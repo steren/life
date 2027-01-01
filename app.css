@@ -826,6 +826,27 @@ input[type="file"]:focus-visible::file-selector-button {
     font-variant-numeric: tabular-nums;
 }
 
+.finance-tx-table .tx-account-filter-btn {
+    appearance: none;
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-variant-numeric: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    overflow-wrap: inherit;
+    max-inline-size: 100%;
+}
+
+.finance-tx-table .tx-account-filter-btn:hover,
+.finance-tx-table .tx-account-filter-btn:focus-visible {
+    color: var(--primary-color);
+    text-decoration: underline;
+}
+
 .data-table tr.tx-virtual-spacer td,
 .data-table tr.tx-virtual-spacer:hover td {
     padding: 0;
@@ -2027,13 +2048,6 @@ timeline-view {
 .sleep-physiology-pill strong {
     color: var(--text-color);
     font-weight: var(--weight-strong);
-}
-
-.ecg-note-text {
-    font-size: 0.82rem;
-    color: var(--text-muted);
-    margin-top: 0.15rem;
-    line-height: 1.35;
 }
 
 .sleep-hypnogram-legend {

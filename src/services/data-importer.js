@@ -28,6 +28,24 @@ const COMPLEX_KEY_TABLES = [
     'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
 ];
 
+function parseSourceTokens(sourceStr) {
+    if (!sourceStr) return [];
+    return String(sourceStr).split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function isPgeSourceToken(token) {
+    const lower = token.toLowerCase();
+    return lower === 'pge' || lower === 'pg&e';
+}
+
+function isTeslaSourceToken(token) {
+    return token.toLowerCase() === 'tesla';
+}
+
+function hasSourceToken(sourceStr, predicate) {
+    return parseSourceTokens(sourceStr).some(predicate);
+}
+
 export async function computeSha256Hex(content) {
     if (!globalThis.crypto || !globalThis.crypto.subtle) return null;
     const bytes = content instanceof Uint8Array
@@ -926,6 +944,9 @@ export class DataImporter {
                             address: r.address ?? null,
                             semantic_type: r.semantic_type ?? null,
                             activity_type: r.activity_type ?? null,
+                            grid_import_kwh: r.grid_import_kwh ?? null,
+                            grid_export_kwh: r.grid_export_kwh ?? null,
+                            cost_usd: r.cost_usd ?? null,
                             note: r.note ?? null,
                             source: r.source ?? null,
                             extra_json: r.extra_json ?? null,
@@ -943,6 +964,13 @@ export class DataImporter {
                 let complexPrefetch = null;
                 if (isComplex) {
                     complexPrefetch = this._prefetchComplexBatch(table, items);
+                }
+
+                const incomingMusicKeys = table === 'music' ? new Set() : null;
+                if (incomingMusicKeys) {
+                    for (const item of items) {
+                        incomingMusicKeys.add(`music|${this.buildKey('music', item)}`);
+                    }
                 }
 
                 // Pre-detect intra-file duplicate keys so we only read last_insert_rowid() when needed.
@@ -999,6 +1027,40 @@ export class DataImporter {
                         let existingEntry = null;
 
                         if (isComplex) {
+                            let rescuedMusicNotes = null;
+                            if (table === 'music' && Array.isArray(data._mergedTimestamps)) {
+                                const mergedTimestamps = data._mergedTimestamps;
+                                delete data._mergedTimestamps;
+                                for (const fragTs of mergedTimestamps) {
+                                    if (fragTs === data.timestamp) continue;
+                                    const fragProbe = { ...data, timestamp: fragTs };
+                                    const fragKey = `music|${this.buildKey('music', fragProbe)}`;
+                                    if (incomingMusicKeys && incomingMusicKeys.has(fragKey)) continue;
+
+                                    let fragEntries = complexPrefetch && complexPrefetch.byKey.has(fragKey)
+                                        ? complexPrefetch.byKey.get(fragKey)
+                                        : null;
+                                    if (!fragEntries) {
+                                        fragEntries = (complexPrefetch && complexPrefetch.coversAllForRow(fragProbe))
+                                            ? []
+                                            : this._findExistingAllWithMeta('music', fragProbe, scope);
+                                    }
+                                    if (fragEntries.length > 0) {
+                                        if (!rescuedMusicNotes) rescuedMusicNotes = [];
+                                        for (const fe of fragEntries) {
+                                            if (fe.note) rescuedMusicNotes.push(fe.note);
+                                            scope.run('DELETE FROM music WHERE id = ?', [fe.id]);
+                                        }
+                                        if (complexPrefetch) {
+                                            complexPrefetch.byKey.delete(fragKey);
+                                        }
+                                        matchTracker.delete(fragKey);
+                                    }
+                                }
+                            } else if (table === 'music' && '_mergedTimestamps' in data) {
+                                delete data._mergedTimestamps;
+                            }
+
                             const strictUnique = this.isStrictUniqueComplexRow(table, data);
                             const key = `${table}|${this.buildKey(table, data)}`;
                             let tracker = matchTracker.get(key);
@@ -1032,6 +1094,26 @@ export class DataImporter {
                                 existingEntry = tracker.entries.length > 0 ? tracker.entries[0] : null;
                             } else if (tracker.next < tracker.entries.length) {
                                 existingEntry = tracker.entries[tracker.next++];
+                            }
+
+                            if (rescuedMusicNotes && rescuedMusicNotes.length > 0) {
+                                const combinedNotes = [];
+                                const addNoteParts = (raw) => {
+                                    if (!raw) return;
+                                    for (const p of String(raw).split('\n')) {
+                                        const t = p.trim();
+                                        if (t && !combinedNotes.includes(t)) combinedNotes.push(t);
+                                    }
+                                };
+                                if (existingEntry && existingEntry.note) addNoteParts(existingEntry.note);
+                                for (const rn of rescuedMusicNotes) addNoteParts(rn);
+                                if (data.note) addNoteParts(data.note);
+                                if (combinedNotes.length > 0) {
+                                    data.note = combinedNotes.join('\n');
+                                    if (existingEntry) {
+                                        existingEntry.note = null;
+                                    }
+                                }
                             }
 
                             if (existingEntry) {
@@ -1133,6 +1215,9 @@ export class DataImporter {
                                         address: data.address ?? null,
                                         semantic_type: data.semantic_type ?? null,
                                         activity_type: data.activity_type ?? null,
+                                        grid_import_kwh: data.grid_import_kwh ?? null,
+                                        grid_export_kwh: data.grid_export_kwh ?? null,
+                                        cost_usd: data.cost_usd ?? null,
                                         note: data.note ?? null,
                                         source: data.source ?? null,
                                         extra_json: data.extra_json ?? null,
@@ -1168,6 +1253,40 @@ export class DataImporter {
                             await new Promise(resolve => setTimeout(resolve, 0));
                         }
                     }
+                }
+
+                if (table === 'music') {
+                    for (const [trackedKey, tracker] of matchTracker.entries()) {
+                        if (!trackedKey.startsWith('music|')) continue;
+                        if (tracker.next > 0 && tracker.next < tracker.entries.length) {
+                            const survivor = tracker.entries[0];
+                            const noteParts = [];
+                            const addNoteParts = (raw) => {
+                                if (!raw) return;
+                                for (const p of String(raw).split('\n')) {
+                                    const t = p.trim();
+                                    if (t && !noteParts.includes(t)) noteParts.push(t);
+                                }
+                            };
+                            addNoteParts(survivor.note);
+                            const beforeCount = noteParts.length;
+                            for (let idx = tracker.next; idx < tracker.entries.length; idx++) {
+                                const extra = tracker.entries[idx];
+                                addNoteParts(extra.note);
+                                scope.run('DELETE FROM music WHERE id = ?', [extra.id]);
+                            }
+                            if (noteParts.length > beforeCount) {
+                                const mergedNote = noteParts.join('\n');
+                                scope.run('UPDATE music SET note = ? WHERE id = ?', [mergedNote, survivor.id]);
+                                survivor.note = mergedNote;
+                            }
+                            tracker.entries.length = tracker.next;
+                        }
+                    }
+                }
+
+                if (table === 'electricity_hourly' && items.some(i => hasSourceToken(i.source, isPgeSourceToken))) {
+                    this._suppressOverlappingTeslaDailyGrid(items, scope);
                 }
             }
 
@@ -1612,7 +1731,7 @@ export class DataImporter {
         const maxTs = (maxRun[0] + maxRun[1]) * 1000;
 
         const sleepRows = scope.queryAll(
-            `SELECT id, timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, extra_json
+            `SELECT id, timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, sleep_stages
              FROM sleep
              WHERE timestamp >= ? AND COALESCE(start_timestamp, timestamp - 86400000) <= ?
              ORDER BY timestamp ASC`,
@@ -1679,20 +1798,20 @@ export class DataImporter {
                 continue;
             }
 
-            let extraObj = {};
-            if (sr.extra_json) {
+            let existingStages = null;
+            if (sr.sleep_stages) {
                 try {
-                    const parsed = JSON.parse(sr.extra_json);
-                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                        extraObj = parsed;
+                    const parsed = JSON.parse(sr.sleep_stages);
+                    if (Array.isArray(parsed) && parsed.length > 0) {
+                        existingStages = parsed;
                     }
                 } catch {
-                    extraObj = {};
+                    existingStages = null;
                 }
             }
 
-            if (Array.isArray(extraObj.stages) && extraObj.stages.length > 0) {
-                const existingErr = computeStageError(extraObj.stages, sr);
+            if (existingStages) {
+                const existingErr = computeStageError(existingStages, sr);
                 const candidateErr = computeStageError(clipped, sr);
                 if (candidateErr >= existingErr) {
                     matchedSleeps++;
@@ -1700,8 +1819,7 @@ export class DataImporter {
                 }
             }
 
-            extraObj.stages = clipped;
-            scope.run('UPDATE sleep SET extra_json = ? WHERE id = ?', [JSON.stringify(extraObj), sr.id]);
+            scope.run('UPDATE sleep SET sleep_stages = ? WHERE id = ?', [JSON.stringify(clipped), sr.id]);
             matchedSleeps++;
         }
 
@@ -1742,7 +1860,8 @@ export class DataImporter {
         const sleepRows = scope.queryAll(
             `SELECT id, timestamp, start_timestamp, duration_hours,
                     average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm,
-                    respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms, extra_json
+                    respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms,
+                    hr_series, snoring_runs
              FROM sleep
              WHERE timestamp >= ? AND COALESCE(start_timestamp, timestamp - 86400000) <= ?
              ORDER BY timestamp ASC`,
@@ -1810,18 +1929,6 @@ export class DataImporter {
             const startSec = Math.round(Number(startMs) / 1000);
             if (!(endSec > startSec)) continue;
 
-            let extraObj = {};
-            if (sr.extra_json) {
-                try {
-                    const parsed = JSON.parse(sr.extra_json);
-                    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                        extraObj = parsed;
-                    }
-                } catch {
-                    extraObj = {};
-                }
-            }
-
             let changed = false;
             let nextResp = sr.respiratory_rate_bpm;
             let nextAhi = sr.apnea_hypopnea_index;
@@ -1830,12 +1937,12 @@ export class DataImporter {
             let nextAvgHr = sr.average_heart_rate_bpm;
             let nextMinHr = sr.heart_rate_min_bpm;
             let nextMaxHr = sr.heart_rate_max_bpm;
+            let nextHrSeries = sr.hr_series ?? null;
+            let nextSnoringRuns = sr.snoring_runs ?? null;
 
             const resp = collectOverlap('respiratory_rate', startSec, endSec);
             if (resp && resp.totalSec >= 600) {
                 nextResp = Math.round(resp.mean * 10) / 10;
-                extraObj.respiratory_min_bpm = Math.round(resp.minVal * 10) / 10;
-                extraObj.respiratory_max_bpm = Math.round(resp.maxVal * 10) / 10;
                 changed = true;
             }
 
@@ -1848,7 +1955,6 @@ export class DataImporter {
             const spo2 = collectOverlap('spo2', startSec, endSec);
             if (spo2 && spo2.totalSec >= 60) {
                 nextSpo2 = Math.round(spo2.mean * 10) / 10;
-                extraObj.spo2_min_percent = Math.round(spo2.minVal * 10) / 10;
                 changed = true;
             }
 
@@ -1876,7 +1982,7 @@ export class DataImporter {
                     .sort((a, b) => a[0] - b[0])
                     .map(([bIdx, [s, w]]) => [bIdx * BIN_SEC, Math.round(s / w)]);
                 if (hrSeries.length >= 2) {
-                    extraObj.hr_series = hrSeries;
+                    nextHrSeries = JSON.stringify(hrSeries);
                     if (!nextAvgHr) nextAvgHr = Math.round(bedHr.mean);
                     if (!nextMinHr) nextMinHr = Math.round(bedHr.minVal);
                     if (!nextMaxHr) nextMaxHr = Math.round(bedHr.maxVal);
@@ -1896,7 +2002,7 @@ export class DataImporter {
                     }
                 }
                 if (runs.length > 0) {
-                    extraObj.snoring_runs = runs;
+                    nextSnoringRuns = JSON.stringify(runs);
                     changed = true;
                 }
             }
@@ -1911,7 +2017,8 @@ export class DataImporter {
                          average_heart_rate_bpm = ?,
                          heart_rate_min_bpm = ?,
                          heart_rate_max_bpm = ?,
-                         extra_json = ?
+                         hr_series = ?,
+                         snoring_runs = ?
                      WHERE id = ?`,
                     [
                         nextResp ?? null,
@@ -1921,7 +2028,8 @@ export class DataImporter {
                         nextAvgHr ?? null,
                         nextMinHr ?? null,
                         nextMaxHr ?? null,
-                        Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : null,
+                        nextHrSeries,
+                        nextSnoringRuns,
                         sr.id
                     ]
                 );
@@ -2074,7 +2182,7 @@ export class DataImporter {
     static async findExistingBatch(table, minTime, maxTime) {
         if (table === 'electricity_hourly') {
             return dbService.query(
-                'SELECT id, timestamp, location, source, note FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ?',
+                'SELECT id, timestamp, location, grid_import_kwh, grid_export_kwh, cost_usd, source, note FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -2108,21 +2216,9 @@ export class DataImporter {
                 [minTime, maxTime]
             );
         }
-        if (table === 'sleep') {
-            return dbService.query(
-                'SELECT id, timestamp, extra_json, source, note FROM sleep WHERE timestamp >= ? AND timestamp <= ?',
-                [minTime, maxTime]
-            );
-        }
         if (table === 'heart') {
             return dbService.query(
-                'SELECT id, timestamp, ecg_afib_result, extra_json, source, note FROM heart WHERE timestamp >= ? AND timestamp <= ?',
-                [minTime, maxTime]
-            );
-        }
-        if (table === 'weight' || table === 'body_temperature') {
-            return dbService.query(
-                `SELECT id, timestamp, extra_json, source, note FROM "${table}" WHERE timestamp >= ? AND timestamp <= ?`,
+                'SELECT id, timestamp, ecg_afib_result, source, note FROM heart WHERE timestamp >= ? AND timestamp <= ?',
                 [minTime, maxTime]
             );
         }
@@ -2148,6 +2244,14 @@ export class DataImporter {
             if (t !== null && t !== undefined) {
                 if (t < minTime) minTime = t;
                 if (t > maxTime) maxTime = t;
+            }
+            if (Array.isArray(item._mergedTimestamps)) {
+                for (const mt of item._mergedTimestamps) {
+                    if (mt !== null && mt !== undefined) {
+                        if (mt < minTime) minTime = mt;
+                        if (mt > maxTime) maxTime = mt;
+                    }
+                }
             }
         }
         if (minTime === Infinity) return null;
@@ -2379,12 +2483,74 @@ export class DataImporter {
         return ids.length > 0 ? ids[0] : null;
     }
 
+    static _suppressOverlappingTeslaDailyGrid(items, scope) {
+        let minTs = Infinity;
+        let maxTs = -Infinity;
+        for (const item of items) {
+            if (!hasSourceToken(item.source, isPgeSourceToken)) continue;
+            const ts = item.timestamp;
+            if (typeof ts === 'number' && Number.isFinite(ts)) {
+                if (ts < minTs) minTs = ts;
+                if (ts > maxTs) maxTs = ts;
+            }
+        }
+        if (minTs === Infinity) return;
+
+        // Clear 24-hour grid totals on any pre-existing isolated Tesla daily-aggregate rows whose
+        // timestamp PG&E did not hit directly (e.g. DST shifts or partial-day PG&E exports), while
+        // preserving genuine hourly Tesla rows (which have adjacent Tesla rows within ±18h).
+        const candidates = scope.queryAll(
+            `SELECT id, timestamp, IFNULL(location, '') AS loc, source
+             FROM electricity_hourly
+             WHERE timestamp >= ? AND timestamp <= ?
+               AND (grid_import_kwh IS NOT NULL OR grid_export_kwh IS NOT NULL)
+               AND LOWER(IFNULL(source, '')) LIKE '%tesla%'
+               AND LOWER(IFNULL(source, '')) NOT LIKE '%pge%'
+               AND LOWER(IFNULL(source, '')) NOT LIKE '%pg&e%'`,
+            [minTs - 12 * 3600000, maxTs + 12 * 3600000]
+        );
+
+        for (const cand of candidates) {
+            if (!hasSourceToken(cand.source, isTeslaSourceToken) || hasSourceToken(cand.source, isPgeSourceToken)) {
+                continue;
+            }
+            const nearbyTesla = scope.queryAll(
+                `SELECT source FROM electricity_hourly
+                 WHERE timestamp >= ? AND timestamp <= ?
+                   AND timestamp != ?
+                   AND IFNULL(location, '') = ?
+                   AND LOWER(IFNULL(source, '')) LIKE '%tesla%'`,
+                [cand.timestamp - 18 * 3600000, cand.timestamp + 18 * 3600000, cand.timestamp, cand.loc]
+            );
+            if (nearbyTesla.some(r => hasSourceToken(r.source, isTeslaSourceToken))) {
+                continue;
+            }
+
+            const nearbyPge = scope.queryAll(
+                `SELECT source FROM electricity_hourly
+                 WHERE timestamp >= ? AND timestamp <= ?
+                   AND IFNULL(location, '') = ?
+                   AND (LOWER(IFNULL(source, '')) LIKE '%pge%' OR LOWER(IFNULL(source, '')) LIKE '%pg&e%')`,
+                [cand.timestamp - 12 * 3600000, cand.timestamp + 12 * 3600000, cand.loc]
+            );
+            if (nearbyPge.some(r => hasSourceToken(r.source, isPgeSourceToken))) {
+                scope.run(
+                    'UPDATE electricity_hourly SET grid_import_kwh = NULL, grid_export_kwh = NULL WHERE id = ?',
+                    [cand.id]
+                );
+            }
+        }
+    }
+
     static async update(table, id, data, options = {}, existingMeta = null, scope = null) {
         let existing = existingMeta;
         if (!existing) {
+            const cols = table === 'electricity_hourly'
+                ? 'note, source, grid_import_kwh, grid_export_kwh, cost_usd'
+                : 'note, source';
             const existingRows = scope
-                ? scope.queryAll(`SELECT note, source FROM "${table}" WHERE id = ?`, [id])
-                : dbService.query(`SELECT note, source FROM "${table}" WHERE id = ?`, [id]);
+                ? scope.queryAll(`SELECT ${cols} FROM "${table}" WHERE id = ?`, [id])
+                : dbService.query(`SELECT ${cols} FROM "${table}" WHERE id = ?`, [id]);
             existing = existingRows.length > 0 ? existingRows[0] : null;
         }
 
@@ -2398,60 +2564,58 @@ export class DataImporter {
             delete payload.note;
         }
 
-        // Merge JSON object payloads on sensor tables (`sleep`, `heart`, `weight`, `activities`, `body_temperature`)
-        // so attached hypnogram/HR curves, ECG intervals, and segmental composition fields survive across multi-file merges.
         if (
             existing &&
-            (table === 'sleep' || table === 'heart' || table === 'weight' || table === 'activities' || table === 'body_temperature')
+            table === 'heart' &&
+            payload.ecg_afib_result === 'Recorded' &&
+            existing.ecg_afib_result &&
+            existing.ecg_afib_result !== 'Recorded'
         ) {
-            if (
-                table === 'heart' &&
-                payload.ecg_afib_result === 'Recorded' &&
-                existing.ecg_afib_result &&
-                existing.ecg_afib_result !== 'Recorded'
-            ) {
-                delete payload.ecg_afib_result;
-            }
-
-            let priorExtraStr = existing.extra_json;
-            if (priorExtraStr === undefined) {
-                const rows = scope
-                    ? scope.queryAll(`SELECT extra_json FROM "${table}" WHERE id = ?`, [id])
-                    : dbService.query(`SELECT extra_json FROM "${table}" WHERE id = ?`, [id]);
-                priorExtraStr = rows.length > 0 ? rows[0].extra_json : null;
-            }
-            if (priorExtraStr && payload.extra_json) {
-                try {
-                    const priorObj = JSON.parse(priorExtraStr);
-                    const nextObj = JSON.parse(payload.extra_json);
-                    if (
-                        priorObj && typeof priorObj === 'object' && !Array.isArray(priorObj) &&
-                        nextObj && typeof nextObj === 'object' && !Array.isArray(nextObj)
-                    ) {
-                        const merged = { ...priorObj, ...nextObj };
-                        if (table === 'sleep') {
-                            for (const preserveKey of ['stages', 'hr_series', 'snoring_runs']) {
-                                if (Array.isArray(priorObj[preserveKey]) && priorObj[preserveKey].length > 0 && !Array.isArray(nextObj[preserveKey])) {
-                                    merged[preserveKey] = priorObj[preserveKey];
-                                }
-                            }
-                        }
-                        payload.extra_json = JSON.stringify(merged);
-                    }
-                } catch {
-                    // Keep payload.extra_json untouched if JSON parse fails
-                }
-            } else if (priorExtraStr && !payload.extra_json) {
-                delete payload.extra_json;
-            }
+            delete payload.ecg_afib_result;
         }
 
         if (table === 'electricity_hourly' && existing && existing.source && payload.source) {
-            const existingSources = existing.source.split(',').map(s => s.trim()).filter(Boolean);
-            const incomingSources = payload.source.split(',').map(s => s.trim()).filter(Boolean);
+            const existingSources = parseSourceTokens(existing.source);
+            const incomingSources = parseSourceTokens(payload.source);
 
-            // Prevent a 24-hour daily summary row (e.g. Tesla year export) from overwriting
-            // a single hour's utility-metered grid_import_kwh / grid_export_kwh (e.g. PG&E).
+            const existingHasPge = existingSources.some(isPgeSourceToken);
+            const incomingHasPge = incomingSources.some(isPgeSourceToken);
+            const existingHasTesla = existingSources.some(isTeslaSourceToken);
+            const incomingHasTesla = incomingSources.some(isTeslaSourceToken);
+
+            // PG&E utility-metered readings always take priority over Tesla behind-the-meter readings,
+            // regardless of import order or whether the Tesla export is hourly, sub-hourly, or daily.
+            if (existingHasPge && incomingHasTesla && !incomingHasPge) {
+                if (
+                    existing.grid_import_kwh === undefined ||
+                    existing.grid_import_kwh !== null ||
+                    existing.grid_export_kwh !== null
+                ) {
+                    delete payload.grid_import_kwh;
+                    delete payload.grid_export_kwh;
+                }
+                if (existing.cost_usd !== null && existing.cost_usd !== undefined) {
+                    delete payload.cost_usd;
+                }
+                if (existing.note !== null && existing.note !== undefined && existing.note !== '') {
+                    delete payload.note;
+                }
+            } else if (incomingHasPge && existingHasTesla && !existingHasPge) {
+                const incomingHasGrid =
+                    (payload.grid_import_kwh !== null && payload.grid_import_kwh !== undefined) ||
+                    (payload.grid_export_kwh !== null && payload.grid_export_kwh !== undefined);
+                if (incomingHasGrid) {
+                    if (payload.grid_import_kwh === null || payload.grid_import_kwh === undefined) {
+                        payload.grid_import_kwh = 0;
+                    }
+                    if (payload.grid_export_kwh === null || payload.grid_export_kwh === undefined) {
+                        payload.grid_export_kwh = 0;
+                    }
+                }
+            }
+
+            // Prevent a 24-hour daily summary row (e.g. Tesla year export or daily custom CSV)
+            // from overwriting a single hour's utility-metered grid_import_kwh / grid_export_kwh.
             const hasOtherExistingSource = existingSources.some(s => !incomingSources.includes(s));
             if (data._isDailyAggregate && hasOtherExistingSource) {
                 delete payload.grid_import_kwh;
@@ -2479,6 +2643,9 @@ export class DataImporter {
                 if (payload.source !== undefined) existing.source = payload.source;
                 if (payload.extra_json !== undefined) existing.extra_json = payload.extra_json;
                 if (payload.ecg_afib_result !== undefined) existing.ecg_afib_result = payload.ecg_afib_result;
+                if (payload.grid_import_kwh !== undefined) existing.grid_import_kwh = payload.grid_import_kwh;
+                if (payload.grid_export_kwh !== undefined) existing.grid_export_kwh = payload.grid_export_kwh;
+                if (payload.cost_usd !== undefined) existing.cost_usd = payload.cost_usd;
             }
         } else {
             dbService.query(sql, values);
@@ -2494,11 +2661,13 @@ export class DataImporter {
             let gridImport = data.grid_import_kwh ?? null;
             let gridExport = data.grid_export_kwh ?? null;
             if (data._isDailyAggregate && checkNearbyOtherElectricity && ((gridImport ?? 0) !== 0 || (gridExport ?? 0) !== 0)) {
+                const isTesla = hasSourceToken(data.source, isTeslaSourceToken);
                 const nearbyOther = execQuery(
-                    "SELECT COUNT(*) AS cnt FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(location, '') = ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
+                    "SELECT source FROM electricity_hourly WHERE timestamp >= ? AND timestamp <= ? AND IFNULL(location, '') = ? AND IFNULL(source, '') != '' AND IFNULL(source, '') != ?",
                     [data.timestamp - 12 * 3600000, data.timestamp + 12 * 3600000, data.location ?? '', data.source || '']
                 );
-                if (nearbyOther.length > 0 && Number(nearbyOther[0].cnt) > 1) {
+                const hasNearbyPge = isTesla && nearbyOther.some(r => hasSourceToken(r.source, isPgeSourceToken));
+                if (hasNearbyPge || nearbyOther.length > 1) {
                     gridImport = null;
                     gridExport = null;
                 }
@@ -2565,7 +2734,7 @@ export class DataImporter {
             );
         } else if (table === 'weight') {
             execRun(
-                'INSERT INTO weight (timestamp, weight_kg, fat_mass_kg, bone_mass_kg, muscle_mass_kg, hydration_kg, visceral_fat_index, bmr_kcal, metabolic_age_years, fat_free_mass_kg, extracellular_water_kg, intracellular_water_kg, nerve_health_score, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO weight (timestamp, weight_kg, fat_mass_kg, bone_mass_kg, muscle_mass_kg, hydration_kg, visceral_fat_index, bmr_kcal, metabolic_age_years, fat_free_mass_kg, extracellular_water_kg, intracellular_water_kg, nerve_health_score, fat_mass_torso_kg, fat_mass_left_arm_kg, fat_mass_right_arm_kg, fat_mass_left_leg_kg, fat_mass_right_leg_kg, muscle_mass_torso_kg, muscle_mass_left_arm_kg, muscle_mass_right_arm_kg, muscle_mass_left_leg_kg, muscle_mass_right_leg_kg, fat_free_mass_torso_kg, fat_free_mass_left_arm_kg, fat_free_mass_right_arm_kg, fat_free_mass_left_leg_kg, fat_free_mass_right_leg_kg, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.weight_kg ?? null,
@@ -2580,7 +2749,21 @@ export class DataImporter {
                     data.extracellular_water_kg ?? null,
                     data.intracellular_water_kg ?? null,
                     data.nerve_health_score ?? null,
-                    data.extra_json || null,
+                    data.fat_mass_torso_kg ?? null,
+                    data.fat_mass_left_arm_kg ?? null,
+                    data.fat_mass_right_arm_kg ?? null,
+                    data.fat_mass_left_leg_kg ?? null,
+                    data.fat_mass_right_leg_kg ?? null,
+                    data.muscle_mass_torso_kg ?? null,
+                    data.muscle_mass_left_arm_kg ?? null,
+                    data.muscle_mass_right_arm_kg ?? null,
+                    data.muscle_mass_left_leg_kg ?? null,
+                    data.muscle_mass_right_leg_kg ?? null,
+                    data.fat_free_mass_torso_kg ?? null,
+                    data.fat_free_mass_left_arm_kg ?? null,
+                    data.fat_free_mass_right_arm_kg ?? null,
+                    data.fat_free_mass_left_leg_kg ?? null,
+                    data.fat_free_mass_right_leg_kg ?? null,
                     batchId,
                     data.source,
                     data.note || null
@@ -2593,13 +2776,12 @@ export class DataImporter {
             );
         } else if (table === 'body_temperature') {
             execRun(
-                'INSERT INTO body_temperature (timestamp, temperature_c, temperature_min_c, temperature_max_c, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO body_temperature (timestamp, temperature_c, temperature_min_c, temperature_max_c, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.temperature_c ?? null,
                     data.temperature_min_c ?? null,
                     data.temperature_max_c ?? null,
-                    data.extra_json || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -2607,7 +2789,7 @@ export class DataImporter {
             );
         } else if (table === 'sleep') {
             execRun(
-                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm, respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO sleep (timestamp, start_timestamp, duration_hours, light_seconds, deep_seconds, rem_seconds, awake_seconds, wake_up_seconds, duration_to_sleep_seconds, duration_to_wake_up_seconds, snoring_seconds, snoring_episodes, average_heart_rate_bpm, heart_rate_min_bpm, heart_rate_max_bpm, respiratory_rate_bpm, apnea_hypopnea_index, spo2_percent, hrv_rmssd_ms, tz_offset_minutes, sleep_stages, hr_series, snoring_runs, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.start_timestamp || null,
@@ -2629,7 +2811,9 @@ export class DataImporter {
                     data.spo2_percent ?? null,
                     data.hrv_rmssd_ms ?? null,
                     data.tz_offset_minutes ?? null,
-                    data.extra_json || null,
+                    data.sleep_stages || null,
+                    data.hr_series || null,
+                    data.snoring_runs || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -2637,7 +2821,7 @@ export class DataImporter {
             );
         } else if (table === 'heart') {
             execRun(
-                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, hr_min_bpm, hr_max_bpm, hr_resting_bpm, hrv_rmssd_ms, hrv_sdnn_ms, spo2_percent, pwv_meters_per_second, vascular_age_years, ecg_afib_result, ecg_afib_code, ecg_leads, ecg_frequency_hz, ecg_duration_seconds, ecg_wear_position, ecg_pr_ms, ecg_qrs_ms, ecg_qt_ms, ecg_qtc_ms, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO heart (timestamp, systolic_mmhg, diastolic_mmhg, heart_rate_bpm, hr_min_bpm, hr_max_bpm, hr_resting_bpm, hrv_rmssd_ms, hrv_sdnn_ms, spo2_percent, pwv_meters_per_second, vascular_age_years, ecg_afib_result, ecg_afib_code, ecg_leads, ecg_frequency_hz, ecg_duration_seconds, ecg_wear_position, ecg_pr_ms, ecg_qrs_ms, ecg_qt_ms, ecg_qtc_ms, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.systolic_mmhg ?? null,
@@ -2661,7 +2845,6 @@ export class DataImporter {
                     data.ecg_qrs_ms ?? null,
                     data.ecg_qt_ms ?? null,
                     data.ecg_qtc_ms ?? null,
-                    data.extra_json || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -2747,7 +2930,7 @@ export class DataImporter {
             );
         } else if (table === 'activities') {
             execRun(
-                'INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, hr_average_bpm, vo2_max, training_load, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO activities (timestamp, end_timestamp, type, calories_kcal, distance_meters, steps, elevation_meters, hr_average_bpm, vo2_max, training_load, tz_offset_minutes, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.end_timestamp || null,
@@ -2760,7 +2943,6 @@ export class DataImporter {
                     data.vo2_max ?? null,
                     data.training_load ?? null,
                     data.tz_offset_minutes ?? null,
-                    data.extra_json || null,
                     batchId,
                     data.source,
                     data.note || null

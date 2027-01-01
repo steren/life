@@ -23,6 +23,7 @@ Before starting, review [CONTRIBUTING.md](../../../CONTRIBUTING.md) for general 
 ### 3. Update Database Schema & Custom CSV Mapper (If Needed)
 If existing tables in [docs/schema.md](../../../docs/schema.md) do not cover the new data source:
 1.  **[src/db.js](../../../src/db.js)** (`createSchema()`): Add the `CREATE TABLE IF NOT EXISTS ...` definition to `schemas` and add a timestamp/date index plus a `(key, IFNULL(source, ''))` `UNIQUE` index to `indexes`, following the database conventions in [CONTRIBUTING.md](../../../CONTRIBUTING.md).
+    *   **Never add `extra_json` or catch-all JSON columns**: Do not add `extra_json` (or JSON blob columns) to stash unmapped provider fields or structured sub-metrics (e.g., per-body-part measurements). Model every metric worth capturing as its own typed SQLite column with explicit units in the column name, and ignore unmapped or redundant provider fields.
 2.  **[src/utils/custom-csv-mapper.js](../../../src/utils/custom-csv-mapper.js)**: Add any new SQLite table or column to `CUSTOM_CSV_TABLES` so `life.js import --table` and the Custom CSV Mapper support it (`test/custom-csv-mapper.test.js` enforces full schema column coverage).
 
 ### 4. Implement the Importer & Unit Tests
@@ -30,7 +31,7 @@ If existing tables in [docs/schema.md](../../../docs/schema.md) do not cover the
 *   **Methods**:
     *   `static get source()`: Return a lowercase provider slug (e.g., `'my_device'`).
     *   `static detect(rows, context)`: Return `true` only when headers or payload structure match this format. Optionally override `static detectConfidence(rows, context)` (`0..100`, default `50` when `detect` is true) so specific multi-column formats outrank generic shapes.
-    *   `static mapRow(row)` (and/or `static extractItems(rawData)` for nested JSON): Return `{ table: 'target_table', data: { ... } }` (or an array of `{ table, data }` items) or `null` for invalid rows, using the shared date and currency helpers documented in [CONTRIBUTING.md](../../../CONTRIBUTING.md).
+    *   `static mapRow(row)` (and/or `static extractItems(rawData)` for nested JSON): Return `{ table: 'target_table', data: { ... } }` (or an array of `{ table, data }` items) or `null` for invalid rows, using the shared date and currency helpers documented in [CONTRIBUTING.md](../../../CONTRIBUTING.md). Map only dedicated typed schema columns — never pack leftover or sub-metric fields into `extra_json`.
     *   `static postProcess(itemsByTable)` *(optional)*: Cross-row aggregation before DB commit.
 *   **Unit Test**: Create `<importer>.test.js` next to the importer using `node:test` and `node:assert`, testing `detect`, `mapRow`, edge cases, and malformed dates/values.
 

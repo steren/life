@@ -7,7 +7,21 @@ Extracellular Water,"2025-01-10 08:00:00",18.2,
 Intracellular Water,"2025-01-10 08:00:00",25.3,
 Max Nerve Response Score (NRS) feet,"2025-01-10 08:00:00",74,
 Vascular age,"2025-01-10 08:00:00",37,
-Muscle Mass for segments,"2025-01-10 08:00:00",27.4,kg,Torso
+Fat Free Mass for segments,"2025-01-10 08:00:00",33.1,kg,Torso
+Fat Free Mass for segments,"2025-01-10 08:00:00",4.0,kg,Left Arm
+Fat Free Mass for segments,"2025-01-10 08:00:00",4.2,kg,Right Arm
+Fat Free Mass for segments,"2025-01-10 08:00:00",10.5,kg,Left leg
+Fat Free Mass for segments,"2025-01-10 08:00:00",10.7,kg,Right leg
+Fat Mass for segments in mass unit,"2025-01-10 08:00:00",6.2,kg,Torso
+Fat Mass for segments in mass unit,"2025-01-10 08:00:00",0.8,kg,Left Arm
+Fat Mass for segments in mass unit,"2025-01-10 08:00:00",0.7,kg,Right Arm
+Fat Mass for segments in mass unit,"2025-01-10 08:00:00",2.4,kg,Left leg
+Fat Mass for segments in mass unit,"2025-01-10 08:00:00",2.4,kg,Right leg
+Muscle Mass for segments,"2025-01-10 08:00:00",31.5,kg,Torso
+Muscle Mass for segments,"2025-01-10 08:00:00",3.8,kg,Left Arm
+Muscle Mass for segments,"2025-01-10 08:00:00",4.0,kg,Right Arm
+Muscle Mass for segments,"2025-01-10 08:00:00",10.2,kg,Left leg
+Muscle Mass for segments,"2025-01-10 08:00:00",10.3,kg,Right leg
 Impedence 50kHz for segments,"2025-01-10 08:00:00",312,,Left leg
 Visceral Fat,"2025-12-15 08:00:00",1.9,
 Basal Metabolic Rate (BMR),"2025-12-15 08:00:00","1,765",
@@ -16,6 +30,21 @@ Extracellular Water,"2025-12-15 08:00:00",18.1,
 Intracellular Water,"2025-12-15 08:00:00",25.6,
 Max Nerve Response Score (NRS) feet,"2025-12-15 08:00:00",78,
 Vascular age,"2025-12-15 08:00:00",36,
+Fat Free Mass for segments,"2025-12-15 08:00:00",33.6,kg,Torso
+Fat Free Mass for segments,"2025-12-15 08:00:00",4.2,kg,Left Arm
+Fat Free Mass for segments,"2025-12-15 08:00:00",4.4,kg,Right Arm
+Fat Free Mass for segments,"2025-12-15 08:00:00",10.7,kg,Left leg
+Fat Free Mass for segments,"2025-12-15 08:00:00",10.9,kg,Right leg
+Fat Mass for segments in mass unit,"2025-12-15 08:00:00",5.6,kg,Torso
+Fat Mass for segments in mass unit,"2025-12-15 08:00:00",0.7,kg,Left Arm
+Fat Mass for segments in mass unit,"2025-12-15 08:00:00",0.6,kg,Right Arm
+Fat Mass for segments in mass unit,"2025-12-15 08:00:00",2.0,kg,Left leg
+Fat Mass for segments in mass unit,"2025-12-15 08:00:00",1.9,kg,Right leg
+Muscle Mass for segments,"2025-12-15 08:00:00",32.1,kg,Torso
+Muscle Mass for segments,"2025-12-15 08:00:00",4.0,kg,Left Arm
+Muscle Mass for segments,"2025-12-15 08:00:00",4.2,kg,Right Arm
+Muscle Mass for segments,"2025-12-15 08:00:00",10.4,kg,Left leg
+Muscle Mass for segments,"2025-12-15 08:00:00",10.6,kg,Right leg
 Atrial fibrillation result,"2025-05-10 10:12:00",0,
 HR ECG,"2025-05-10 10:12:00",64,
 QRS interval duration,"2025-05-10 10:12:00",88,

@@ -1137,7 +1137,9 @@ export class TimelineView extends DataView {
                     spo2_percent: row.spo2_percent,
                     hrv_rmssd_ms: row.hrv_rmssd_ms,
                     tz_offset_minutes: row.tz_offset_minutes,
-                    extra_json: row.extra_json,
+                    sleep_stages: row.sleep_stages,
+                    hr_series: row.hr_series,
+                    snoring_runs: row.snoring_runs,
                     note: row.note
                 });
             });

@@ -780,4 +780,112 @@ test('DataImporter schema, deduplication, and multi-source handling', async (t) 
         assert.strictEqual(waterRows.length, 1);
         assert.strictEqual(waterRows[0].location, '2342 Hilo Ct, Mountain View, CA 94040');
     });
+
+    await t.test('always gives PG&E priority over Tesla across hourly, sub-hourly, and daily exports in any import order', async () => {
+        const loc = '742 Hilo Ave, Palo Alto, CA 94301';
+        const pgeHourlyCsv = [
+            'Name,JANE DOE',
+            'Address,"742 HILO AVE, PALO ALTO CA 94301"',
+            '',
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-06-10,12:00,12:59,0.18,3.40,$0.07,PG&E noon meter',
+            'Electric usage,2025-06-10,13:00,13:59,0.05,4.10,$0.02,'
+        ].join('\n');
+
+        // Sub-hourly (15-min) Tesla export whose From Grid / To Grid totals differ from PG&E's revenue meter
+        const teslaSubHourlyCsv = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh),From Grid (kWh),To Grid (kWh)',
+            '2025-06-10 12:00:00,0.6,0.0,0.1,1.4,0.10,0.80',
+            '2025-06-10 12:15:00,0.6,0.0,0.0,1.5,0.08,0.85',
+            '2025-06-10 12:30:00,0.7,0.0,0.0,1.6,0.07,0.90',
+            '2025-06-10 12:45:00,0.6,0.5,0.0,1.5,0.05,0.80',
+            '2025-06-10 13:00:00,0.5,0.0,0.0,1.7,0.04,1.00',
+            '2025-06-10 13:15:00,0.5,0.0,0.0,1.7,0.03,1.05',
+            '2025-06-10 13:30:00,0.5,0.0,0.0,1.8,0.02,1.10',
+            '2025-06-10 13:45:00,0.5,0.0,0.0,1.8,0.02,1.05',
+            '2025-06-10 14:00:00,0.8,0.0,0.0,1.2,0.15,0.55'
+        ].join('\n');
+
+        // 1. PG&E imported first, then sub-hourly Tesla second (+ re-import of updated Tesla)
+        await dbService.connectBytes(null);
+        await DataImporter.import('pge_june.csv', pgeHourlyCsv, { location: loc });
+        await DataImporter.import('tesla_june.csv', teslaSubHourlyCsv, { location: loc });
+
+        const rowsPgeFirst = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(rowsPgeFirst.length, 3);
+        assert.strictEqual(rowsPgeFirst[0].grid_import_kwh, 0.18, 'PG&E grid_import_kwh must win when Tesla is imported second');
+        assert.strictEqual(rowsPgeFirst[0].grid_export_kwh, 3.40, 'PG&E grid_export_kwh must win when Tesla is imported second');
+        assert.strictEqual(rowsPgeFirst[0].cost_usd, 0.07);
+        assert.strictEqual(rowsPgeFirst[0].note, 'PG&E noon meter');
+        assert.strictEqual(rowsPgeFirst[0].solar_kwh, 6.0, 'Tesla behind-the-meter solar_kwh should still merge in');
+        assert.strictEqual(rowsPgeFirst[0].home_consumption_kwh, 2.5);
+        assert.strictEqual(rowsPgeFirst[0].vehicle_kwh, 0.5);
+        assert.strictEqual(rowsPgeFirst[0].battery_kwh, 0.1);
+        assert.strictEqual(rowsPgeFirst[0].source, 'pge,tesla');
+        assert.strictEqual(rowsPgeFirst[1].grid_import_kwh, 0.05);
+        assert.strictEqual(rowsPgeFirst[1].grid_export_kwh, 4.10);
+        assert.strictEqual(rowsPgeFirst[2].grid_import_kwh, 0.15, 'Uncovered 14:00 hour keeps Tesla hourly grid reading');
+        assert.strictEqual(rowsPgeFirst[2].source, 'tesla');
+
+        // Re-importing updated Tesla onto pge,tesla updates solar_kwh without overwriting PG&E grid readings
+        const teslaUpdatedHourlyCsv = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh),From Grid (kWh),To Grid (kWh)',
+            '2025-06-10 12:00:00,2.6,0.5,0.1,6.4,0.99,9.99',
+            '2025-06-10 13:00:00,2.0,0.0,0.0,7.0,0.88,8.88'
+        ].join('\n');
+        await DataImporter.import('tesla_june_revised.csv', teslaUpdatedHourlyCsv, { location: loc });
+        const afterReimport = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(afterReimport[0].solar_kwh, 6.4);
+        assert.strictEqual(afterReimport[0].grid_import_kwh, 0.18, 'Re-importing Tesla onto pge,tesla must still preserve PG&E grid_import_kwh');
+        assert.strictEqual(afterReimport[0].grid_export_kwh, 3.40, 'Re-importing Tesla onto pge,tesla must still preserve PG&E grid_export_kwh');
+
+        // 2. Reverse order: sub-hourly Tesla imported first, then PG&E second -> identical merged grid/solar values
+        await dbService.connectBytes(null);
+        await DataImporter.import('tesla_june.csv', teslaSubHourlyCsv, { location: loc });
+        await DataImporter.import('pge_june.csv', pgeHourlyCsv, { location: loc });
+
+        const rowsTeslaFirst = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(rowsTeslaFirst.length, 3);
+        assert.strictEqual(rowsTeslaFirst[0].grid_import_kwh, 0.18, 'PG&E grid_import_kwh must overwrite Tesla when PG&E is imported second');
+        assert.strictEqual(rowsTeslaFirst[0].grid_export_kwh, 3.40, 'PG&E grid_export_kwh must overwrite Tesla when PG&E is imported second');
+        assert.strictEqual(rowsTeslaFirst[0].cost_usd, 0.07);
+        assert.strictEqual(rowsTeslaFirst[0].solar_kwh, 6.0);
+        assert.strictEqual(rowsTeslaFirst[0].home_consumption_kwh, 2.5);
+        assert.strictEqual(rowsTeslaFirst[0].source, 'pge,tesla');
+        assert.strictEqual(rowsTeslaFirst[1].grid_import_kwh, 0.05);
+        assert.strictEqual(rowsTeslaFirst[1].grid_export_kwh, 4.10);
+        assert.strictEqual(rowsTeslaFirst[2].grid_import_kwh, 0.15, 'Non-overlapping 14:00 hourly Tesla row keeps its 1-hour grid reading');
+        assert.strictEqual(rowsTeslaFirst[2].grid_export_kwh, 0.55);
+
+        // 3. Daily 24h Tesla imported FIRST, followed by PG&E hourly that misses the exact 08:00 timestamp on day 2
+        await dbService.connectBytes(null);
+        const teslaDailyFirst = [
+            'Date time,Home (kWh),Vehicle (kWh),From Powerwall (kWh),Solar Energy (kWh),From Grid (kWh),To Grid (kWh)',
+            '2025-06-15 08:00:00,22.0,0.0,0.0,36.0,3.2,17.2',
+            '2025-06-16 08:00:00,24.0,0.0,0.0,39.0,4.5,19.5'
+        ].join('\n');
+        const pgePartialDay2 = [
+            'TYPE,DATE,START TIME,END TIME,IMPORT (kWh),EXPORT (kWh),COST,NOTES',
+            'Electric usage,2025-06-15,08:00,08:59,0.35,0.10,$0.12,',
+            'Electric usage,2025-06-16,09:00,09:59,0.25,1.20,$0.09,',
+            'Electric usage,2025-06-16,10:00,10:59,0.10,2.80,$0.04,'
+        ].join('\n');
+
+        await DataImporter.import('tesla_year.csv', teslaDailyFirst, { location: loc });
+        await DataImporter.import('pge_partial.csv', pgePartialDay2, { location: loc });
+
+        const dailyThenPge = dbService.query('SELECT * FROM electricity_hourly ORDER BY timestamp ASC');
+        assert.strictEqual(dailyThenPge.length, 4);
+        assert.strictEqual(dailyThenPge[0].source, 'pge,tesla');
+        assert.strictEqual(dailyThenPge[0].grid_import_kwh, 0.35);
+        assert.strictEqual(dailyThenPge[0].grid_export_kwh, 0.10);
+        assert.strictEqual(dailyThenPge[0].solar_kwh, 36.0);
+        // Day 2 08:00 unmatched daily Tesla row has its 24h grid totals cleared so it does not double-count alongside PG&E 09:00/10:00
+        assert.strictEqual(dailyThenPge[1].source, 'tesla');
+        assert.strictEqual(dailyThenPge[1].solar_kwh, 39.0);
+        assert.strictEqual(dailyThenPge[1].grid_import_kwh, null);
+        assert.strictEqual(dailyThenPge[1].grid_export_kwh, null);
+        assert.strictEqual(dailyThenPge[2].grid_import_kwh, 0.25);
+        assert.strictEqual(dailyThenPge[3].grid_export_kwh, 2.80);
+    });
 });

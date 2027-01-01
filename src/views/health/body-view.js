@@ -21,6 +21,14 @@ export class HealthBodyView extends DataView {
         const endDate = this.endDate;
 
         const hasVisceral = dataRepository.tableHasNonNull('weight', 'visceral_fat_index');
+        const hasSegmentMuscle = dataRepository.tableHasNonNull('weight', [
+            'muscle_mass_torso_kg', 'muscle_mass_left_arm_kg', 'muscle_mass_right_arm_kg',
+            'muscle_mass_left_leg_kg', 'muscle_mass_right_leg_kg'
+        ]);
+        const hasSegmentFat = dataRepository.tableHasNonNull('weight', [
+            'fat_mass_torso_kg', 'fat_mass_left_arm_kg', 'fat_mass_right_arm_kg',
+            'fat_mass_left_leg_kg', 'fat_mass_right_leg_kg'
+        ]);
         const hasBmr = dataRepository.tableHasNonNull('weight', 'bmr_kcal');
         const hasMetabolicAge = dataRepository.tableHasNonNull('weight', 'metabolic_age_years');
         const hasBodyWaterSplit = dataRepository.tableHasNonNull('weight', ['intracellular_water_kg', 'extracellular_water_kg']);
@@ -31,6 +39,8 @@ export class HealthBodyView extends DataView {
             <div class="dashboard-grid">
                 <chart-card title="Weight" chart-id="body-weight-chart" y-grace="0.5"></chart-card>
                 <chart-card title="Body Composition" chart-id="body-composition-chart"></chart-card>
+                ${hasSegmentMuscle ? '<chart-card title="Muscle Mass by Segment" chart-id="body-segment-muscle-chart"></chart-card>' : ''}
+                ${hasSegmentFat ? '<chart-card title="Fat Mass by Segment" chart-id="body-segment-fat-chart"></chart-card>' : ''}
                 ${hasVisceral ? '<chart-card title="Visceral Fat" chart-id="body-visceral-chart"></chart-card>' : ''}
                 ${hasBmr ? '<chart-card title="Basal Metabolic Rate (BMR)" chart-id="body-bmr-chart"></chart-card>' : ''}
                 ${hasMetabolicAge ? '<chart-card title="Metabolic Age" chart-id="body-metabolic-age-chart"></chart-card>' : ''}
@@ -55,6 +65,26 @@ export class HealthBodyView extends DataView {
             { label: 'Bone', key: 'bone_mass_kg', color: ChartColors.Blue },
             { label: 'Water', key: 'hydration_kg', color: ChartColors.Cyan }
         ], startDate, endDate, 'kg', { stacked: true, fill: true });
+
+        if (hasSegmentMuscle) {
+            this.bindSeries('body-segment-muscle-chart', weightData, [
+                { label: 'Torso', key: 'muscle_mass_torso_kg', color: ChartColors.Red },
+                { label: 'Left Leg', key: 'muscle_mass_left_leg_kg', color: ChartColors.Blue },
+                { label: 'Right Leg', key: 'muscle_mass_right_leg_kg', color: ChartColors.Cyan },
+                { label: 'Left Arm', key: 'muscle_mass_left_arm_kg', color: ChartColors.Orange },
+                { label: 'Right Arm', key: 'muscle_mass_right_arm_kg', color: ChartColors.Green }
+            ], startDate, endDate, 'kg');
+        }
+
+        if (hasSegmentFat) {
+            this.bindSeries('body-segment-fat-chart', weightData, [
+                { label: 'Torso', key: 'fat_mass_torso_kg', color: ChartColors.Orange },
+                { label: 'Left Leg', key: 'fat_mass_left_leg_kg', color: ChartColors.Blue },
+                { label: 'Right Leg', key: 'fat_mass_right_leg_kg', color: ChartColors.Cyan },
+                { label: 'Left Arm', key: 'fat_mass_left_arm_kg', color: ChartColors.Yellow },
+                { label: 'Right Arm', key: 'fat_mass_right_arm_kg', color: ChartColors.Magenta }
+            ], startDate, endDate, 'kg');
+        }
 
         if (hasVisceral) {
             this.bindSeries('body-visceral-chart', weightData, [
@@ -87,7 +117,18 @@ export class HealthBodyView extends DataView {
             ], startDate, endDate, 'pts');
         }
 
-        this.createChart('body-height-chart', 'Height', 'height', 'height_m', ChartColors.Blue, startDate, endDate, 'm');
+        if (dataRepository.getTables().includes('height')) {
+            const heightData = dataRepository.getTimeSeriesData('height', startDate, endDate, 'ASC', {
+                includePrior: true,
+                valueColumn: 'height_m'
+            });
+            this.bindSeries('body-height-chart', heightData, [
+                { label: 'Height', key: 'height_m', color: ChartColors.Blue }
+            ], startDate, endDate, 'm', { carryForward: true });
+        } else {
+            const heightCard = this.querySelector('chart-card[chart-id="body-height-chart"]');
+            if (heightCard) heightCard.innerHTML += '<p>Table "height" not found.</p>';
+        }
 
         if (dataRepository.getTables().includes('body_temperature')) {
             const tempData = dataRepository.getTimeSeriesData('body_temperature', startDate, endDate, 'ASC');
@@ -114,17 +155,6 @@ export class HealthBodyView extends DataView {
             interval: 'daily',
             ...extraOpts
         });
-    }
-
-    async createChart(chartId, label, tableName, valueCol, color, startDate, endDate, unit = '') {
-        const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
-        if (!chartCard) return;
-        if (!dataRepository.getTables().includes(tableName)) {
-            chartCard.innerHTML += `<p>Table "${tableName}" not found.</p>`;
-            return;
-        }
-        const data = dataRepository.getTimeSeriesData(tableName, startDate, endDate, 'ASC');
-        this.bindSeries(chartId, data, [{ label, key: valueCol || 'value', color }], startDate, endDate, unit);
     }
 }
 

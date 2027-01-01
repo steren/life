@@ -1,15 +1,10 @@
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { ChartColors } from '../../utils/style.js';
-import { formatLocalDateTime } from '../../utils/day-range.js';
-import { escapeHtml } from '../../utils/html.js';
-
-const ECG_PAGE_STEP = 30;
 
 export class HealthHeartView extends DataView {
     constructor() {
         super();
-        this.ecgLimit = ECG_PAGE_STEP;
     }
 
     connectedCallback() {
@@ -18,7 +13,6 @@ export class HealthHeartView extends DataView {
     }
 
     onDateRangeChanged() {
-        this.ecgLimit = ECG_PAGE_STEP;
         this.render();
     }
 
@@ -32,7 +26,6 @@ export class HealthHeartView extends DataView {
         const hasPwv = dataRepository.tableHasNonNull('heart', 'pwv_meters_per_second');
         const hasVascularAge = dataRepository.tableHasNonNull('heart', 'vascular_age_years');
         const hasEcgIntervals = dataRepository.tableHasNonNull('heart', ['ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']);
-        const hasEcg = dataRepository.tableHasNonNull('heart', ['ecg_afib_result', 'ecg_leads', 'ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']);
 
         this.innerHTML = `
             <div class="dashboard-grid">
@@ -44,15 +37,6 @@ export class HealthHeartView extends DataView {
                 ${hasVascularAge ? '<chart-card title="Vascular Age" chart-id="vascular-age-chart"></chart-card>' : ''}
                 ${hasEcgIntervals ? '<chart-card title="ECG Intervals" chart-id="ecg-intervals-chart"></chart-card>' : ''}
             </div>
-            ${hasEcg ? `
-                <div class="list-container">
-                    <div class="list-header">
-                        <h3>ECG Recordings</h3>
-                    </div>
-                    <ul id="ecg-list" class="data-list"></ul>
-                    <div id="ecg-more-container" class="table-pagination" hidden></div>
-                </div>
-            ` : ''}
         `;
 
         const valid = dataRepository.getTables().includes('heart');
@@ -116,10 +100,6 @@ export class HealthHeartView extends DataView {
             }
             this.bindSeries('ecg-intervals-chart', data, ecgSeries, startDate, endDate, 'ms');
         }
-
-        if (hasEcg) {
-            this.renderEcgList(startDate, endDate);
-        }
     }
 
     bindSeries(chartId, data, series, startDate, endDate, unit = '') {
@@ -133,78 +113,6 @@ export class HealthHeartView extends DataView {
             endDate,
             interval: 'daily'
         });
-    }
-
-    renderEcgList(startDate, endDate) {
-        const listEl = this.querySelector('#ecg-list');
-        const moreEl = this.querySelector('#ecg-more-container');
-        if (!listEl) return;
-
-        const rows = dataRepository.getEcgRecordings({
-            startDate,
-            endDate,
-            limit: this.ecgLimit + 1
-        });
-        const hasMore = rows.length > this.ecgLimit;
-        const visible = hasMore ? rows.slice(0, this.ecgLimit) : rows;
-
-        if (visible.length === 0) {
-            listEl.innerHTML = '<li>No ECG recordings in this date range.</li>';
-            if (moreEl) {
-                moreEl.hidden = true;
-                moreEl.innerHTML = '';
-            }
-            return;
-        }
-
-        listEl.innerHTML = visible.map(item => {
-            const when = formatLocalDateTime(item.timestamp, { omitMidnight: false }) || '';
-            const details = [];
-            if (item.heart_rate_bpm > 0) details.push(`${item.heart_rate_bpm} bpm`);
-            if (item.ecg_pr_ms > 0) details.push(`PR ${Math.round(item.ecg_pr_ms)} ms`);
-            if (item.ecg_qrs_ms > 0) details.push(`QRS ${Math.round(item.ecg_qrs_ms)} ms`);
-            if (item.ecg_qt_ms > 0) details.push(`QT ${Math.round(item.ecg_qt_ms)} ms`);
-            if (item.ecg_qtc_ms > 0) details.push(`QTc ${Math.round(item.ecg_qtc_ms)} ms`);
-            if (item.ecg_leads) details.push(String(item.ecg_leads));
-            if (item.ecg_duration_seconds > 0 && item.ecg_frequency_hz > 0) {
-                details.push(`${Math.round(item.ecg_duration_seconds)}s · ${Math.round(item.ecg_frequency_hz)} Hz`);
-            } else if (item.ecg_duration_seconds > 0) {
-                details.push(`${Math.round(item.ecg_duration_seconds)}s`);
-            }
-            const note = item.note || '';
-
-            return `
-                <li class="activity-item">
-                    <div class="activity-header">
-                        <span class="activity-type">${escapeHtml(item.ecg_afib_result || 'ECG')}</span>
-                        <span class="activity-date tabular-date">${escapeHtml(when)}</span>
-                    </div>
-                    ${details.length > 0 ? `
-                        <div class="activity-details">
-                            ${details.map(d => `<span>${escapeHtml(d)}</span>`).join('')}
-                        </div>
-                    ` : ''}
-                    ${note ? `<div class="ecg-note-text">${escapeHtml(note)}</div>` : ''}
-                </li>
-            `;
-        }).join('');
-
-        if (moreEl) {
-            if (hasMore) {
-                moreEl.hidden = false;
-                moreEl.innerHTML = '<button type="button" id="ecg-show-more-btn" class="secondary-btn">Show More</button>';
-                const btn = moreEl.querySelector('#ecg-show-more-btn');
-                if (btn) {
-                    btn.addEventListener('click', () => {
-                        this.ecgLimit += ECG_PAGE_STEP;
-                        this.renderEcgList(this.startDate, this.endDate);
-                    });
-                }
-            } else {
-                moreEl.hidden = true;
-                moreEl.innerHTML = '';
-            }
-        }
     }
 }
 

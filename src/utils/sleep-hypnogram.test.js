@@ -100,14 +100,15 @@ describe('Sleep hypnogram import & Timeline night breakdown', () => {
             '2025-03-10T23:00:00-08:00,"[600,1200,1200]","[-3,2,4]"'
         ].join('\n'));
 
-        // Re-importing sleep.csv must preserve attached `stages`, `hr_series`, and `snoring_runs`
+        // Re-importing sleep.csv must preserve attached `sleep_stages`, `hr_series`, and `snoring_runs`
         await DataImporter.import('sleep.csv', sleepCsv);
 
         const stored = dbService.query('SELECT * FROM sleep');
         assert.strictEqual(stored.length, 1);
         assert.strictEqual(stored[0].respiratory_rate_bpm, 14);
         assert.strictEqual(stored[0].apnea_hypopnea_index, 3);
-        const stages = extractSleepStages(stored[0].extra_json);
+        assert.strictEqual('extra_json' in stored[0], false);
+        const stages = extractSleepStages(stored[0].sleep_stages);
         assert.ok(stages && stages.length === 9, `Expected 9 stage runs, got ${stages?.length}`);
         assert.deepStrictEqual(stages[0], [0, 240, 0]);
         assert.deepStrictEqual(stages[1], [240, 3600, 1]);
@@ -136,7 +137,7 @@ describe('Sleep hypnogram import & Timeline night breakdown', () => {
         assert.ok(html.includes('var(--sleep-deep)'));
 
         // Verify graceful fallback when stages are absent
-        const fallbackHtml = buildSleepNightBreakdownHtml({ ...stored[0], extra_json: null });
+        const fallbackHtml = buildSleepNightBreakdownHtml({ ...stored[0], sleep_stages: null });
         assert.ok(fallbackHtml.includes('sleep-summary-bar'));
         assert.ok(fallbackHtml.includes('Awake'));
         assert.ok(fallbackHtml.includes('Deep'));

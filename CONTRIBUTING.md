@@ -90,7 +90,7 @@ TZ=Asia/Tokyo node --test
     *   `source TEXT` (identifying the provider slug, e.g., `'withings'`, `'pge'`, with `UNIQUE` indexes scoped by `(key, IFNULL(source, ''))` so multiple providers can coexist safely)
     *   `note TEXT` (user-attached annotations, preserved across re-imports)
 
-    Include `extra_json TEXT` (or `extra_nutrients_json TEXT`) on sensor and rich-export tables so unmapped provider fields survive future re-exports without schema churn.
+    Do not add `extra_json` catch-all columns to stash unmapped provider fields or structured sub-metrics (such as per-segment body measurements) — model every captured metric as its own typed SQLite column with explicit units in the column name, and ignore unmapped provider fields.
 *   **Instants vs. Calendar Dates**:
     *   **Point-in-time events & intervals** use `timestamp INTEGER` (Unix milliseconds, plus optional `start_timestamp` / `end_timestamp` and `tz_offset_minutes INTEGER` or `tzid TEXT` when recorded wall-clock time matters across travel or relocation).
     *   **Whole-day aggregates** (`steps`, `nutrition_daily`, `gas_daily`, `water_daily`) must use `date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]')` (`'YYYY-MM-DD'`) extracted via `extractDateKey` ([src/utils/day-range.js](src/utils/day-range.js)) so calendar days never shift across timezones.

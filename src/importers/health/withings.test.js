@@ -184,7 +184,7 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(legacyUtc.data.tz_offset_minutes, null, 'UTC Z timestamp should not fabricate London UTC+0 wall-clock offset');
         });
 
-        await t.test('maps capitalized Health Mate sleep headers, Notes, and Night events without leaking mapped fields to extra_json', () => {
+        await t.test('maps capitalized Health Mate sleep headers and Notes without capturing extra_json', () => {
             const mapped = WithingsImporter.mapRow({
                 'from': '2025-03-14T22:57:00-08:00',
                 'to': '2025-03-15T07:03:00-08:00',
@@ -215,12 +215,7 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(mapped.data.heart_rate_max_bpm, 94);
             assert.strictEqual(mapped.data.tz_offset_minutes, -480);
             assert.strictEqual(mapped.data.note, 'Restful sleep');
-
-            const extra = JSON.parse(mapped.data.extra_json);
-            assert.deepStrictEqual(extra, {
-                'wake up': '2',
-                'Night events': '{"1":[0]}'
-            });
+            assert.strictEqual('extra_json' in mapped.data, false);
         });
 
         await t.test('deduplicates multi-device and partial-sync overlapping sleep rows while preserving daytime naps', async () => {
@@ -302,16 +297,14 @@ test('WithingsImporter', async (t) => {
             assert.strictEqual(result.data.end_timestamp, expectedEndTime);
         });
 
-        await t.test('uses GPS column distance and preserves GPS coordinates on Cycling rides', () => {
+        await t.test('uses GPS column distance and resolves timezone offset on Cycling rides without extra_json', () => {
             const cyclingRow = rows.find(r => r['Activity type'] === 'Cycling' && r.GPS && r.GPS.includes('9403.13'));
             assert.ok(cyclingRow, 'Should find GPS-tracked Cycling row in activities.csv');
             const mapped = WithingsImporter.mapRow(cyclingRow);
             assert.strictEqual(mapped.data.distance_meters, 9403.13);
             assert.strictEqual(mapped.data.hr_average_bpm, 111);
-            const extra = JSON.parse(mapped.data.extra_json);
-            assert.ok(extra.gps);
-            assert.strictEqual(extra.pedometer_distance_meters, 388);
-            assert.strictEqual(extra.timezone, 'America/Los_Angeles');
+            assert.strictEqual(typeof mapped.data.tz_offset_minutes, 'number');
+            assert.strictEqual('extra_json' in mapped.data, false);
         });
     });
 
@@ -457,7 +450,21 @@ test('WithingsImporter', async (t) => {
             'Extracellular Water,"2025-06-15 08:00:00",18.1,',
             'Intracellular Water,"2025-06-15 08:00:00",25.3,',
             'Max Nerve Response Score (NRS) feet,"2025-06-15 08:00:00",76,',
+            'Fat Free Mass for segments,"2025-06-15 08:00:00",33.3,kg,Torso',
+            'Fat Free Mass for segments,"2025-06-15 08:00:00",4.1,kg,Left Arm',
+            'Fat Free Mass for segments,"2025-06-15 08:00:00",4.4,kg,Right Arm',
+            'Fat Free Mass for segments,"2025-06-15 08:00:00",10.5,kg,Left leg',
+            'Fat Free Mass for segments,"2025-06-15 08:00:00",10.8,kg,Right leg',
+            'Fat Mass for segments in mass unit,"2025-06-15 08:00:00",5.6,kg,Torso',
+            'Fat Mass for segments in mass unit,"2025-06-15 08:00:00",0.7,kg,Left Arm',
+            'Fat Mass for segments in mass unit,"2025-06-15 08:00:00",0.6,kg,Right Arm',
+            'Fat Mass for segments in mass unit,"2025-06-15 08:00:00",2.0,kg,Left leg',
+            'Fat Mass for segments in mass unit,"2025-06-15 08:00:00",1.9,kg,Right leg',
             'Muscle Mass for segments,"2025-06-15 08:00:00",27.8,kg,Torso',
+            'Muscle Mass for segments,"2025-06-15 08:00:00",3.8,kg,Left Arm',
+            'Muscle Mass for segments,"2025-06-15 08:00:00",4.1,kg,Right Arm',
+            'Muscle Mass for segments,"2025-06-15 08:00:00",10.0,kg,Left leg',
+            'Muscle Mass for segments,"2025-06-15 08:00:00",10.3,kg,Right leg',
             'Impedence 50kHz for segments,"2025-06-15 08:00:00",315,,Left leg',
             'Vascular age,"2025-06-15 08:00:00",36,',
             'Atrial fibrillation result,2025-06-15T11:30:00Z,0,',
@@ -503,7 +510,7 @@ test('WithingsImporter', async (t) => {
         const benignNoteRes = await DataImporter.import('note.csv', 'date,medicines,symptoms,texts\n');
         assert.strictEqual(benignNoteRes.benignEmpty, true);
 
-        // Verify weight merged Body Scan fields cleanly without overwriting weight_kg or note
+        // Verify weight merged Body Scan fields and per-segment columns cleanly without extra_json
         const wt = dbService.query('SELECT * FROM weight')[0];
         assert.strictEqual(wt.weight_kg, 74.2);
         assert.strictEqual(wt.visceral_fat_index, 1.9);
@@ -514,7 +521,35 @@ test('WithingsImporter', async (t) => {
         assert.strictEqual(wt.intracellular_water_kg, 25.3);
         assert.strictEqual(wt.nerve_health_score, 76);
         assert.strictEqual(wt.note, 'Morning weigh-in');
-        assert.deepStrictEqual(JSON.parse(wt.extra_json).segments.torso, { muscle_kg: 27.8 });
+        assert.strictEqual('extra_json' in wt, false);
+
+        assert.strictEqual(wt.fat_free_mass_torso_kg, 33.3);
+        assert.strictEqual(wt.fat_free_mass_left_arm_kg, 4.1);
+        assert.strictEqual(wt.fat_free_mass_right_arm_kg, 4.4);
+        assert.strictEqual(wt.fat_free_mass_left_leg_kg, 10.5);
+        assert.strictEqual(wt.fat_free_mass_right_leg_kg, 10.8);
+
+        assert.strictEqual(wt.fat_mass_torso_kg, 5.6);
+        assert.strictEqual(wt.fat_mass_left_arm_kg, 0.7);
+        assert.strictEqual(wt.fat_mass_right_arm_kg, 0.6);
+        assert.strictEqual(wt.fat_mass_left_leg_kg, 2);
+        assert.strictEqual(wt.fat_mass_right_leg_kg, 1.9);
+
+        assert.strictEqual(wt.muscle_mass_torso_kg, 27.8);
+        assert.strictEqual(wt.muscle_mass_left_arm_kg, 3.8);
+        assert.strictEqual(wt.muscle_mass_right_arm_kg, 4.1);
+        assert.strictEqual(wt.muscle_mass_left_leg_kg, 10);
+        assert.strictEqual(wt.muscle_mass_right_leg_kg, 10.3);
+
+        // Verify lb-denominated segmental mass converts cleanly to kg on its dedicated column
+        const lbSeg = WithingsImporter.mapRow({
+            type: 'Fat Mass for segments in mass unit',
+            date: '2025-06-16 08:00:00',
+            value: '10',
+            unit: 'lb',
+            position: 'Torso'
+        });
+        assert.strictEqual(lbSeg.data.fat_mass_torso_kg, 4.54);
 
         // Verify daily steps merged elevation + active & passive calories
         const st = dbService.query('SELECT * FROM steps WHERE date = ?', ['2025-06-15'])[0];
@@ -527,8 +562,9 @@ test('WithingsImporter', async (t) => {
         const act = dbService.query("SELECT * FROM activities WHERE type = 'Running'")[0];
         assert.strictEqual(act.vo2_max, 44);
         assert.strictEqual(act.training_load, 86);
+        assert.strictEqual('extra_json' in act, false);
 
-        // Verify ECG rows store dedicated ECG columns without leftover ECG fields or raw signal waveform in extra_json
+        // Verify ECG rows store dedicated ECG columns without extra_json
         const ecgRows = dbService.query('SELECT * FROM heart WHERE ecg_afib_result IS NOT NULL ORDER BY timestamp ASC');
         assert.strictEqual(ecgRows.length, 2);
 
@@ -545,7 +581,7 @@ test('WithingsImporter', async (t) => {
         assert.strictEqual(ecg.ecg_qt_ms, 372);
         assert.strictEqual(ecg.ecg_qtc_ms, 401);
         assert.strictEqual(ecg.note, 'Normal sinus rhythm observed.');
-        assert.deepStrictEqual(JSON.parse(ecg.extra_json), { checkup_date: '2025-06-15T11:35:00Z' });
+        assert.strictEqual('extra_json' in ecg, false);
 
         const bodyScanEcg = ecgRows[1];
         assert.strictEqual(bodyScanEcg.ecg_afib_result, 'Sinus Rhythm');
@@ -558,7 +594,7 @@ test('WithingsImporter', async (t) => {
         assert.strictEqual(bodyScanEcg.ecg_pr_ms, 128);
         assert.strictEqual(bodyScanEcg.ecg_qt_ms, 328);
         assert.strictEqual(bodyScanEcg.ecg_qtc_ms, 385);
-        assert.strictEqual(bodyScanEcg.extra_json, null);
+        assert.strictEqual('extra_json' in bodyScanEcg, false);
 
         // Verify PWV + Vascular Age merged on the same morning scale timestamp
         const pwvRow = dbService.query('SELECT * FROM heart WHERE pwv_meters_per_second IS NOT NULL')[0];
@@ -579,5 +615,6 @@ test('WithingsImporter', async (t) => {
         assert.strictEqual(coreTemp.temperature_c, 36.8);
         assert.strictEqual(coreTemp.temperature_min_c, 36.5);
         assert.strictEqual(coreTemp.temperature_max_c, 37.1);
+        assert.strictEqual('extra_json' in coreTemp, false);
     });
 });

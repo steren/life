@@ -5,22 +5,6 @@ import { parseFlexibleTimestamp } from '../../utils/date-parser.js';
 
 const LB_TO_KG = 0.45359237;
 
-const KNOWN_ACTIVITY_DATA_KEYS = new Set([
-    'calories', 'manual_calories', 'distance', 'manual_distance',
-    'steps', 'elevation', 'hr_average'
-]);
-
-const KNOWN_SLEEP_COLUMNS_LOWER = new Set([
-    'from', 'to', 'timezone', 'light (s)', 'deep (s)', 'rem (s)', 'awake (s)',
-    'wake up (s)', 'duration to sleep (s)', 'duration to wake up (s)',
-    'snoring (s)', 'snoring episodes', 'average heart rate',
-    'heart rate (min)', 'heart rate (max)', 'notes', 'comments'
-]);
-
-const KNOWN_BP_COLUMNS_LOWER = new Set([
-    'date', 'heart rate', 'systolic', 'diastolic', 'comments', 'notes'
-]);
-
 const NON_DAILY_AGGREGATE_FILENAME_RE = /(?:spo2|pwv|quality|apnea|hrv|vascular|^(?:other|note|user_survey|signal)\.csv$)/i;
 
 const WEAR_POSITIONS = {
@@ -38,22 +22,6 @@ function getBaseFilename(context = {}) {
 function roundTo(val, digits = 2) {
     const factor = 10 ** digits;
     return Math.round(val * factor) / factor;
-}
-
-function buildExtraObj(sourceObj, knownSet, { caseInsensitive = false } = {}) {
-    const extra = {};
-    for (const [k, v] of Object.entries(sourceObj)) {
-        const lookupKey = caseInsensitive ? k.trim().toLowerCase() : k;
-        if (knownSet.has(lookupKey)) continue;
-        if (v === undefined || v === null || v === '') continue;
-        extra[k] = v;
-    }
-    return extra;
-}
-
-function buildExtraJson(sourceObj, knownSet, options) {
-    const extra = buildExtraObj(sourceObj, knownSet, options);
-    return Object.keys(extra).length > 0 ? JSON.stringify(extra) : null;
 }
 
 function createCaseInsensitiveGetter(row) {
@@ -312,7 +280,6 @@ function scoreSleepRecord(s) {
     if (s.average_heart_rate_bpm && s.average_heart_rate_bpm > 0) score += 1_000_000;
     if (s.heart_rate_min_bpm && s.heart_rate_min_bpm > 0) score += 200_000;
     if (s.snoring_seconds && s.snoring_seconds > 0) score += 100_000;
-    if (s.extra_json) score += 100_000;
     const stageSeconds = (s.light_seconds || 0) + (s.deep_seconds || 0) + (s.rem_seconds || 0);
     score += stageSeconds > 0 ? stageSeconds : Math.round((s.duration_hours || 0) * 3600);
     return score;
@@ -440,17 +407,6 @@ export class WithingsImporter extends BaseImporter {
                         extractIsoOffsetMinutes(fromStr) ??
                         extractIsoOffsetMinutes(toStr);
 
-                    const extra = buildExtraObj(data, KNOWN_ACTIVITY_DATA_KEYS);
-                    if (gps) {
-                        extra.gps = gps;
-                        if (pedometerDist > 0 && pedometerDist !== distanceMeters) {
-                            extra.pedometer_distance_meters = pedometerDist;
-                        }
-                    }
-                    if (row.Timezone && String(row.Timezone).trim() !== '') {
-                        extra.timezone = String(row.Timezone).trim();
-                    }
-
                     return {
                         table: 'activities',
                         data: {
@@ -462,8 +418,7 @@ export class WithingsImporter extends BaseImporter {
                             steps: parseInt(data.steps || 0, 10),
                             elevation_meters: parseFloat(data.elevation || 0),
                             hr_average_bpm: hrAverageBpm,
-                            tz_offset_minutes: tzOffset,
-                            extra_json: Object.keys(extra).length > 0 ? JSON.stringify(extra) : null
+                            tz_offset_minutes: tzOffset
                         }
                     };
                 }
@@ -482,7 +437,6 @@ export class WithingsImporter extends BaseImporter {
             const ts = parseFlexibleTimestamp(row.date);
             if (Number.isNaN(ts)) return null;
 
-            const extra = {};
             const leadsMatch = /\[(.*)\]/.exec(sigType);
             const ecgLeads = leadsMatch
                 ? leadsMatch[1].replace(/[[\]]/g, '').trim()
@@ -493,8 +447,6 @@ export class WithingsImporter extends BaseImporter {
             const ecgDurationSeconds = dur !== null && dur > 0 ? dur : null;
             const wearPos = String(row.wearposition ?? '').trim();
             const ecgWearPosition = WEAR_POSITIONS[wearPos] || (wearPos || null);
-            const checkupDate = String(row.checkup_date ?? '').trim();
-            if (checkupDate) extra.checkup_date = checkupDate;
 
             const assessment = String(row.doctor_assessment ?? '').trim();
             let ecgAfibResult = 'Recorded';
@@ -515,7 +467,6 @@ export class WithingsImporter extends BaseImporter {
                     ecg_frequency_hz: ecgFrequencyHz,
                     ecg_duration_seconds: ecgDurationSeconds,
                     ecg_wear_position: ecgWearPosition,
-                    extra_json: Object.keys(extra).length > 0 ? JSON.stringify(extra) : null,
                     note: assessment || null
                 }
             };
@@ -556,26 +507,23 @@ export class WithingsImporter extends BaseImporter {
             if (metricType === 'Metabolic Age') {
                 return { table: '_other_weight', data: { timestamp: ts, metabolic_age_years: roundTo(num, 1) } };
             }
+            const isLbUnit = /^lbs?$/i.test(String(row.unit || '').trim());
+            const toKg = (v) => roundTo(isLbUnit ? v * LB_TO_KG : v, 2);
+
             if (metricType === 'FAT_FREE_MASS') {
-                return { table: '_other_weight', data: { timestamp: ts, fat_free_mass_kg: roundTo(num, 2) } };
+                return { table: '_other_weight', data: { timestamp: ts, fat_free_mass_kg: toKg(num) } };
             }
             if (metricType === 'Extracellular Water') {
-                return { table: '_other_weight', data: { timestamp: ts, extracellular_water_kg: roundTo(num, 2) } };
+                return { table: '_other_weight', data: { timestamp: ts, extracellular_water_kg: toKg(num) } };
             }
             if (metricType === 'Intracellular Water') {
-                return { table: '_other_weight', data: { timestamp: ts, intracellular_water_kg: roundTo(num, 2) } };
+                return { table: '_other_weight', data: { timestamp: ts, intracellular_water_kg: toKg(num) } };
             }
             if (metricType === 'Max Nerve Response Score (NRS) feet') {
-                return { table: '_other_weight', data: { timestamp: ts, nerve_health_score: roundTo(num, 1), extra: { nrs_feet: roundTo(num, 1) } } };
+                return { table: '_other_weight', data: { timestamp: ts, nerve_health_score: roundTo(num, 1) } };
             }
             if (metricType === 'Electrodermal activity feet') {
-                return { table: '_other_weight', data: { timestamp: ts, fallback_nerve_score: roundTo(num, 1), extra: { eda_feet: roundTo(num, 1) } } };
-            }
-            if (metricType === 'Electrodermal activity left foot') {
-                return { table: '_other_weight', data: { timestamp: ts, extra: { eda_left_foot: roundTo(num, 1) } } };
-            }
-            if (metricType === 'Electrodermal activity right foot') {
-                return { table: '_other_weight', data: { timestamp: ts, extra: { eda_right_foot: roundTo(num, 1) } } };
+                return { table: '_other_weight', data: { timestamp: ts, fallback_nerve_score: roundTo(num, 1) } };
             }
             if (
                 metricType === 'Fat Free Mass for segments' ||
@@ -584,12 +532,13 @@ export class WithingsImporter extends BaseImporter {
             ) {
                 const segKey = normalizeSegmentPositionKey(row.position);
                 if (!segKey) return null;
-                const fieldKey = metricType === 'Fat Free Mass for segments'
-                    ? 'fat_free_kg'
-                    : (metricType === 'Fat Mass for segments in mass unit' ? 'fat_kg' : 'muscle_kg');
+                const prefix = metricType === 'Fat Free Mass for segments'
+                    ? 'fat_free_mass'
+                    : (metricType === 'Fat Mass for segments in mass unit' ? 'fat_mass' : 'muscle_mass');
+                const colName = `${prefix}_${segKey}_kg`;
                 return {
                     table: '_other_weight',
-                    data: { timestamp: ts, segment: { key: segKey, field: fieldKey, value: roundTo(num, 2) } }
+                    data: { timestamp: ts, [colName]: toKg(num) }
                 };
             }
 
@@ -651,15 +600,11 @@ export class WithingsImporter extends BaseImporter {
                 medicines ? `Medicines: ${medicines}` : ''
             ].filter(Boolean);
             if (parts.length === 0) return null;
-            const extra = {};
-            if (symptoms) extra.symptoms = symptoms;
-            if (medicines) extra.medicines = medicines;
             return {
                 table: 'body_temperature',
                 data: {
                     timestamp: ts,
                     temperature_c: null,
-                    extra_json: Object.keys(extra).length > 0 ? JSON.stringify(extra) : null,
                     note: parts.join(' · ')
                 }
             };
@@ -797,7 +742,6 @@ export class WithingsImporter extends BaseImporter {
                     systolic_mmhg: parsePositiveIntOrNull(row.Systolic),
                     diastolic_mmhg: parsePositiveIntOrNull(row.Diastolic),
                     heart_rate_bpm: parsePositiveIntOrNull(row['Heart rate']),
-                    extra_json: buildExtraJson(row, KNOWN_BP_COLUMNS_LOWER, { caseInsensitive: true }),
                     note: noteRaw && String(noteRaw).trim() ? String(noteRaw).trim() : null
                 }
             };
@@ -899,7 +843,6 @@ export class WithingsImporter extends BaseImporter {
                         heart_rate_min_bpm: parsePositiveIntOrNull(getCol('heart rate (min)')),
                         heart_rate_max_bpm: parsePositiveIntOrNull(getCol('heart rate (max)')),
                         tz_offset_minutes: tzOffset,
-                        extra_json: buildExtraJson(row, KNOWN_SLEEP_COLUMNS_LOWER, { caseInsensitive: true }),
                         note
                     }
                 };
@@ -988,6 +931,14 @@ export class WithingsImporter extends BaseImporter {
     static postProcess(itemsByTable) {
         // 1. Coalesce `other.csv` Body Scan metrics per timestamp into `weight`
         if (Array.isArray(itemsByTable._other_weight) && itemsByTable._other_weight.length > 0) {
+            const WEIGHT_OTHER_COLS = [
+                'visceral_fat_index', 'bmr_kcal', 'metabolic_age_years',
+                'fat_free_mass_kg', 'extracellular_water_kg', 'intracellular_water_kg',
+                'nerve_health_score',
+                'fat_mass_torso_kg', 'fat_mass_left_arm_kg', 'fat_mass_right_arm_kg', 'fat_mass_left_leg_kg', 'fat_mass_right_leg_kg',
+                'muscle_mass_torso_kg', 'muscle_mass_left_arm_kg', 'muscle_mass_right_arm_kg', 'muscle_mass_left_leg_kg', 'muscle_mass_right_leg_kg',
+                'fat_free_mass_torso_kg', 'fat_free_mass_left_arm_kg', 'fat_free_mass_right_arm_kg', 'fat_free_mass_left_leg_kg', 'fat_free_mass_right_leg_kg'
+            ];
             const byTs = new Map();
             for (const item of itemsByTable._other_weight) {
                 let rec = byTs.get(item.timestamp);
@@ -995,31 +946,17 @@ export class WithingsImporter extends BaseImporter {
                     rec = {
                         timestamp: item.timestamp,
                         weight_kg: null,
-                        extraObj: {},
-                        segments: {},
                         fallbackNerve: null
                     };
                     byTs.set(item.timestamp, rec);
                 }
-                for (const col of [
-                    'visceral_fat_index', 'bmr_kcal', 'metabolic_age_years',
-                    'fat_free_mass_kg', 'extracellular_water_kg', 'intracellular_water_kg',
-                    'nerve_health_score'
-                ]) {
+                for (const col of WEIGHT_OTHER_COLS) {
                     if (item[col] !== undefined && item[col] !== null) {
                         rec[col] = item[col];
                     }
                 }
                 if (item.fallback_nerve_score !== undefined) {
                     rec.fallbackNerve = item.fallback_nerve_score;
-                }
-                if (item.extra) {
-                    Object.assign(rec.extraObj, item.extra);
-                }
-                if (item.segment) {
-                    const { key, field, value } = item.segment;
-                    if (!rec.segments[key]) rec.segments[key] = {};
-                    rec.segments[key][field] = value;
                 }
             }
             delete itemsByTable._other_weight;
@@ -1029,14 +966,7 @@ export class WithingsImporter extends BaseImporter {
                 if (rec.nerve_health_score === undefined && rec.fallbackNerve !== null) {
                     rec.nerve_health_score = rec.fallbackNerve;
                 }
-                const extraObj = { ...rec.extraObj };
-                if (Object.keys(rec.segments).length > 0) {
-                    extraObj.segments = rec.segments;
-                }
-                delete rec.extraObj;
-                delete rec.segments;
                 delete rec.fallbackNerve;
-                rec.extra_json = Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : null;
                 rec.source = 'withings';
                 itemsByTable.weight.push(rec);
             }
@@ -1048,7 +978,7 @@ export class WithingsImporter extends BaseImporter {
             for (const item of itemsByTable._other_heart) {
                 let rec = byTs.get(item.timestamp);
                 if (!rec) {
-                    rec = { timestamp: item.timestamp, extraObj: {} };
+                    rec = { timestamp: item.timestamp };
                     byTs.set(item.timestamp, rec);
                 }
                 for (const col of [
@@ -1059,17 +989,11 @@ export class WithingsImporter extends BaseImporter {
                         rec[col] = item[col];
                     }
                 }
-                if (item.extra) {
-                    Object.assign(rec.extraObj, item.extra);
-                }
             }
             delete itemsByTable._other_heart;
 
             if (!itemsByTable.heart) itemsByTable.heart = [];
             for (const rec of byTs.values()) {
-                const extraObj = rec.extraObj;
-                delete rec.extraObj;
-                rec.extra_json = Object.keys(extraObj).length > 0 ? JSON.stringify(extraObj) : null;
                 rec.source = 'withings';
                 itemsByTable.heart.push(rec);
             }
@@ -1239,9 +1163,6 @@ export class WithingsImporter extends BaseImporter {
                     }
                     if (b.spo2W > 0) {
                         rec.spo2_percent = roundTo(b.spo2Sum / b.spo2W, 1);
-                        if (Number.isFinite(b.spo2Min)) {
-                            rec.extra_json = JSON.stringify({ spo2_min_percent: roundTo(b.spo2Min, 1) });
-                        }
                         hasAny = true;
                     }
                     if (hasAny) {
@@ -1261,7 +1182,6 @@ export class WithingsImporter extends BaseImporter {
                         temperature_c: roundTo(tb.sum / tb.weight, 2),
                         temperature_min_c: roundTo(tb.min, 2),
                         temperature_max_c: roundTo(tb.max, 2),
-                        extra_json: JSON.stringify({ sensor: tb.sensor }),
                         source: tb.sensor === 'core' ? 'withings_core' : 'withings_skin'
                     });
                 }

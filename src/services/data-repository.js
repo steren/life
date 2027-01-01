@@ -102,39 +102,6 @@ function normalizeStepsRow(row) {
     };
 }
 
-export function getEcgRecordings({ startDate, endDate, limit = 60 } = {}) {
-    const tables = getTables();
-    if (!tables.includes('heart')) return [];
-    const ecgParts = [];
-    if (tableHasColumn('heart', 'ecg_afib_result')) {
-        ecgParts.push("(ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != '')");
-    }
-    if (tableHasColumn('heart', 'ecg_leads')) {
-        ecgParts.push("(ecg_leads IS NOT NULL AND TRIM(ecg_leads) != '')");
-    }
-    for (const col of ['ecg_pr_ms', 'ecg_qrs_ms', 'ecg_qt_ms', 'ecg_qtc_ms']) {
-        if (tableHasColumn('heart', col)) {
-            ecgParts.push(`${col} IS NOT NULL`);
-        }
-    }
-    if (ecgParts.length === 0) return [];
-    const conds = [`(${ecgParts.join(' OR ')})`];
-    const params = [];
-    if (startDate && endDate) {
-        conds.push('timestamp >= ? AND timestamp <= ?');
-        params.push(
-            new Date(startDate + 'T00:00:00').getTime(),
-            new Date(endDate + 'T23:59:59.999').getTime()
-        );
-    }
-    let sql = `SELECT * FROM heart WHERE ${conds.join(' AND ')} ORDER BY timestamp DESC`;
-    if (limit) {
-        sql += ' LIMIT ?';
-        params.push(limit);
-    }
-    return dbService.query(sql, params);
-}
-
 export function insertRecord(tableName, data) {
     const validColumns = new Set(getTableColumns(tableName).map(c => c.name));
     if (validColumns.size === 0) throw new Error(`Unknown table: ${tableName}`);
@@ -884,7 +851,7 @@ export function getEnergyDailySeries(tableName, startDate, endDate, { location =
     }));
 }
 
-export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC') {
+export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC', { includePrior = false, valueColumn = null } = {}) {
     const tables = getTables();
     if (!tables.includes(tableName)) return [];
 
@@ -913,7 +880,22 @@ export function getTimeSeriesData(tableName, startDate, endDate, orderBy = 'ASC'
         endTs = new Date(endDate + 'T23:59:59.999').getTime();
     }
 
-    return getTimestampRangeData(tableName, startTs, endTs, orderBy);
+    const rangeRows = getTimestampRangeData(tableName, startTs, endTs, orderBy);
+    if (!includePrior || startTs === null || !tableHasColumn(tableName, 'timestamp')) {
+        return rangeRows;
+    }
+
+    const nonNullClause = valueColumn && tableHasColumn(tableName, valueColumn)
+        ? ` AND "${valueColumn}" IS NOT NULL`
+        : '';
+    const priorRows = dbService.query(
+        `SELECT * FROM "${tableName}" WHERE timestamp < ?${nonNullClause} ORDER BY timestamp DESC LIMIT 1`,
+        [startTs]
+    );
+    if (priorRows.length === 0) return rangeRows;
+    return String(orderBy).toUpperCase() === 'DESC'
+        ? [...rangeRows, ...priorRows]
+        : [...priorRows, ...rangeRows];
 }
 
 /**
@@ -1399,22 +1381,13 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
     if (tables.includes('activities')) {
         const actPad = 10 * 86400000;
         const actRows = dbService.query(
-            'SELECT timestamp, tz_offset_minutes, extra_json FROM activities WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC',
+            'SELECT timestamp, tz_offset_minutes FROM activities WHERE timestamp >= ? AND timestamp <= ? AND tz_offset_minutes IS NOT NULL ORDER BY timestamp ASC',
             [minTs - actPad, maxTs + actPad]
         );
         for (const a of actRows) {
-            let tzid = null;
-            if (a.extra_json && a.extra_json.includes('timezone')) {
-                try {
-                    tzid = JSON.parse(a.extra_json)?.timezone || null;
-                } catch {
-                    tzid = null;
-                }
-            }
-            if (tzid || typeof a.tz_offset_minutes === 'number') {
+            if (typeof a.tz_offset_minutes === 'number') {
                 activitySignals.push({
                     ts: a.timestamp,
-                    tzid,
                     offset: a.tz_offset_minutes
                 });
             }
@@ -1463,10 +1436,10 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
     return sleepRows.map(row => {
         let resolvedOffset = null;
 
-        // 1. Direct nearby activity within ±24h with explicit IANA timezone
+        // 1. Direct nearby activity within ±24h with recorded UTC offset
         const nearAct = findNearestByTs(activitySignals, row.timestamp, 24 * 3600000);
-        if (nearAct && nearAct.tzid) {
-            resolvedOffset = resolveOffsetMinutesFromTzid(row.timestamp, nearAct.tzid);
+        if (nearAct && typeof nearAct.offset === 'number') {
+            resolvedOffset = nearAct.offset;
         }
 
         // 2. Overlapping or nearby place_visit within ±18h
@@ -1488,13 +1461,11 @@ export function enrichSleepRowsWithLocalOffsets(sleepRows) {
             }
         }
 
-        // 4. Multi-day stay bracketed by activities with matching timezone offset within ±7 days
+        // 4. Multi-day stay bracketed by activities with recorded UTC offset within ±7 days
         if (resolvedOffset === null && activitySignals.length > 0) {
             const weekAct = findNearestByTs(activitySignals, row.timestamp, 7 * 86400000);
-            if (weekAct && weekAct.tzid) {
-                resolvedOffset = resolveOffsetMinutesFromTzid(row.timestamp, weekAct.tzid);
-            } else if (nearAct && typeof nearAct.offset === 'number') {
-                resolvedOffset = nearAct.offset;
+            if (weekAct && typeof weekAct.offset === 'number') {
+                resolvedOffset = weekAct.offset;
             }
         }
 
@@ -1878,7 +1849,7 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
     }
 
     if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
-        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note', 'extra_json']
+        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note']
             .filter(c => tableHasColumn('heart', c));
         const tc = buildSqlTokenClause(ecgCols, tokens);
         addSlotRows(dbService.query(
@@ -2858,7 +2829,7 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
     }
 
     if (tables.has('heart') && tableHasColumn('heart', 'ecg_afib_result')) {
-        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note', 'extra_json']
+        const ecgCols = ['ecg_afib_result', 'ecg_leads', 'ecg_wear_position', 'note']
             .filter(c => tableHasColumn('heart', c));
         const tc = buildSqlTokenClause(ecgCols, tokens);
         const conds = ["ecg_afib_result IS NOT NULL", "TRIM(ecg_afib_result) != ''", tc.sql];

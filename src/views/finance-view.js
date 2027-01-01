@@ -176,6 +176,11 @@ export class FinanceView extends DataView {
             });
         }
 
+        const tbody = this.querySelector('#transaction-body');
+        if (tbody) {
+            tbody.addEventListener('click', (e) => this._handleTransactionTableClick(e));
+        }
+
         this.loadSummary();
         this.populateCategoryOptions();
         this.loadBalanceChart();
@@ -287,12 +292,36 @@ export class FinanceView extends DataView {
         }
 
         select.addEventListener('change', (e) => {
-            this.currentAccount = e.target.value || '';
-            this.updateSummaryDisplay();
-            this.populateCategoryOptions();
-            this.loadBalanceChart();
-            this.loadTransactions();
+            this.setAccountFilter(e.target.value || '');
         });
+    }
+
+    _handleTransactionTableClick(e) {
+        const target = e && e.target;
+        const btn = target && typeof target.closest === 'function'
+            ? target.closest('.tx-account-filter-btn')
+            : null;
+        if (!btn) return;
+        const account = btn.getAttribute('data-account');
+        if (account) {
+            return this.setAccountFilter(account);
+        }
+    }
+
+    setAccountFilter(accountName) {
+        const next = accountName ? String(accountName) : '';
+        if (this.currentAccount === next) return;
+        this.currentAccount = next;
+
+        const select = this.querySelector('#finance-account-select');
+        if (select) {
+            select.value = next;
+        }
+
+        this.updateSummaryDisplay();
+        this.populateCategoryOptions();
+        this.loadBalanceChart();
+        return this.loadTransactions();
     }
 
     loadBalanceChart() {
@@ -397,16 +426,27 @@ export class FinanceView extends DataView {
         chartRow.hidden = false;
         const singleCur = currencyList.length === 1 ? currencyList[0] : null;
         const formatTickCurrency = singleCur
-            ? (val) => {
+            ? (val, _index, ticks) => {
                 if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
+                const cleaned = Number(Number(val).toPrecision(12));
+                if (!Number.isFinite(cleaned)) return '';
+                const hasCents = Array.isArray(ticks) && ticks.length > 0
+                    ? ticks.some(t => {
+                        const tv = Number(Number(t && typeof t === 'object' ? t.value : t).toPrecision(12));
+                        return Number.isFinite(tv) && !Number.isInteger(Number(tv.toFixed(2)));
+                    })
+                    : !Number.isInteger(Number(cleaned.toFixed(2)));
+                const digits = hasCents ? 2 : 0;
+                const rounded = Object.is(Number(cleaned.toFixed(digits)), -0) ? 0 : Number(cleaned.toFixed(digits));
                 try {
                     return new Intl.NumberFormat('en-US', {
                         style: 'currency',
                         currency: singleCur,
-                        maximumFractionDigits: Number.isInteger(Number(val)) ? 0 : 2
-                    }).format(Number(val));
+                        minimumFractionDigits: digits,
+                        maximumFractionDigits: digits
+                    }).format(rounded);
                 } catch {
-                    return `${Number(val).toLocaleString('en-US')} ${singleCur}`;
+                    return `${rounded.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${singleCur}`;
                 }
             }
             : null;
@@ -743,8 +783,11 @@ export class FinanceView extends DataView {
             const noteHtml = t.note
                 ? ` <span class="timeline-inline-note">${hl(t.note)}</span>`
                 : '';
+            const acctInnerHtml = t.account
+                ? `<button type="button" class="tx-account-filter-btn" data-account="${escapeHtml(t.account)}" title="Filter by ${escapeHtml(t.account)}">${hl(t.account)}</button>`
+                : '';
             const acctCellHtml = showAccountCol
-                ? `<td class="tx-account-cell">${t.account ? hl(t.account) : ''}</td>`
+                ? `<td class="tx-account-cell">${acctInnerHtml}</td>`
                 : '';
             const currency = (t.currency || 'USD').toUpperCase();
             const amount = minorUnitsToMajor(t.amount_cents, currency);

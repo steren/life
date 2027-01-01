@@ -13,9 +13,66 @@ function formatNumericValue(val, { decimals = 2 } = {}) {
     if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
     const num = Number(val);
     const rounded = Number.isInteger(num) ? num : Number(num.toFixed(decimals));
-    return rounded.toLocaleString('en-US', {
+    const safeRounded = Object.is(rounded, -0) ? 0 : rounded;
+    return safeRounded.toLocaleString('en-US', {
         maximumFractionDigits: decimals
     });
+}
+
+function cleanTickNumber(val) {
+    if (val === null || val === undefined || val === '') return NaN;
+    const num = Number(val);
+    if (!Number.isFinite(num)) return NaN;
+    if (num === 0) return 0;
+    return Number(num.toPrecision(12));
+}
+
+function countFractionDigits(num, maxDecimals) {
+    if (!Number.isFinite(num) || Number.isInteger(num)) return 0;
+    const clamped = Number(num.toFixed(maxDecimals));
+    if (Number.isInteger(clamped)) return 0;
+    const str = clamped.toString();
+    const dotIdx = str.indexOf('.');
+    return dotIdx === -1 ? 0 : Math.min(maxDecimals, str.length - dotIdx - 1);
+}
+
+function resolveAxisMaxDecimals(cleanedTicks) {
+    let minStep = Infinity;
+    for (let i = 1; i < cleanedTicks.length; i++) {
+        const diff = Math.abs(cleanedTicks[i] - cleanedTicks[i - 1]);
+        if (diff > 0 && diff < minStep) minStep = diff;
+    }
+    if (Number.isFinite(minStep) && minStep < 0.01) {
+        return Math.min(6, Math.ceil(-Math.log10(minStep)) + 1);
+    }
+    return 2;
+}
+
+export function formatYAxisTick(val, ticks, { unit = '', unitPrefix = '' } = {}) {
+    const cleaned = cleanTickNumber(val);
+    if (Number.isNaN(cleaned)) return '';
+
+    const cleanedTicks = Array.isArray(ticks) && ticks.length > 0
+        ? ticks.map(t => cleanTickNumber(t && typeof t === 'object' ? t.value : t)).filter(Number.isFinite)
+        : [cleaned];
+    const maxDecimals = resolveAxisMaxDecimals(cleanedTicks);
+
+    let axisDecimals = 0;
+    for (let i = 0; i < cleanedTicks.length; i++) {
+        const d = countFractionDigits(cleanedTicks[i], maxDecimals);
+        if (d > axisDecimals) {
+            axisDecimals = d;
+            if (axisDecimals >= maxDecimals) break;
+        }
+    }
+
+    const rounded = Number(cleaned.toFixed(axisDecimals));
+    const safeRounded = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+    const formatted = safeRounded.toLocaleString('en-US', {
+        minimumFractionDigits: axisDecimals,
+        maximumFractionDigits: axisDecimals
+    });
+    return attachUnit(formatted, { unit, unitPrefix });
 }
 
 function attachUnit(formattedNum, { unit = '', unitPrefix = '' } = {}) {
@@ -202,6 +259,7 @@ export class ChartCard extends HTMLElement {
             endDate,
             fill = false,
             stacked = false,
+            carryForward = false,
             showLegend,
             unit = '',
             unitPrefix = '',
@@ -275,8 +333,18 @@ export class ChartCard extends HTMLElement {
         let cachedDayEnd = -Infinity;
         let cachedYmd = '';
 
-        // Advance past any records before startTs
+        // Advance past any records before startTs (capturing latest prior values for carryForward series)
+        const priorValues = {};
+        series.forEach(s => { priorValues[s.key] = null; });
         while (dataIdx < sortedData.length && sortedData[dataIdx].timestamp < startTs) {
+            const preRow = sortedData[dataIdx];
+            for (let sIdx = 0; sIdx < series.length; sIdx++) {
+                const key = series[sIdx].key;
+                const v = preRow[key];
+                if (v !== null && v !== undefined && !Number.isNaN(Number(v))) {
+                    priorValues[key] = Number(v);
+                }
+            }
             dataIdx++;
         }
 
@@ -364,7 +432,7 @@ export class ChartCard extends HTMLElement {
             currentTs = nextTs;
         }
 
-        // Calculate Rolling Average sized appropriately to the bucket resolution
+        // Calculate Rolling Average (or carried-forward curve) sized to the bucket resolution
         let windowSize = 7;
         if (effectiveInterval === 'hourly') windowSize = 168;
         else if (effectiveInterval === 'weekly') windowSize = 4;
@@ -373,7 +441,21 @@ export class ChartCard extends HTMLElement {
 
         series.forEach(s => {
             const rawData = normalizedData[s.key];
-            movingAverages[s.key] = calculateMovingAverage(rawData, windowSize);
+            const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
+            if (seriesCarryForward) {
+                const carried = new Array(rawData.length);
+                let lastVal = priorValues[s.key];
+                for (let i = 0; i < rawData.length; i++) {
+                    const v = rawData[i];
+                    if (v !== null && v !== undefined && !Number.isNaN(Number(v))) {
+                        lastVal = Number(v);
+                    }
+                    carried[i] = lastVal;
+                }
+                movingAverages[s.key] = carried;
+            } else {
+                movingAverages[s.key] = calculateMovingAverage(rawData, windowSize);
+            }
         });
 
         this._seriesMeta = { series, fill };
@@ -381,9 +463,14 @@ export class ChartCard extends HTMLElement {
         // Initialize cached colors before building datasets
         this._updateThemeColors();
 
+        const avgWindowTag = effectiveInterval === 'monthly'
+            ? '3m'
+            : (effectiveInterval === 'weekly' ? '4w' : '7d');
+        const avgSuffix = `(${avgWindowTag} Avg)`;
+
         const hasNotes = this.notesMap.size > 0;
         const datasets = [];
-        series.forEach(s => {
+        series.forEach((s, sIdx) => {
             const resolvedColor = this._resolveColor(s.color);
             const cleanLabel = (unit || unitPrefix || s.unit || s.unitPrefix)
                 ? stripTrailingUnitFromLabel(s.label)
@@ -391,6 +478,7 @@ export class ChartCard extends HTMLElement {
             const seriesUnit = s.unit ?? unit;
             const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
             const seriesFormatter = s.valueFormatter || null;
+            const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
             const rawValues = normalizedData[s.key];
             const len = rawValues.length;
 
@@ -441,6 +529,9 @@ export class ChartCard extends HTMLElement {
             // Original Daily Data (Faded)
             const rawDataset = {
                 label: cleanLabel,
+                _isRaw: true,
+                _avgDatasetIndex: sIdx * 2 + 1,
+                _cleanLabel: cleanLabel,
                 _unit: seriesUnit,
                 _unitPrefix: seriesUnitPrefix,
                 _valueFormatter: seriesFormatter,
@@ -461,10 +552,7 @@ export class ChartCard extends HTMLElement {
             if (stacked) rawDataset.stack = 'raw';
             datasets.push(rawDataset);
 
-            // Rolling Average (Prominent)
-            const avgSuffix = effectiveInterval === 'monthly'
-                ? '(3m Avg)'
-                : (effectiveInterval === 'weekly' ? '(4w Avg)' : '(7d Avg)');
+            // Rolling Average / Carried-Forward Curve (Prominent)
             const avgSeries = movingAverages[s.key];
             let avgPointRadius = 0;
             for (let i = 0; i < avgSeries.length; i++) {
@@ -480,7 +568,12 @@ export class ChartCard extends HTMLElement {
             }
 
             const avgDataset = {
-                label: `${cleanLabel} ${avgSuffix}`,
+                label: seriesCarryForward ? cleanLabel : `${cleanLabel} ${avgSuffix}`,
+                _isAvg: true,
+                _rawDatasetIndex: sIdx * 2,
+                _cleanLabel: cleanLabel,
+                _avgTag: avgWindowTag,
+                _carryForward: seriesCarryForward,
                 _unit: seriesUnit,
                 _unitPrefix: seriesUnitPrefix,
                 _valueFormatter: seriesFormatter,
@@ -490,7 +583,7 @@ export class ChartCard extends HTMLElement {
                 pointRadius: avgPointRadius,
                 pointBackgroundColor: resolvedColor,
                 pointHoverRadius: 4,
-                tension: 0.4,
+                tension: seriesCarryForward ? 0 : 0.4,
                 fill: fill ? (stacked ? true : 'origin') : false,
                 backgroundColor: fill ? this._hexToRgba(resolvedColor, 0.2) : undefined,
                 spanGaps: false,
@@ -602,28 +695,71 @@ export class ChartCard extends HTMLElement {
                         borderColor: this._themeColors.borderColor,
                         borderWidth: 1,
                         displayColors: true,
-                        filter: (tooltipItem) => tooltipItem.parsed.y !== null && tooltipItem.parsed.y !== undefined,
-                        callbacks: {
-                            label: function (context) {
-                                let label = context.dataset.label || '';
-                                if (label) {
-                                    label += ': ';
-                                }
-                                if (context.parsed.y !== null && context.parsed.y !== undefined) {
-                                    const val = context.parsed.y;
-                                    const dsFmt = context.dataset._valueFormatter || valueFormatter;
-                                    if (typeof dsFmt === 'function') {
-                                        label += dsFmt(val, context);
-                                    } else {
-                                        const isAvg = context.dataset.label && context.dataset.label.endsWith('Avg)');
-                                        const formatted = formatNumericValue(val, { decimals: isAvg ? 1 : 2 });
-                                        label += attachUnit(formatted, {
-                                            unit: context.dataset._unit || unit,
-                                            unitPrefix: context.dataset._unitPrefix || unitPrefix
-                                        });
+                        filter: (tooltipItem) => {
+                            const y = tooltipItem.parsed?.y;
+                            if (y === null || y === undefined || Number.isNaN(y)) return false;
+                            const ds = tooltipItem.dataset;
+                            if (ds && ds._isRaw) {
+                                const chart = tooltipItem.chart;
+                                const avgIdx = ds._avgDatasetIndex;
+                                const avgVisible = !chart || typeof chart.isDatasetVisible !== 'function' || chart.isDatasetVisible(avgIdx);
+                                if (avgVisible) {
+                                    const avgVal = chart?.data?.datasets?.[avgIdx]?.data?.[tooltipItem.dataIndex];
+                                    if (avgVal !== null && avgVal !== undefined && !Number.isNaN(Number(avgVal))) {
+                                        return false;
                                     }
                                 }
-                                return label;
+                            }
+                            return true;
+                        },
+                        callbacks: {
+                            label: function (context) {
+                                const ds = context.dataset || {};
+                                const y = context.parsed?.y;
+                                if (y === null || y === undefined || Number.isNaN(y)) return '';
+
+                                const formatVal = (val, targetDs, isAvgVal) => {
+                                    const dsFmt = targetDs?._valueFormatter || valueFormatter;
+                                    if (typeof dsFmt === 'function') {
+                                        return dsFmt(val, context);
+                                    }
+                                    const decimals = isAvgVal
+                                        ? ((targetDs?._carryForward || Math.abs(Number(val)) < 10) ? 2 : 1)
+                                        : 2;
+                                    const formatted = formatNumericValue(val, { decimals });
+                                    return attachUnit(formatted, {
+                                        unit: targetDs?._unit ?? unit,
+                                        unitPrefix: targetDs?._unitPrefix ?? unitPrefix
+                                    });
+                                };
+
+                                if (ds._isAvg) {
+                                    const baseLabel = ds._cleanLabel || ds.label || '';
+                                    const avgTag = ds._avgTag || '7d';
+                                    const avgText = formatVal(y, ds, true);
+                                    const rawDs = context.chart?.data?.datasets?.[ds._rawDatasetIndex];
+                                    const rawVal = rawDs?.data?.[context.dataIndex];
+                                    const hasRaw = rawVal !== null && rawVal !== undefined && !Number.isNaN(Number(rawVal));
+
+                                    if (hasRaw) {
+                                        const rawText = formatVal(Number(rawVal), rawDs, false);
+                                        if (ds._carryForward) {
+                                            return baseLabel ? `${baseLabel}: ${rawText}` : rawText;
+                                        }
+                                        return baseLabel
+                                            ? `${baseLabel}: ${rawText} (${avgTag}: ${avgText})`
+                                            : `${rawText} (${avgTag}: ${avgText})`;
+                                    }
+
+                                    if (ds._carryForward) {
+                                        return baseLabel ? `${baseLabel}: ${avgText}` : avgText;
+                                    }
+                                    return baseLabel ? `${baseLabel} (${avgTag}): ${avgText}` : `(${avgTag}: ${avgText})`;
+                                }
+
+                                const baseLabel = ds._cleanLabel || ds.label || '';
+                                const valText = formatVal(y, ds, false);
+                                return baseLabel ? `${baseLabel}: ${valText}` : valText;
                             },
                             footer: (tooltipItems) => {
                                 if (!tooltipItems.length) return '';
@@ -659,9 +795,7 @@ export class ChartCard extends HTMLElement {
                             color: this._themeColors.textSecondary,
                             callback: typeof yTickFormatter === 'function'
                                 ? yTickFormatter
-                                : (unit || unitPrefix)
-                                    ? (val) => attachUnit(formatNumericValue(val, { decimals: 2 }), { unit, unitPrefix })
-                                    : undefined
+                                : (val, _index, ticks) => formatYAxisTick(val, ticks, { unit, unitPrefix })
                         }
                     },
                     x: {

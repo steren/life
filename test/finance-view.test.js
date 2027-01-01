@@ -129,7 +129,12 @@ function createMockTableDom() {
         innerHTML: ''
     };
 
-    return { tableEl, headerRow, tbody, summaryEl };
+    const accountSelect = {
+        value: '',
+        options: []
+    };
+
+    return { tableEl, headerRow, tbody, summaryEl, accountSelect };
 }
 
 function attachMockDom(view, dom) {
@@ -138,6 +143,7 @@ function attachMockDom(view, dom) {
         if (sel === '#finance-tx-table') return dom.tableEl;
         if (sel === '#transaction-body') return dom.tbody;
         if (sel === '#finance-tx-summary') return dom.summaryEl;
+        if (sel === '#finance-account-select') return dom.accountSelect;
         return null;
     };
     view.getScrollContainer = () => ({
@@ -199,8 +205,11 @@ describe('FinanceView transaction table Account column', () => {
             dom.headerRow.children.map(th => th.textContent),
             ['Date', 'Description', 'Account', 'Amount']
         );
-        // Filtered row highlights Account inside its dedicated td.tx-account-cell
-        assert.match(dom.tbody.innerHTML, /<td class="tx-account-cell"><mark class="search-highlight">Société<\/mark> Générale \(00050987654\)<\/td>/);
+        // Filtered row highlights Account inside its clickable button in td.tx-account-cell
+        assert.match(
+            dom.tbody.innerHTML,
+            /<td class="tx-account-cell"><button type="button" class="tx-account-filter-btn" data-account="Société Générale \(00050987654\)" title="Filter by Société Générale \(00050987654\)"><mark class="search-highlight">Société<\/mark> Générale \(00050987654\)<\/button><\/td>/
+        );
         assert.match(dom.tbody.innerHTML, /Boulangerie &lt;Paris&gt;/);
 
         // Clear search so all 3 rows render (including null-account row)
@@ -279,5 +288,48 @@ describe('FinanceView transaction table Account column', () => {
         await view.loadTransactions();
         assert.strictEqual(view._isVirtualized, true);
         assert.match(dom.tbody.innerHTML, /class="tx-virtual-spacer"[^>]*><td colspan="3"/);
+    });
+
+    it('filters by account when clicking an account button in the Account column', async () => {
+        await dbService.connectBytes(null);
+        const ts1 = new Date(2025, 5, 10, 12, 0, 0).getTime();
+        const ts2 = new Date(2025, 5, 11, 12, 0, 0).getTime();
+
+        dbService.query(
+            `INSERT INTO transactions (timestamp, account, amount_cents, currency, description, source)
+             VALUES (?, ?, ?, ?, ?, ?),
+                    (?, ?, ?, ?, ?, ?)`,
+            [
+                ts1, 'American Express (-21004)', -2499, 'USD', 'Bookstore', 'amex',
+                ts2, 'SFCU & Savings "Primary"', -850, 'USD', 'Cafe', 'sfcu'
+            ]
+        );
+
+        const view = new FinanceView();
+        const dom = createMockTableDom();
+        attachMockDom(view, dom);
+
+        await view.loadTransactions();
+        assert.ok(dom.tbody.innerHTML.includes('data-account="SFCU &amp; Savings &quot;Primary&quot;"'));
+
+        // Simulate clicking inside the button (e.g. directly or on a nested <mark> element)
+        const clickedBtn = {
+            getAttribute(attr) {
+                return attr === 'data-account' ? 'SFCU & Savings "Primary"' : null;
+            }
+        };
+        const nestedTarget = {
+            closest(sel) {
+                return sel === '.tx-account-filter-btn' ? clickedBtn : null;
+            }
+        };
+
+        await view._handleTransactionTableClick({ target: nestedTarget });
+
+        assert.strictEqual(view.currentAccount, 'SFCU & Savings "Primary"');
+        assert.strictEqual(dom.accountSelect.value, 'SFCU & Savings "Primary"');
+        assert.strictEqual(dom.tableEl.classList.contains('has-account-col'), false);
+        assert.ok(dom.tbody.innerHTML.includes('Cafe'));
+        assert.ok(!dom.tbody.innerHTML.includes('Bookstore'));
     });
 });
