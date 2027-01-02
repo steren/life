@@ -89,9 +89,9 @@ test('CLI Tool tests', async (t) => {
         const agentDb = path.join(dir, 'agent.sqlite');
 
         const divesCsv = [
-            'timestamp,dive_number,spot,country,max_depth_meters,duration_minutes,bottom_temp_c,extra_json,note',
-            '2025-08-18T09:30:00,301,Blue Corner,Palau,29.4,48,28.1,"{""tank_bar"":200}",Grey reef sharks',
-            '1755584100000,302,German Channel,Palau,22.0,53,28.6,,Manta cleaning station'
+            'timestamp,dive_number,spot,country,max_depth_meters,duration_minutes,bottom_temp_c,note',
+            '2025-08-18T09:30:00,301,Blue Corner,Palau,29.4,48,28.1,Grey reef sharks',
+            '1755584100000,302,German Channel,Palau,22.0,53,28.6,Manta cleaning station'
         ].join('\n');
 
         const out1 = execFileSync(
@@ -126,7 +126,7 @@ test('CLI Tool tests', async (t) => {
         assert.strictEqual(dives[0].spot, 'Blue Corner');
         assert.strictEqual(dives[0].max_depth_meters, 29.4);
         assert.strictEqual(dives[0].source, 'agent_scuba');
-        assert.deepStrictEqual(JSON.parse(dives[0].extra_json), { tank_bar: 200 });
+        assert.strictEqual('extra_json' in dives[0], false);
         assert.strictEqual(dives[1].timestamp, 1755584100000);
 
         const nut = db.prepare('SELECT * FROM nutrition_daily WHERE date = ?').get('2025-08-18');

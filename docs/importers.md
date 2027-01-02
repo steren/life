@@ -15,7 +15,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 *   **Interactive Custom CSV Column Mapper, Direct Google Sheets / CSV Paste & CLI `--table` Push**: Any personal spreadsheet, third-party CSV/TSV export, or agent-generated CSV (such as custom dive logs, solar/utility/water logs, bank/card statements, or health trackers) can be:
     *   Mapped interactively in `#/import` via **Map Custom CSV…**, pasted straight from **Google Sheets / Excel** or raw CSV via `Ctrl+V` / `⌘V` (or **Paste Sheet / CSV…**), or rescued from any unrecognized CSV warning.
     *   Pushed non-interactively from the CLI by AI agents or scripts into any SQLite table via `node life.js import <db_path> <file.csv|-> --table <table_name> [--source <slug>] [--map <col=field,...>] [--account <name>] [--currency <code>] [--location <name>] [--date-order <auto|ymd|mdy|dmy>] [--delimiter <auto|,|;|tab>]` (with full schema and helper discovery via `node life.js schema [table_name]`).
-    *   Both UI and CLI share the same analyzer and mapper (`src/utils/custom-csv-mapper.js`), accepting exact SQLite column names from [docs/schema.md](schema.md) (including Unix epoch ms/s timestamps and integer `_cents` columns) as well as human headers, automatic type & date-order inference (`YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`), built-in unit conversions (`lb -> kg`, `ft -> m`, `°F -> °C`, `Wh -> kWh`, `gal -> L`, `CCF -> therms`), sub-hourly/intraday bucketing, batch tracking (`import_batches`), and `extra_json` preservation.
+    *   Both UI and CLI share the same analyzer and mapper (`src/utils/custom-csv-mapper.js`), accepting exact SQLite column names from [docs/schema.md](schema.md) (including Unix epoch ms/s timestamps and integer `_cents` columns) as well as human headers, automatic type & date-order inference (`YYYY-MM-DD`, `MM/DD/YYYY`, `DD/MM/YYYY`), built-in unit conversions (`lb -> kg`, `ft -> m`, `°F -> °C`, `Wh -> kWh`, `gal -> L`, `CCF -> therms`), sub-hourly/intraday bucketing, and batch tracking (`import_batches`).
 
 ## Energy
 
@@ -91,8 +91,6 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
     *   **Servings**: Maps to `nutrition_servings` keyed by `timestamp` + `food_name`.
     *   Converts `Vitamin D (IU)` to `vitamin_d_ug` (`1 IU = 0.025 µg`, or reads `Vitamin D (µg)` directly), preserves `Note` / `Comments` in `note`, and stores any additional unmapped nutrient columns in `extra_nutrients_json`.
     *   Both absent columns and blank (`''`) nutrient cells remain `NULL` rather than fabricating `0`s (while explicit `0` cells stay `0`).
-
-> **Scuba Dive Logs (`dives`)**: Custom dive log spreadsheets have no standardized provider format and are imported via the **Custom CSV Column Mapper** (`Map Custom CSV…` or pasting directly from Google Sheets in `#/import`, or `node life.js import <db_path> <dives.csv> --table dives` on the CLI), which auto-detects `dives` columns, `DD/MM/YYYY` / `YYYY-MM-DD` dates, decimal commas, unit conversions (`ft -> m`, `°F -> °C`), dive site coordinates, and `extra_json` overflow fields.
 
 ## Music & Audio
 

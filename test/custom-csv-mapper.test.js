@@ -53,7 +53,7 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         const customDiveCsv = [
             'Dive #,Date,Heure,Site,Ville,Pays,Max Depth (ft),Bottom Time,Water Temp (F),Buddy,Tank Bar,Remarks',
             '101,18/08/2025,09:30,Blue Corner,Koror,Palau,100,48,82.4,"Alice, Bob",205,Reef sharks on incoming current',
-            '102,19/08/2025,14:15,German Channel,Koror,Palau,75,52,84.2,Alice,200,Manta cleaning station'
+            '102,19/08/2025,14:15,Breakwater,Monterey,USA,75,52,84.2,Alice,200,Kelp forest'
         ].join('\n');
 
         const analysis = analyzeCustomCsv(customDiveCsv, { filename: 'my-personal-dives.csv' });
@@ -77,7 +77,7 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(map['Site'], 'spot');
         assert.strictEqual(map['Max Depth (ft)'], '_max_depth_feet');
         assert.strictEqual(map['Water Temp (F)'], '_bottom_temp_f');
-        assert.strictEqual(map['Tank Bar'], '_extra');
+        assert.strictEqual(map['Tank Bar'], '');
 
         const config = {
             table: analysis.bestTable,
@@ -103,7 +103,11 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         assert.strictEqual(rows[0].source, 'personal_divelog');
         assert.strictEqual(rows[0].note, 'Reef sharks on incoming current');
         assert.deepStrictEqual(JSON.parse(rows[0].divers), ['Alice', 'Bob']);
-        assert.deepStrictEqual(JSON.parse(rows[0].extra_json), { 'Tank Bar': 205 });
+        assert.strictEqual('extra_json' in rows[0], false);
+        assert.strictEqual(rows[0].lat, null);
+        assert.strictEqual(rows[0].lng, null);
+        assert.strictEqual(rows[1].lat, null);
+        assert.strictEqual(rows[1].lng, null);
 
         const d0 = new Date(rows[0].timestamp);
         assert.strictEqual(d0.getFullYear(), 2025);

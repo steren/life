@@ -2,7 +2,6 @@ import { CSVParser } from './csv-parser.js';
 import { parseMinorUnits } from './currency.js';
 import { parseFlexibleTimestamp } from './date-parser.js';
 import { extractDateKey, formatLocalDate } from './day-range.js';
-import { resolveDiveCoordinates } from './dive-coordinates.js';
 
 const LITERS_PER_US_GALLON = 3.785411784;
 const METERS_PER_FOOT = 0.3048;
@@ -141,7 +140,7 @@ export const CUSTOM_CSV_TABLES = [
         group: 'Health & Fitness',
         category: 'health',
         timeMode: 'timestamp',
-        overflowCol: 'extra_json',
+        overflowCol: null,
         keywords: ['dive', 'spot', 'depth', 'profondeur', 'plongee', 'bottom temp', 'surface temp', 'scuba', 'divers', 'buddy', 'tank', 'visibility'],
         fields: [
             { key: 'timestamp', label: 'Date / Timestamp', type: 'datetime', required: true, aliases: ['date', 'datetime', 'dive date', 'timestamp'] },
@@ -165,10 +164,8 @@ export const CUSTOM_CSV_TABLES = [
             { key: 'divers', label: 'Dive Buddies / Divers', type: 'text', aliases: ['divers', 'buddy', 'buddies', 'partner', 'palanquee'] },
             { key: 'total_divers', label: 'Total Divers Count', type: 'integer', aliases: ['# divers', 'total divers', 'diver count', 'group size'] },
             { key: 'tz_offset_minutes', label: 'UTC Offset (minutes)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tz_offset_minutes'] },
-            { key: 'extra_json', label: 'Extra JSON', type: 'text', exactOnly: true, schemaOnly: true, aliases: ['extra_json'] },
             { key: 'note', label: 'Observations / Notes', type: 'text', aliases: ['observations', 'notes', 'note', 'comments', 'comment', 'remarks', 'remark', 'memo', 'wildlife'] },
-            SOURCE_FIELD,
-            { key: '_extra', label: 'Preserve in extra_json', type: 'extra', repeatable: true, aliases: [] }
+            SOURCE_FIELD
         ]
     },
     {
@@ -1103,7 +1100,7 @@ function scoreFieldMatch(field, colAnalysis) {
  * Recommends a column-to-field mapping object (`{ [csvHeader]: targetFieldKey | '' }`)
  * for a chosen `tableName`.
  */
-export function suggestColumnMapping(tableName, columnAnalyses, { preserveExtra = null } = {}) {
+export function suggestColumnMapping(tableName, columnAnalyses, { preserveExtra = false } = {}) {
     const meta = getCustomCsvTableMeta(tableName);
     const mapping = {};
     for (const col of columnAnalyses) {
@@ -1183,10 +1180,7 @@ export function suggestColumnMapping(tableName, columnAnalyses, { preserveExtra 
         }
     }
 
-    const shouldPreserveExtra = preserveExtra !== null
-        ? preserveExtra
-        : (tableName === 'dives');
-    if (shouldPreserveExtra && meta.overflowCol) {
+    if (preserveExtra && meta.overflowCol) {
         for (const col of columnAnalyses) {
             if (col.normHeader === 'import batch id' || col.normHeader === 'id') continue;
             if (!mapping[col.header] && col.inferredType !== 'empty') {
@@ -1541,7 +1535,7 @@ function fToC(f) {
 
 /**
  * Maps parsed CSV row objects into normalized SQLite table payloads using `mappingConfig`,
- * applying unit conversions, date-order resolution, extra_json packing, and intra-bucket aggregation.
+ * applying unit conversions, date-order resolution, overflow JSON packing, and intra-bucket aggregation.
  *
  * @param {Array<Object>} rows
  * @param {object} mappingConfig
@@ -1991,13 +1985,6 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                 out.divers = JSON.stringify(list);
                 if (out.total_divers === undefined && list.length > 0) {
                     out.total_divers = list.length + 1;
-                }
-            }
-            if ((out.lat === undefined || out.lng === undefined) && (out.spot || out.city || out.country)) {
-                const resolved = resolveDiveCoordinates(out);
-                if (resolved) {
-                    out.lat = resolved[0];
-                    out.lng = resolved[1];
                 }
             }
         }

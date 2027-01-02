@@ -290,7 +290,6 @@ Stores history of scuba diving logs with coordinates and bottom/surface water te
 | `divers` | TEXT | JSON array of divers |
 | `total_divers` | INTEGER | Total number of divers on the dive |
 | `tz_offset_minutes` | INTEGER | Recorded UTC offset in minutes |
-| `extra_json` | TEXT | JSON object of additional dive fields (technique, instructor, special, gas) |
 | `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | Observations and notes |

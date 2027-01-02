@@ -8,7 +8,6 @@ import {
     shiftLocalDays,
     toDayKey
 } from '../utils/day-range.js';
-import { resolveDiveCoordinates } from '../utils/dive-coordinates.js';
 import { expandRecurringEvent } from '../utils/rrule.js';
 import {
     buildSearchSnippet,
@@ -2947,7 +2946,8 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                 [...params, perSourceLimit]
             );
             for (const r of rows) {
-                const coords = resolveDiveCoordinates(r);
+                const hasCoords = typeof r.lat === 'number' && Number.isFinite(r.lat) &&
+                    typeof r.lng === 'number' && Number.isFinite(r.lng);
                 const place = [r.city, r.region, r.country].filter(Boolean).join(', ');
                 const metaParts = [];
                 if (r.max_depth_meters != null) metaParts.push(`${r.max_depth_meters}m`);
@@ -2965,8 +2965,8 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                     subtitle: [r.spot ? place : '', r.center].filter(Boolean).join(' · '),
                     meta: metaParts.join(' · '),
                     note: r.note || '',
-                    lat: coords ? coords[0] : null,
-                    lng: coords ? coords[1] : null,
+                    lat: hasCoords ? r.lat : null,
+                    lng: hasCoords ? r.lng : null,
                     targetView: 'timeline'
                 });
             }

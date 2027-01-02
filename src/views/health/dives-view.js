@@ -3,7 +3,6 @@ import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
 import { formatLocalDate, dayStartTs, dayEndTs } from '../../utils/day-range.js';
-import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
 import {
     buildCumulativeDiveSeries,
     buildDiveRecordFromForm,
@@ -98,7 +97,12 @@ export class HealthDivesView extends DataView {
     }
 
     getCoordinates(d) {
-        return resolveDiveCoordinates(d);
+        if (!d) return null;
+        if (typeof d.lat === 'number' && Number.isFinite(d.lat) &&
+            typeof d.lng === 'number' && Number.isFinite(d.lng)) {
+            return [d.lat, d.lng];
+        }
+        return null;
     }
 
     extractPartners(diversJson) {
@@ -782,29 +786,6 @@ export class HealthDivesView extends DataView {
             }
         });
 
-        const syncAutofillCoords = () => {
-            const latEl = this.querySelector('#dive-field-lat');
-            const lngEl = this.querySelector('#dive-field-lng');
-            if (!latEl || !lngEl || latEl.value.trim() || lngEl.value.trim()) return;
-            const spotVal = this.querySelector('#dive-field-spot')?.value || '';
-            const defaults = findRecentSpotDefaults(spotVal, dataRepository.getDiveLogs());
-            if (defaults && defaults.lat !== null && defaults.lng !== null) {
-                latEl.value = String(defaults.lat);
-                lngEl.value = String(defaults.lng);
-                return;
-            }
-            const resolved = resolveDiveCoordinates({
-                spot: spotVal,
-                city: this.querySelector('#dive-field-city')?.value || '',
-                region: this.querySelector('#dive-field-region')?.value || '',
-                country: this.querySelector('#dive-field-country')?.value || ''
-            });
-            if (resolved) {
-                latEl.value = String(resolved[0]);
-                lngEl.value = String(resolved[1]);
-            }
-        };
-
         if (spotInput) {
             spotInput.addEventListener('change', () => {
                 const defaults = findRecentSpotDefaults(spotInput.value, dataRepository.getDiveLogs());
@@ -819,14 +800,15 @@ export class HealthDivesView extends DataView {
                     fillIfEmpty('#dive-field-region', defaults.region);
                     fillIfEmpty('#dive-field-country', defaults.country);
                     fillIfEmpty('#dive-field-center', defaults.center);
+                    const latEl = this.querySelector('#dive-field-lat');
+                    const lngEl = this.querySelector('#dive-field-lng');
+                    if (latEl && lngEl && !latEl.value.trim() && !lngEl.value.trim() &&
+                        defaults.lat !== null && defaults.lng !== null) {
+                        latEl.value = String(defaults.lat);
+                        lngEl.value = String(defaults.lng);
+                    }
                 }
-                syncAutofillCoords();
             });
-        }
-
-        for (const sel of ['#dive-field-city', '#dive-field-region', '#dive-field-country']) {
-            const locInput = this.querySelector(sel);
-            if (locInput) locInput.addEventListener('change', syncAutofillCoords);
         }
 
         form.addEventListener('submit', (e) => {

@@ -758,7 +758,6 @@ class DatabaseService {
                 divers TEXT,
                 total_divers INTEGER,
                 tz_offset_minutes INTEGER,
-                extra_json TEXT,
                 import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
                 source TEXT,
                 note TEXT

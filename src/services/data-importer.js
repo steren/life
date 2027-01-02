@@ -963,7 +963,6 @@ export class DataImporter {
                             cost_usd: r.cost_usd ?? null,
                             note: r.note ?? null,
                             source: r.source ?? null,
-                            extra_json: r.extra_json ?? null,
                             ecg_afib_result: r.ecg_afib_result ?? null
                         };
                         existingMap.set(this.buildUniqueKey(table, r), meta);
@@ -1234,7 +1233,6 @@ export class DataImporter {
                                         cost_usd: data.cost_usd ?? null,
                                         note: data.note ?? null,
                                         source: data.source ?? null,
-                                        extra_json: data.extra_json ?? null,
                                         ecg_afib_result: data.ecg_afib_result ?? null
                                     };
                                     existingMap.set(uniqueKey, newMeta);
@@ -2655,7 +2653,6 @@ export class DataImporter {
             if (existing) {
                 if (payload.note !== undefined) existing.note = payload.note;
                 if (payload.source !== undefined) existing.source = payload.source;
-                if (payload.extra_json !== undefined) existing.extra_json = payload.extra_json;
                 if (payload.ecg_afib_result !== undefined) existing.ecg_afib_result = payload.ecg_afib_result;
                 if (payload.grid_import_kwh !== undefined) existing.grid_import_kwh = payload.grid_import_kwh;
                 if (payload.grid_export_kwh !== undefined) existing.grid_export_kwh = payload.grid_export_kwh;
@@ -3018,7 +3015,7 @@ export class DataImporter {
             );
         } else if (table === 'dives') {
             execRun(
-                'INSERT INTO dives (timestamp, dive_number, spot, city, region, country, lat, lng, max_depth_meters, duration_minutes, bottom_temp_c, surface_temp_c, dive_type, center, divers, total_divers, tz_offset_minutes, extra_json, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                'INSERT INTO dives (timestamp, dive_number, spot, city, region, country, lat, lng, max_depth_meters, duration_minutes, bottom_temp_c, surface_temp_c, dive_type, center, divers, total_divers, tz_offset_minutes, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 [
                     data.timestamp,
                     data.dive_number ?? null,
@@ -3037,7 +3034,6 @@ export class DataImporter {
                     data.divers ?? null,
                     data.total_divers ?? null,
                     data.tz_offset_minutes ?? null,
-                    data.extra_json || null,
                     batchId,
                     data.source,
                     data.note || null
