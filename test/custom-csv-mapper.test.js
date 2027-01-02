@@ -12,6 +12,7 @@ import {
     analyzeCustomCsv,
     buildTableMappingConfigForCsv,
     CUSTOM_CSV_TABLES,
+    mapCustomCsvRows,
     slugifySourceName,
     suggestColumnMapping,
     validateCustomCsvMapping
@@ -370,5 +371,71 @@ describe('Custom CSV Delimiter Detection, Type Analysis & Column Mapping', () =>
         const badRes = await DataImporter.import('bad-steps.csv', badCsv, { customMapping: badBuild.config });
         assert.strictEqual(badRes.success, 0);
         assert.strictEqual(badRes.errors, 2);
+    });
+
+    it('detects columns beyond 400+ leading empty date-spine rows, selects populated preview samples, and skips blank spine rows cleanly', async () => {
+        const dbPath = makeTempDbPath('water-leading-empty');
+        await dbService.connectNode(dbPath);
+
+        const lines = ['Date time,Liters,Notes'];
+        // 425 leading pre-filled calendar rows with blank Liters & Notes (exceeding the 35-row preview window)
+        const start = new Date(2022, 10, 11);
+        for (let i = 0; i < 425; i++) {
+            const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+            const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            lines.push(`${ymd},,`);
+        }
+        lines.push(
+            '2024-01-10,354,',
+            '2024-01-11,426,',
+            '2024-01-26,0,',
+            '2024-02-09,"1,081",',
+            '2024-02-13,,',
+            '2025-07-03,"27,358",Pool top-up'
+        );
+        const waterCsv = lines.join('\n');
+
+        const analysis = analyzeCustomCsv(waterCsv, { filename: 'water.csv' });
+        assert.strictEqual(analysis.bestTable, 'water_daily');
+        assert.strictEqual(analysis.isAutoConfident, true);
+
+        const litersCol = analysis.columns.find(c => c.header === 'Liters');
+        assert.ok(litersCol);
+        assert.notStrictEqual(litersCol.inferredType, 'empty', 'Liters must not be classified as Empty due to leading blank rows');
+        assert.ok(litersCol.samples.includes('354'));
+        assert.strictEqual(analysis.suggestedColumnMap['Date time'], 'date');
+        assert.strictEqual(analysis.suggestedColumnMap['Liters'], 'usage_liters');
+        assert.strictEqual(analysis.suggestedColumnMap['Notes'], 'note');
+
+        const config = {
+            table: analysis.bestTable,
+            delimiter: 'auto',
+            dateOrder: 'auto',
+            defaultLocation: 'Home',
+            source: 'water_sheet',
+            columnMap: analysis.suggestedColumnMap
+        };
+
+        // UI preview maps analysis.sampleRows — must contain populated records with 0 errors
+        const preview = mapCustomCsvRows(analysis.sampleRows, config);
+        assert.strictEqual(preview.errorCount, 0);
+        assert.strictEqual(preview.items.length, 5);
+
+        // Full import skips all 426 blank date-spine rows cleanly without errors
+        const res = await DataImporter.import('water.csv', waterCsv, { customMapping: config });
+        assert.strictEqual(res.errors, 0);
+        assert.strictEqual(res.success, 5);
+
+        const stored = dbService.query('SELECT date, location, usage_liters, note FROM water_daily ORDER BY date ASC');
+        assert.deepStrictEqual(
+            stored.map(r => ({ date: r.date, location: r.location, usage_liters: r.usage_liters, note: r.note })),
+            [
+                { date: '2024-01-10', location: 'Home', usage_liters: 354, note: null },
+                { date: '2024-01-11', location: 'Home', usage_liters: 426, note: null },
+                { date: '2024-01-26', location: 'Home', usage_liters: 0, note: null },
+                { date: '2024-02-09', location: 'Home', usage_liters: 1081, note: null },
+                { date: '2025-07-03', location: 'Home', usage_liters: 27358, note: 'Pool top-up' }
+            ]
+        );
     });
 });

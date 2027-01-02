@@ -87,9 +87,9 @@ export class FlumeImporter extends BaseImporter {
 
         let usageLiters = NaN;
         if (rawLiters !== undefined && rawLiters !== null && rawLiters !== '') {
-            usageLiters = parseFloat(rawLiters);
+            usageLiters = parseFloat(String(rawLiters).replace(/,/g, ''));
         } else if (rawGallons !== undefined && rawGallons !== null && rawGallons !== '') {
-            const gallons = parseFloat(rawGallons);
+            const gallons = parseFloat(String(rawGallons).replace(/,/g, ''));
             if (!Number.isNaN(gallons)) {
                 usageLiters = Math.round(gallons * GALLONS_TO_LITERS * 100) / 100;
             }

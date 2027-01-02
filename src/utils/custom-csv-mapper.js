@@ -1277,12 +1277,70 @@ export function detectBestTargetTable(columnAnalyses, { filename = '', preferred
     };
 }
 
+function selectRepresentativeSampleRows(rows, columns, maxSample = 35) {
+    if (!Array.isArray(rows) || rows.length <= maxSample) {
+        return Array.isArray(rows) ? rows.slice(0, maxSample) : [];
+    }
+    const nonEmptyHeaders = columns
+        .filter(c => c.inferredType !== 'empty')
+        .map(c => c.header);
+    if (nonEmptyHeaders.length <= 1) {
+        return rows.slice(0, maxSample);
+    }
+
+    const isPresent = (row, header) => {
+        const v = row[header];
+        return v !== undefined && v !== null && String(v).trim() !== '';
+    };
+
+    const picked = new Set();
+    const coveredHeaders = new Set();
+
+    // 1. Prefer rows with >= 2 populated columns so leading date-only spine rows do not crowd out real records
+    for (let i = 0; i < rows.length && picked.size < maxSample; i++) {
+        let count = 0;
+        for (let c = 0; c < nonEmptyHeaders.length; c++) {
+            if (isPresent(rows[i], nonEmptyHeaders[c])) count++;
+        }
+        if (count >= 2) {
+            picked.add(i);
+            for (let c = 0; c < nonEmptyHeaders.length; c++) {
+                if (isPresent(rows[i], nonEmptyHeaders[c])) coveredHeaders.add(nonEmptyHeaders[c]);
+            }
+        }
+    }
+
+    // 2. Ensure every non-empty column in the file is represented at least once (even if sparse further down)
+    for (const header of nonEmptyHeaders) {
+        if (coveredHeaders.has(header)) continue;
+        for (let i = 0; i < rows.length; i++) {
+            if (isPresent(rows[i], header)) {
+                if (picked.size >= maxSample && !picked.has(i)) {
+                    const last = Array.from(picked).pop();
+                    picked.delete(last);
+                }
+                picked.add(i);
+                coveredHeaders.add(header);
+                break;
+            }
+        }
+    }
+
+    // 3. Top up from leading rows if fewer than maxSample multi-column rows existed
+    for (let i = 0; i < rows.length && picked.size < maxSample; i++) {
+        picked.add(i);
+    }
+
+    return Array.from(picked).sort((a, b) => a - b).map(i => rows[i]);
+}
+
 /**
  * Analyzes a raw CSV text string in one call for UI initialization.
  */
 export function analyzeCustomCsv(text, { filename = '', preferredType = '', delimiter = 'auto' } = {}) {
     const parsed = CSVParser.parseForMapping(text, { delimiter, maxSampleRows: 35 });
-    const analysis = analyzeCsvColumns(parsed.headers, parsed.sampleRows);
+    const analysis = analyzeCsvColumns(parsed.headers, parsed.rows);
+    const sampleRows = selectRepresentativeSampleRows(parsed.rows, analysis.columns, 35);
     const detection = detectBestTargetTable(analysis.columns, { filename, preferredType });
     const columnMap = suggestColumnMapping(detection.bestTable, analysis.columns);
 
@@ -1290,7 +1348,7 @@ export function analyzeCustomCsv(text, { filename = '', preferredType = '', deli
         delimiter: parsed.delimiter,
         headers: parsed.headers,
         totalRows: parsed.totalRows,
-        sampleRows: parsed.sampleRows,
+        sampleRows,
         columns: analysis.columns,
         detectedDateOrder: analysis.detectedDateOrder,
         detectedCurrency: analysis.detectedCurrency,
@@ -1441,7 +1499,7 @@ export function buildTableMappingConfigForCsv(text, rawTableName, {
         };
     }
 
-    const analysis = analyzeCsvColumns(parsed.headers, parsed.sampleRows);
+    const analysis = analyzeCsvColumns(parsed.headers, parsed.rows);
     const columnMap = suggestColumnMapping(resolvedTable, analysis.columns);
     const validFields = meta.fields.filter(f => f.type !== 'extra' || meta.overflowCol);
 
@@ -1663,6 +1721,23 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                 continue;
             }
             out.timestamp = ts;
+        }
+
+        // Skip pre-filled calendar/date-spine spreadsheet rows (e.g. `2022-11-11,,`) where the date is valid
+        // but every other cell on the row is blank.
+        if (meta.timeMode !== 'none' && !hasDefaultCoords) {
+            let hasNonTimeCell = false;
+            for (const [k, v] of Object.entries(row)) {
+                if (k === dateSourceCol || k === timeSourceCol) continue;
+                if (v !== undefined && v !== null && String(v).trim() !== '') {
+                    hasNonTimeCell = true;
+                    break;
+                }
+            }
+            if (!hasNonTimeCell) {
+                skippedEmpty++;
+                continue;
+            }
         }
 
         // 2. Remaining mapped columns
