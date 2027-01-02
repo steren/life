@@ -391,6 +391,34 @@ Stores financial transactions in integer minor units.
 | `source` | TEXT | Source of the data |
 | `note` | TEXT | User-attached note |
 
+### `orders`
+Stores itemized retail and digital purchase order line items in integer minor units.
+
+| Column | Type | Description |
+| :--- | :--- | :--- |
+| `id` | INTEGER | Primary Key |
+| `timestamp` | INTEGER | Order date/time (Unix ms) |
+| `ship_timestamp` | INTEGER | Shipment or fulfillment date/time (Unix ms) |
+| `order_id` | TEXT | Order identifier (e.g. `"114-8659580-2492260"`) |
+| `item_id` | TEXT | Line-item identifier when available (e.g. digital order item ID) |
+| `product_name` | TEXT | Product or item title |
+| `asin` | TEXT | Product catalog identifier (e.g. Amazon ASIN) |
+| `category` | TEXT | Department or item category (e.g. `"Grocery"`, `"Electronics"`, `"Subscription"`) |
+| `quantity` | INTEGER | Quantity ordered |
+| `unit_price_cents` | INTEGER | Per-unit pre-tax price in integer minor units for `currency` |
+| `tax_cents` | INTEGER | Line-item tax in integer minor units for `currency` |
+| `shipping_cents` | INTEGER | Line-item shipping charge in integer minor units for `currency` |
+| `discount_cents` | INTEGER | Line-item discount in signed integer minor units for `currency` |
+| `total_amount_cents` | INTEGER | Total net amount charged for this item in integer minor units for `currency` |
+| `currency` | TEXT | ISO 4217 currency code (e.g. `"USD"`, `"EUR"`) |
+| `website` | TEXT | Storefront or marketplace (e.g. `"Amazon.com"`, `"wholefoods.com"`, `"Audible.com"`) |
+| `condition` | TEXT | Item condition (e.g. `"New"`, `"Used"`) |
+| `order_type` | TEXT | `'retail'` or `'digital'` |
+| `status` | TEXT | Order status (e.g. `"Closed"`, `"Authorized"`) |
+| `import_batch_id` | INTEGER | Foreign key linking to `import_batches.id` |
+| `source` | TEXT | Source of the data (e.g. `'amazon'`) |
+| `note` | TEXT | User-attached note |
+
 ## Energy & Water
 
 ### `electricity_hourly`

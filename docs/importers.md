@@ -65,6 +65,17 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
     *   Parses French `DD/MM/YYYY` dates, decimal-comma amounts (`-79,87` -> `-7987` cents), and `Devise` (`EUR`), using the untruncated `Détail de l'écriture` merchant description (normalized for trailing padding spaces so overlapping exports deduplicate cleanly) and inferring operation categories (`Card`, `Transfer`, `Direct Debit`, `Bank Fee`, `Check`, `ATM`).
     *   Reconstructs exact historical running balances across newest-first transactions from the preamble's closing balance and records daily + closing balance snapshots into `balances`.
 
+### Amazon
+*   **File Type**: `.zip` archive (`Your_Orders.zip` from Amazon Privacy Central) or CSV (`Order History.csv`, `Retail.OrderHistory.*.csv`, `Digital Content Orders.csv`)
+*   **Detection**:
+    *   **Retail Orders**: Checks for `Order ID`, `Order Date`, `ASIN`, and `Product Name` paired with `Total Amount` (or `Total Owed`), `Unit Price` / `Original Quantity` / `Quantity`, and `Website`.
+    *   **Digital Content Orders**: Checks for `Order ID`, `Order Date`, `ASIN`, `Product Name`, `Digital Order Item ID`, `Component Type`, and `Transaction Amount`.
+*   **Data Processed**:
+    *   Imports fulfilled/authorized items into `orders` (`source = 'amazon'`), skipping cancelled orders (`Order Status = 'Cancelled'`) and zero-quantity Whole Foods / Prime Now substitution placeholder rows (`Original Quantity = 0` with `Total Amount = 0`).
+    *   **Retail Orders (`order_type = 'retail'`)**: Maps `Order Date` -> `timestamp`, `Ship Date` -> `ship_timestamp`, `Order ID` -> `order_id`, `Product Name` -> `product_name`, `ASIN` -> `asin` (normalizing `_ASINLESS_` / `Not Available` to `NULL`), `Department` -> `category`, `Original Quantity` / `Quantity` -> `quantity`, `Unit Price` -> `unit_price_cents`, `Unit Price Tax * quantity` -> `tax_cents`, `Shipping Charge` -> `shipping_cents`, `Total Discounts` (stripping Excel-protective single quotes such as `'-1.8'`) -> signed `discount_cents`, `Total Amount` / `Total Owed` -> `total_amount_cents`, `Currency` -> `currency`, `Website` -> `website`, `Product Condition` -> `condition`, and `Order Status` -> `status`. Personal shipping/billing addresses, gift recipient contacts, and tracking numbers are ignored.
+    *   **Digital Content Orders (`order_type = 'digital'`)**: Coalesces split monetary component rows (`Price Amount`, `Tax`, and negative `Promotion` credits) per `Digital Order Item ID` (`item_id`) into a single `orders` record with combined `total_amount_cents`, `tax_cents`, `discount_cents`, `unit_price_cents`, normalized `Marketplace` (`website`, e.g. `Amazon.com`, `Audible.com`), and inferred `category` (`Subscription`, `Audiobook`, or `Digital Content`).
+    *   Auxiliary non-order files inside `Your_Orders.zip` (PDF invoices, delivery JPEG photos, cart history, customer reviews, communication preferences, and return/refund status metadata CSVs) are skipped automatically.
+
 ## Health
 
 ### Withings

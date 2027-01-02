@@ -1047,8 +1047,9 @@ map-view {
     width: 100%;
 }
 
-/* Health & Media Sub-Navigation */
+/* Health, Finance & Media Sub-Navigation */
 .health-nav,
+.finance-nav,
 .media-nav {
     display: flex;
     flex-wrap: nowrap;
@@ -1071,6 +1072,7 @@ map-view {
 
 @supports (animation-timeline: scroll()) {
     .health-nav,
+    .finance-nav,
     .media-nav {
         animation: nav-reveal-fade-start linear both, nav-hide-fade-end linear both;
         animation-timeline: scroll(self inline);
@@ -1079,21 +1081,51 @@ map-view {
 }
 
 .health-nav::-webkit-scrollbar,
+.finance-nav::-webkit-scrollbar,
 .media-nav::-webkit-scrollbar {
     display: none;
 }
 
 .health-nav a,
+.finance-nav a,
 .media-nav a {
     flex: none;
     scroll-snap-align: start;
 }
 
 .health-nav a[aria-current="page"],
+.finance-nav a[aria-current="page"],
 .media-nav a[aria-current="page"] {
     background-color: var(--primary-color);
     color: var(--primary-text);
     border-color: var(--primary-border, var(--border-color));
+}
+
+.finance-tab-panel[hidden] {
+    display: none;
+}
+
+.orders-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+}
+
+.orders-date-link {
+    color: inherit;
+    text-decoration: none;
+}
+
+.orders-date-link:hover,
+.orders-date-link:focus-visible {
+    color: var(--secondary-color);
+    text-decoration: underline;
+}
+
+.orders-meta-id {
+    font-size: 0.8em;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
 }
 
 .list-header {
@@ -2232,6 +2264,7 @@ timeline-view {
 .icon-post { --icon-url: url('icons/post.svg'); }
 .icon-place { --icon-url: url('icons/place.svg'); }
 .icon-finance { --icon-url: url('icons/finance.svg'); }
+.icon-order { --icon-url: url('icons/order.svg'); }
 .icon-heart { --icon-url: url('icons/heart.svg'); }
 .icon-search { --icon-url: url('icons/search.svg'); }
 .icon-note { --icon-url: url('icons/note.svg'); }

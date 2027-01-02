@@ -33,7 +33,19 @@ const IGNORED_PROVIDER_ARCHIVE_BASENAMES = new Set([
     'health_assistant_conversations.csv',
     'aggregates_manual_spo2.csv',
     // Google Takeout Location History deletion log metadata
-    'tombstones.csv'
+    'tombstones.csv',
+    // Amazon Privacy Central Your_Orders.zip auxiliary non-order metadata & return request logs
+    'cart history.csv',
+    'delivery photos.csv',
+    'digital returns.csv',
+    'refund details.csv',
+    'return requests.csv',
+    'returns status.csv',
+    'replacement orders.csv',
+    'communication preferences.csv',
+    'sustainability.value.metrics.1.csv',
+    'globalstore.customerreviews.csv',
+    'customerreviews.csv'
 ]);
 
 const WITHINGS_RAW_STREAM_RE = /^raw_(?:apnea|bed|core_body_temperature|elevation|heart_rate_variability|hr|import|location|pause|spo2|swim|tracker)_.*\.csv$/i;

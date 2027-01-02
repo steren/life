@@ -26,7 +26,8 @@ export const SUPPORTED_SOURCE_GROUPS = [
         sources: [
             { name: 'SFCU', detail: 'Multi-currency transactions & balances (.csv)' },
             { name: 'American Express', detail: 'Credit card statements & activity exports (.csv)' },
-            { name: 'Société Générale', detail: 'French EUR bank statements & running balances (.csv)' }
+            { name: 'Société Générale', detail: 'French EUR bank statements & running balances (.csv)' },
+            { name: 'Amazon', detail: 'Retail, Whole Foods & digital content order history (Your_Orders.zip / Order History.csv)' }
         ]
     },
     {

@@ -41,6 +41,7 @@ const TIMELINE_SOURCES = [
     { table: 'music' },
     { table: 'dives' },
     { table: 'posts' },
+    { table: 'orders' },
     { table: 'calendar_events' },
     { table: 'heart', where: "ecg_afib_result IS NOT NULL AND TRIM(ecg_afib_result) != ''" }
 ];
@@ -1386,6 +1387,26 @@ export class TimelineView extends DataView {
                 });
             });
         } catch (e) { console.warn('Posts fetch failed', e); }
+
+        // 10. Fetch Orders (Amazon & retail/digital purchase line items)
+        try {
+            read('orders').forEach(row => {
+                events.push({
+                    timestamp: row.timestamp,
+                    type: 'order',
+                    order_id: row.order_id,
+                    product_name: row.product_name,
+                    asin: row.asin,
+                    category: row.category,
+                    quantity: row.quantity,
+                    total_amount_cents: row.total_amount_cents,
+                    currency: row.currency,
+                    website: row.website,
+                    order_type: row.order_type,
+                    note: row.note
+                });
+            });
+        } catch (e) { console.warn('Orders fetch failed', e); }
 
         return Object.groupBy(events, event => event.dayKey || toDayKey(event.timestamp));
     }

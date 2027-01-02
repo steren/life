@@ -1034,6 +1034,363 @@ export function getIncomeExpenseSeries({
     };
 }
 
+// --- Finance: Orders ---
+
+export function getOrderWebsites() {
+    const tables = getTables();
+    if (!tables.includes('orders')) return [];
+    return dbService.query(
+        `SELECT website,
+                COUNT(*) AS item_count,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(order_id), ''), 'item-' || id)) AS order_count
+         FROM orders
+         WHERE website IS NOT NULL AND TRIM(website) != ''
+         GROUP BY website
+         ORDER BY item_count DESC, website COLLATE NOCASE ASC`
+    ).map(r => ({
+        website: String(r.website).trim(),
+        itemCount: Number(r.item_count || 0),
+        orderCount: Number(r.order_count || 0)
+    }));
+}
+
+export function getOrderCategories({ website = '' } = {}) {
+    const tables = getTables();
+    if (!tables.includes('orders')) return [];
+    const conditions = ["category IS NOT NULL", "TRIM(category) != ''"];
+    const params = [];
+    const siteFilter = website ? String(website).trim() : '';
+    if (siteFilter) {
+        conditions.push('website = ?');
+        params.push(siteFilter);
+    }
+    return dbService.query(
+        `SELECT DISTINCT category FROM orders WHERE ${conditions.join(' AND ')} ORDER BY category COLLATE NOCASE ASC`,
+        params
+    ).map(r => r.category);
+}
+
+function _buildOrdersFilter({ website = '', category = '', search = '', startDate, endDate } = {}) {
+    const nonDateParams = [];
+    const nonDateConditions = [];
+
+    const siteFilter = website ? String(website).trim() : '';
+    if (siteFilter) {
+        nonDateConditions.push('website = ?');
+        nonDateParams.push(siteFilter);
+    }
+
+    if (category && category !== 'All') {
+        nonDateConditions.push('category = ?');
+        nonDateParams.push(category);
+    }
+
+    const tokens = tokenizeSearchQuery(search);
+    if (tokens.length > 0) {
+        const tokenClause = buildSqlTokenClause([
+            'product_name',
+            'order_id',
+            'asin',
+            'category',
+            'website',
+            'note',
+            'status',
+            'condition',
+            'currency',
+            'order_type',
+            "PRINTF('%.2f', ABS(COALESCE(total_amount_cents, 0)) / 100.0)",
+            'CAST(ABS(COALESCE(total_amount_cents, 0)) AS TEXT)'
+        ], tokens, { timestampColumns: ['timestamp', 'ship_timestamp'] });
+        if (tokenClause.sql) {
+            nonDateConditions.push(tokenClause.sql);
+            nonDateParams.push(...tokenClause.params);
+        }
+    }
+
+    const conditions = [...nonDateConditions];
+    const params = [...nonDateParams];
+    let normStart = startDate || null;
+    let normEnd = endDate || null;
+    if (normStart && normEnd && normStart > normEnd) {
+        [normStart, normEnd] = [normEnd, normStart];
+    }
+    const hasDateFilter = Boolean(normStart && normEnd);
+    if (hasDateFilter) {
+        conditions.unshift('timestamp >= ? AND timestamp <= ?');
+        params.unshift(
+            new Date(normStart + 'T00:00:00').getTime(),
+            new Date(normEnd + 'T23:59:59.999').getTime()
+        );
+    }
+
+    const where = conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : '';
+    return { where, params, nonDateConditions, nonDateParams, hasDateFilter, tokens, normStart, normEnd };
+}
+
+export function getOrdersSummary({ website = '', category = '', search = '', startDate, endDate } = {}) {
+    const tables = getTables();
+    if (!tables.includes('orders')) {
+        return {
+            totalItems: 0,
+            totalQuantity: 0,
+            distinctOrders: 0,
+            spendByCurrency: [],
+            topCategories: [],
+            interval: resolveCashflowInterval(startDate, endDate),
+            startDate: startDate || null,
+            endDate: endDate || null,
+            currencies: [],
+            buckets: []
+        };
+    }
+
+    const { where, params, normStart, normEnd } = _buildOrdersFilter({
+        website,
+        category,
+        search,
+        startDate,
+        endDate
+    });
+
+    const overallRow = dbService.query(
+        `SELECT COUNT(*) AS item_count,
+                COALESCE(SUM(COALESCE(quantity, 1)), 0) AS total_qty,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(order_id), ''), 'item-' || id)) AS order_count
+         FROM orders${where}`,
+        params
+    )[0] || {};
+
+    const totalItems = Number(overallRow.item_count || 0);
+    const totalQuantity = Number(overallRow.total_qty || 0);
+    const distinctOrders = Number(overallRow.order_count || 0);
+
+    const byCurrencyRows = dbService.query(
+        `SELECT COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COUNT(*) AS item_count,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(order_id), ''), 'item-' || id)) AS order_count,
+                COALESCE(SUM(COALESCE(total_amount_cents, 0)), 0) AS total_cents,
+                COALESCE(SUM(COALESCE(tax_cents, 0)), 0) AS tax_cents,
+                COALESCE(SUM(COALESCE(discount_cents, 0)), 0) AS discount_cents
+         FROM orders${where}
+         GROUP BY COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY item_count DESC, currency ASC`,
+        params
+    );
+
+    const spendByCurrency = byCurrencyRows.map(r => ({
+        currency: r.currency || 'USD',
+        itemCount: Number(r.item_count || 0),
+        orderCount: Number(r.order_count || 0),
+        totalCents: Number(r.total_cents || 0),
+        taxCents: Number(r.tax_cents || 0),
+        discountCents: Number(r.discount_cents || 0)
+    }));
+
+    const catCond = "category IS NOT NULL AND TRIM(category) != ''";
+    const catWhere = where ? `${where} AND ${catCond}` : ` WHERE ${catCond}`;
+    const topCategories = dbService.query(
+        `SELECT category,
+                COUNT(*) AS item_count,
+                COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COALESCE(SUM(COALESCE(total_amount_cents, 0)), 0) AS total_cents
+         FROM orders${catWhere}
+         GROUP BY category, COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY total_cents DESC, item_count DESC, category ASC
+         LIMIT 8`,
+        params
+    ).map(r => ({
+        category: r.category,
+        itemCount: Number(r.item_count || 0),
+        currency: r.currency || 'USD',
+        totalCents: Number(r.total_cents || 0)
+    }));
+
+    const slotCond = 'timestamp IS NOT NULL';
+    const slotWhere = where ? `${where} AND ${slotCond}` : ` WHERE ${slotCond}`;
+    const slotRows = dbService.query(
+        `SELECT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts,
+                COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COALESCE(SUM(COALESCE(total_amount_cents, 0)), 0) AS spend_cents,
+                COUNT(*) AS item_count
+         FROM orders${slotWhere}
+         GROUP BY slot_ts, COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY slot_ts ASC, currency ASC`,
+        params
+    );
+
+    let minSlotTs = Infinity;
+    let maxSlotTs = -Infinity;
+    for (let i = 0; i < slotRows.length; i++) {
+        const st = Number(slotRows[i].slot_ts);
+        if (st < minSlotTs) minSlotTs = st;
+        if (st > maxSlotTs) maxSlotTs = st;
+    }
+
+    const effectiveStart = normStart || (Number.isFinite(minSlotTs) ? formatLocalDate(minSlotTs) : null);
+    const effectiveEnd = normEnd || (Number.isFinite(maxSlotTs) ? formatLocalDate(maxSlotTs) : null);
+    const interval = resolveCashflowInterval(effectiveStart, effectiveEnd);
+
+    const bucketMap = new Map();
+    const currenciesSet = new Set();
+    for (let i = 0; i < slotRows.length; i++) {
+        const r = slotRows[i];
+        const slotTs = Number(r.slot_ts);
+        const cur = r.currency || 'USD';
+        const spendCents = Number(r.spend_cents || 0);
+        const itemCount = Number(r.item_count || 0);
+        currenciesSet.add(cur);
+
+        const d = new Date(slotTs);
+        const bucketTs = interval === 'daily'
+            ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+            : new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+
+        let entry = bucketMap.get(bucketTs);
+        if (!entry) {
+            entry = { itemCount: 0, byCur: new Map() };
+            bucketMap.set(bucketTs, entry);
+        }
+        entry.itemCount += itemCount;
+        entry.byCur.set(cur, (entry.byCur.get(cur) || 0) + spendCents);
+    }
+
+    const currencies = Array.from(currenciesSet).sort((a, b) => (
+        a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)
+    ));
+    const sortedTs = Array.from(bucketMap.keys()).sort((a, b) => a - b);
+    const buckets = sortedTs.map(bucketTs => {
+        const entry = bucketMap.get(bucketTs);
+        const point = {
+            timestamp: bucketTs,
+            itemCount: entry.itemCount
+        };
+        for (let i = 0; i < currencies.length; i++) {
+            const cur = currencies[i];
+            const cents = entry.byCur.get(cur) || 0;
+            point[`spend_${cur}`] = cents > 0 ? minorUnitsToMajor(cents, cur) : 0;
+        }
+        return point;
+    });
+
+    return {
+        totalItems,
+        totalQuantity,
+        distinctOrders,
+        spendByCurrency,
+        topCategories,
+        interval,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        currencies,
+        buckets
+    };
+}
+
+export function getOrdersPage({
+    website = '',
+    category = '',
+    search = '',
+    startDate,
+    endDate,
+    page = 1,
+    pageSize = 50
+} = {}) {
+    const safePageSize = Math.max(1, Math.min(200, Number(pageSize) || 50));
+    const tables = getTables();
+    if (!tables.includes('orders')) {
+        return {
+            rows: [],
+            totalRows: 0,
+            distinctOrders: 0,
+            allTimeRows: 0,
+            allTimeMinDate: null,
+            allTimeMaxDate: null,
+            page: 1,
+            pageCount: 1,
+            offset: 0,
+            spendByCurrency: [],
+            tokens: []
+        };
+    }
+
+    const {
+        where,
+        params,
+        nonDateConditions,
+        nonDateParams,
+        hasDateFilter,
+        tokens
+    } = _buildOrdersFilter({ website, category, search, startDate, endDate });
+
+    const countRow = dbService.query(
+        `SELECT COUNT(*) AS count,
+                COUNT(DISTINCT COALESCE(NULLIF(TRIM(order_id), ''), 'item-' || id)) AS order_count
+         FROM orders${where}`,
+        params
+    )[0] || {};
+    const totalRows = Number(countRow.count || 0);
+    const distinctOrders = Number(countRow.order_count || 0);
+
+    const spendByCurrency = dbService.query(
+        `SELECT COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COUNT(*) AS count,
+                COALESCE(SUM(COALESCE(total_amount_cents, 0)), 0) AS total_cents
+         FROM orders${where}
+         GROUP BY COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY count DESC, currency ASC`,
+        params
+    ).map(r => ({
+        currency: r.currency || 'USD',
+        count: Number(r.count || 0),
+        totalCents: Number(r.total_cents || 0)
+    }));
+
+    let allTimeRows = totalRows;
+    let allTimeMinDate = null;
+    let allTimeMaxDate = null;
+    if (hasDateFilter) {
+        const nonDateWhere = nonDateConditions.length > 0 ? ` WHERE ${nonDateConditions.join(' AND ')}` : '';
+        const allTimeRes = dbService.query(
+            `SELECT COUNT(*) AS count, MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts FROM orders${nonDateWhere}`,
+            nonDateParams
+        );
+        if (allTimeRes.length > 0) {
+            allTimeRows = Number(allTimeRes[0].count || 0);
+            allTimeMinDate = allTimeRes[0].min_ts !== null && allTimeRes[0].min_ts !== undefined
+                ? formatLocalDate(Number(allTimeRes[0].min_ts))
+                : null;
+            allTimeMaxDate = allTimeRes[0].max_ts !== null && allTimeRes[0].max_ts !== undefined
+                ? formatLocalDate(Number(allTimeRes[0].max_ts))
+                : null;
+        }
+    }
+
+    const pageCount = Math.max(1, Math.ceil(totalRows / safePageSize));
+    const currentPage = Math.min(Math.max(1, Math.floor(Number(page) || 1)), pageCount);
+    const offset = (currentPage - 1) * safePageSize;
+
+    const rows = totalRows > 0
+        ? dbService.query(
+            `SELECT * FROM orders${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+            [...params, safePageSize, offset]
+        )
+        : [];
+
+    return {
+        rows,
+        totalRows,
+        distinctOrders,
+        allTimeRows,
+        allTimeMinDate,
+        allTimeMaxDate,
+        page: currentPage,
+        pageCount,
+        offset,
+        spendByCurrency,
+        tokens
+    };
+}
+
 // --- Energy ---
 
 export function getEnergyOldestDate() {
@@ -2405,6 +2762,19 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
         ));
     }
 
+    if (tables.has('orders')) {
+        const tc = buildSqlTokenClause(
+            ['product_name', 'order_id', 'asin', 'category', 'website', 'note'],
+            tokens
+        );
+        addSlotRows(dbService.query(
+            `SELECT ${slotExpr} AS slot_ts FROM orders
+             WHERE timestamp >= ? AND timestamp <= ? AND ${tc.sql}
+             GROUP BY slot_ts`,
+            [startTs, endTs, ...tc.params]
+        ));
+    }
+
     return Array.from(days).sort().reverse();
 }
 
@@ -2620,6 +2990,8 @@ export function getTimelineDailyRollups(startTs, endTs) {
                 musicDurationMs: 0,
                 postsCount: 0,
                 postSnippets: [],
+                orderItemsCount: 0,
+                orderNames: [],
                 locationPoints: 0,
                 notes: [],
                 _noteSeen: new Set()
@@ -2949,6 +3321,27 @@ export function getTimelineDailyRollups(startTs, endTs) {
         }
     }
 
+    // 13. Orders (retail & digital purchase line items)
+    if (tables.has('orders')) {
+        const rows = dbService.query(
+            `SELECT timestamp, product_name, note
+             FROM orders
+             WHERE timestamp >= ? AND timestamp <= ?
+             ORDER BY timestamp ASC`,
+            [startTs, endTs]
+        );
+        for (const r of rows) {
+            const rec = ensureDay(toDayKey(r.timestamp));
+            if (!rec) continue;
+            rec.orderItemsCount++;
+            if (r.product_name && rec.orderNames.length < 2) {
+                const clean = String(r.product_name).trim().replace(/\s+/g, ' ');
+                if (clean) rec.orderNames.push(clean);
+            }
+            addNote(rec, r.note);
+        }
+    }
+
     // Finalize temporary sets and fallback serving calories
     for (const rec of dayMap.values()) {
         if (rec.caloriesKcal === null && rec.servingsKcal > 0) {
@@ -2984,6 +3377,7 @@ const NOTE_PRIMARY_SOURCES = [
     { table: 'travels', label: 'Travel Note', icon: 'place', targetView: 'timeline', titleCol: 'transit_line', hasCoords: false },
     { table: 'calendar_events', label: 'Calendar Note', icon: 'calendar', targetView: 'timeline', titleCol: 'title' },
     { table: 'transactions', label: 'Transaction Note', icon: 'finance', targetView: 'finance', titleCol: 'description' },
+    { table: 'orders', label: 'Order Note', icon: 'order', targetView: 'finance/orders', titleCol: 'product_name' },
     { table: 'dives', label: 'Dive Note', icon: 'dive', targetView: 'timeline', titleCol: 'spot' },
     { table: 'activities', label: 'Workout Note', icon: 'workout', targetView: 'timeline', titleCol: 'type' },
     { table: 'nutrition_servings', label: 'Food Note', icon: 'nutrition', targetView: 'timeline', titleCol: 'food_name' },
@@ -3255,7 +3649,9 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
         }
     }
 
-    // 3. Finance (transactions)
+    // 3. Finance (transactions + orders)
+    let financeTotalCount = 0;
+    const financeItems = [];
     if (tables.has('transactions')) {
         const exprs = [
             'description',
@@ -3276,11 +3672,12 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
             params.unshift(startTs, endTs);
         }
         const where = `WHERE ${conds.join(' AND ')}`;
-        counts.finance = Number(
+        const txCount = Number(
             dbService.query(`SELECT COUNT(*) AS c FROM transactions ${where}`, params)[0]?.c || 0
         );
+        financeTotalCount += txCount;
 
-        if (want('finance') && counts.finance > 0) {
+        if (want('finance') && txCount > 0) {
             const rows = dbService.query(
                 `SELECT *
                  FROM transactions
@@ -3291,7 +3688,7 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
             );
             for (const r of rows) {
                 const cur = (r.currency || 'USD').toUpperCase();
-                buckets.finance.push({
+                financeItems.push({
                     id: `transactions:${r.id}`,
                     category: 'finance',
                     subtype: 'Transaction',
@@ -3310,6 +3707,79 @@ export function searchArchive(query, { category = 'all', startDate = null, endDa
                 });
             }
         }
+    }
+
+    if (tables.has('orders')) {
+        const exprs = [
+            'product_name',
+            'order_id',
+            'asin',
+            'category',
+            'website',
+            'note',
+            'status',
+            'condition',
+            'currency',
+            'order_type',
+            "PRINTF('%.2f', ABS(COALESCE(total_amount_cents, 0)) / 100.0)",
+            'CAST(ABS(COALESCE(total_amount_cents, 0)) AS TEXT)'
+        ];
+        const tc = buildSqlTokenClause(exprs, tokens);
+        const conds = [tc.sql];
+        const params = [...tc.params];
+        if (hasRange) {
+            conds.unshift('timestamp >= ? AND timestamp <= ?');
+            params.unshift(startTs, endTs);
+        }
+        const where = `WHERE ${conds.join(' AND ')}`;
+        const orderCount = Number(
+            dbService.query(`SELECT COUNT(*) AS c FROM orders ${where}`, params)[0]?.c || 0
+        );
+        financeTotalCount += orderCount;
+
+        if (want('finance') && orderCount > 0) {
+            const rows = dbService.query(
+                `SELECT *
+                 FROM orders
+                 ${where}
+                 ORDER BY timestamp DESC, id DESC
+                 LIMIT ?`,
+                [...params, perSourceLimit]
+            );
+            for (const r of rows) {
+                const cur = (r.currency || 'USD').toUpperCase();
+                const major = minorUnitsToMajor(Number(r.total_amount_cents || 0), cur);
+                let amtLabel;
+                try {
+                    amtLabel = new Intl.NumberFormat('en-US', { style: 'currency', currency: cur }).format(major);
+                } catch {
+                    amtLabel = `${major.toFixed(2)} ${cur}`;
+                }
+                const qtySuffix = r.quantity > 1 ? ` (×${r.quantity})` : '';
+                financeItems.push({
+                    id: `orders:${r.id}`,
+                    category: 'finance',
+                    subtype: 'Order',
+                    icon: 'order',
+                    table: 'orders',
+                    rowId: r.id,
+                    timestamp: r.timestamp,
+                    date: toDayKey(r.timestamp),
+                    title: r.product_name || 'Order',
+                    subtitle: [r.website, r.category, r.order_id].filter(Boolean).join(' · '),
+                    meta: `${amtLabel}${qtySuffix}`,
+                    note: r.note || '',
+                    searchSeed: query,
+                    targetView: 'finance/orders'
+                });
+            }
+        }
+    }
+
+    counts.finance = financeTotalCount;
+    if (financeItems.length > 0) {
+        financeItems.sort((a, b) => b.timestamp - a.timestamp);
+        buckets.finance.push(...financeItems.slice(0, perSourceLimit));
     }
 
     // 4. Health & Dives (dives + activities)

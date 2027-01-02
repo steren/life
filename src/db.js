@@ -4,12 +4,12 @@ export const APP_SCHEMA_VERSION = 1;
 
 const EXPECTED_SCHEMA_TABLES = [
     'import_batches', 'location', 'visits', 'travels', 'weight', 'sleep', 'steps',
-    'activities', 'balances', 'transactions',
+    'activities', 'balances', 'transactions', 'orders',
     'electricity_hourly', 'gas_daily', 'heart', 'body_temperature', 'height',
     'water_daily', 'nutrition_daily', 'nutrition_servings', 'music', 'posts',
     'calendar_events', 'dives'
 ];
-const EXPECTED_MIN_INDEX_COUNT = 64;
+const EXPECTED_MIN_INDEX_COUNT = 68;
 
 export class DiskConflictError extends Error {
     constructor(message) {
@@ -592,6 +592,30 @@ class DatabaseService {
             `CREATE TABLE IF NOT EXISTS activities (id INTEGER PRIMARY KEY, timestamp INTEGER, end_timestamp INTEGER, type TEXT, calories_kcal REAL, distance_meters REAL, steps INTEGER, elevation_meters REAL, hr_average_bpm INTEGER, vo2_max REAL, training_load REAL, tz_offset_minutes INTEGER, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS balances (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, balance_cents INTEGER, currency TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY, timestamp INTEGER, account TEXT, amount_cents INTEGER, currency TEXT, description TEXT, category TEXT, status TEXT, transaction_id TEXT, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
+            `CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY,
+                timestamp INTEGER,
+                ship_timestamp INTEGER,
+                order_id TEXT,
+                item_id TEXT,
+                product_name TEXT,
+                asin TEXT,
+                category TEXT,
+                quantity INTEGER CHECK(quantity IS NULL OR quantity >= 0),
+                unit_price_cents INTEGER,
+                tax_cents INTEGER,
+                shipping_cents INTEGER,
+                discount_cents INTEGER,
+                total_amount_cents INTEGER,
+                currency TEXT,
+                website TEXT,
+                condition TEXT,
+                order_type TEXT CHECK(order_type IS NULL OR order_type = 'retail' OR order_type = 'digital'),
+                status TEXT,
+                import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL,
+                source TEXT,
+                note TEXT
+            )`,
             `CREATE TABLE IF NOT EXISTS electricity_hourly (id INTEGER PRIMARY KEY, timestamp INTEGER, location TEXT, grid_import_kwh REAL, grid_export_kwh REAL, solar_kwh REAL, home_consumption_kwh REAL, vehicle_kwh REAL, battery_kwh REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS gas_daily (id INTEGER PRIMARY KEY, date TEXT CHECK(date IS NULL OR date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), location TEXT, usage_therms REAL, cost_usd REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
             `CREATE TABLE IF NOT EXISTS heart (id INTEGER PRIMARY KEY, timestamp INTEGER, systolic_mmhg INTEGER, diastolic_mmhg INTEGER, heart_rate_bpm INTEGER, hr_min_bpm INTEGER, hr_max_bpm INTEGER, hr_resting_bpm INTEGER, hrv_rmssd_ms REAL, hrv_sdnn_ms REAL, spo2_percent REAL, pwv_meters_per_second REAL, vascular_age_years REAL, ecg_afib_result TEXT, ecg_afib_code INTEGER, ecg_leads TEXT, ecg_frequency_hz REAL, ecg_duration_seconds REAL, ecg_wear_position TEXT, ecg_pr_ms REAL, ecg_qrs_ms REAL, ecg_qt_ms REAL, ecg_qtc_ms REAL, import_batch_id INTEGER REFERENCES import_batches(id) ON DELETE SET NULL, source TEXT, note TEXT)`,
@@ -791,6 +815,9 @@ class DatabaseService {
             `CREATE INDEX IF NOT EXISTS idx_transactions_timestamp ON transactions (timestamp)`,
             `CREATE INDEX IF NOT EXISTS idx_transactions_account_ts ON transactions (account, timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_txid_source ON transactions (IFNULL(account, ''), transaction_id, IFNULL(source, '')) WHERE transaction_id IS NOT NULL`,
+            `CREATE INDEX IF NOT EXISTS idx_orders_timestamp ON orders (timestamp)`,
+            `CREATE INDEX IF NOT EXISTS idx_orders_order_id ON orders (order_id)`,
+            `CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_itemid_source ON orders (item_id, IFNULL(source, '')) WHERE item_id IS NOT NULL`,
             `CREATE INDEX IF NOT EXISTS idx_electricity_hourly_timestamp ON electricity_hourly (timestamp)`,
             `CREATE UNIQUE INDEX IF NOT EXISTS idx_electricity_hourly_ts_loc ON electricity_hourly (timestamp, IFNULL(location, ''))`,
             `CREATE INDEX IF NOT EXISTS idx_gas_daily_date ON gas_daily (date)`,

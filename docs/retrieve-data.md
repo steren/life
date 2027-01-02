@@ -15,7 +15,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
    * Always select **CSV**, **JSON**, or **ICS** rather than PDF or XML.
 3. **Device-Only & Asynchronous Exports**:
    * **Direct Web Downloads** (Cronometer, Google Calendar, PG&E, Flume, SFCU, American Express, Société Générale) finish immediately in the browser.
-   * **Asynchronous Archives** (Withings, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
+   * **Asynchronous Archives** (Withings, Amazon, Spotify, Twitter / X) queue an export job and email a download link hours or days later — submit the request, tell the user to confirm any verification email, and import the `.zip` once ready.
    * **Phone-Only Exports** (Google Timeline, Tesla) must be triggered from the user's mobile device and transferred to the computer.
 4. **Importing into Life**:
    * **CLI (Built-in Provider Files / `.zip`, `.tar.gz` & `.tgz` Archives / Folders)**:
@@ -55,6 +55,7 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
 | **SFCU** | Web browser (instant) | `https://e.sfcu.org/sfcuonline/uux.aspx#/account/<ACCOUNT_ID>` | `AccountHistory.csv` |
 | **American Express** | Web browser (instant) | `https://global.americanexpress.com/activity/search` | `activity.csv` |
 | **Société Générale** | Web browser (instant) | `https://particuliers.sg.fr` | `sg.csv` (`;` CSV) |
+| **Amazon** | Web archive (email `.zip`) | `https://www.amazon.com/hz/privacy-central/data-requests/preview.html` | `Your_Orders.zip` (`Order History.csv`, `Digital Content Orders.csv`) |
 | **Spotify** | Web archive (email `.zip`) | `https://www.spotify.com/account/privacy` | `.zip` (`Streaming_History_Audio_*.json`) |
 | **Twitter / X** | Web archive (delayed `.zip`) | `https://x.com/settings/download_your_data` | `.zip` (`data/tweets.js`, `data/note-tweet.js`) |
 
@@ -159,6 +160,14 @@ For details on how each downloaded file is parsed and mapped to SQLite tables, s
   1. Navigate to `https://particuliers.sg.fr` (pause for the user to sign in with their Code Client, secret keypad, and Sécurité Pass confirmation).
   2. Open **Comptes** and select the target account.
   3. Click **Télécharger** / **Exporter les opérations**, select the desired date range, choose **CSV (`;` / Excel)**, and download the `.csv` file.
+
+### Amazon (Your Orders)
+* **Mode**: Asynchronous web archive (emails verification link, then `.zip` download link)
+* **Steps**:
+  1. Navigate to `https://www.amazon.com/hz/privacy-central/data-requests/preview.html` (**Account & Lists** > **Request Your Data**; pause for the user to sign in or complete 2FA if prompted).
+  2. In the **Select the data you want to receive** dropdown, select **Your Orders** and click **Submit Request**.
+  3. Ask the user to click the confirmation link Amazon emails them to approve the export request.
+  4. Once Amazon emails notification that the archive is ready, open the link to download `Your_Orders.zip` and import it directly in `#/import` or via `node life.js import <db_path> Your_Orders.zip --skip-unchanged --backup` without needing to unzip first.
 
 ---
 

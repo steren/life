@@ -80,6 +80,7 @@ const PROVIDER_LABELS = {
     sfcu: 'SFCU',
     amex: 'American Express',
     sg: 'Société Générale',
+    amazon: 'Amazon',
     cronometer: 'Cronometer',
     withings: 'Withings',
     spotify: 'Spotify',
@@ -94,6 +95,7 @@ const PROVIDER_LABELS = {
     SfcuImporter: 'SFCU',
     AmexImporter: 'American Express',
     SgImporter: 'Société Générale',
+    AmazonImporter: 'Amazon',
     CronometerImporter: 'Cronometer',
     WithingsImporter: 'Withings',
     SpotifyImporter: 'Spotify',
@@ -461,7 +463,8 @@ export class ImportView extends HTMLElement {
             finance: [
                 { value: 'sfcu', label: 'SFCU' },
                 { value: 'amex', label: 'American Express' },
-                { value: 'sg', label: 'Société Générale' }
+                { value: 'sg', label: 'Société Générale' },
+                { value: 'amazon', label: 'Amazon' }
             ],
             health: [
                 { value: 'cronometer', label: 'Cronometer' },

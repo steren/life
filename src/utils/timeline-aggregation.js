@@ -242,6 +242,7 @@ export function decorateDayRollup(day) {
     if (day.places.length > 0 || day.locationPoints > 0 || (day.travelsCount || 0) > 0) pushIcon('place');
     if (day.calendarCount > 0) pushIcon('calendar');
     if (day.notes.length > 0) pushIcon('note');
+    if ((day.orderItemsCount || 0) > 0) pushIcon('order');
     if (day.postsCount > 0) pushIcon('post');
     if (day.musicTracks > 0) pushIcon('music');
     if (day.caloriesKcal > 0 || day.servingsCount > 0) pushIcon('nutrition');
@@ -258,6 +259,7 @@ export function decorateDayRollup(day) {
     if (Array.isArray(day.travels) && day.travels.length > 0) pts += 2;
     if (day.calendarCount > 0) pts += Math.min(2, day.calendarCount);
     if (day.notes.length > 0) pts += 2;
+    if ((day.orderItemsCount || 0) > 0) pts += 1;
     if (day.postsCount > 0) pts += 1;
     if (day.steps >= 10000) pts += 3;
     else if (day.steps >= 6000) pts += 2;
@@ -331,6 +333,16 @@ export function decorateDayRollup(day) {
         entries.push({ icon: 'post', text: truncateChip(post, 28), isPost: true });
     }
 
+    if ((day.orderItemsCount || 0) > 0) {
+        const firstOrderName = Array.isArray(day.orderNames) && day.orderNames.length > 0 ? day.orderNames[0] : '';
+        const orderText = day.orderItemsCount === 1 && firstOrderName
+            ? firstOrderName
+            : (firstOrderName
+                ? `${firstOrderName} +${day.orderItemsCount - 1}`
+                : `${day.orderItemsCount} items ordered`);
+        entries.push({ icon: 'order', text: truncateChip(orderText, 28) });
+    }
+
     if (day.steps > 0) {
         entries.push({ icon: 'steps', text: `${day.steps.toLocaleString('en-US')} steps`, isMetric: true });
     }
@@ -375,6 +387,14 @@ export function decorateDayRollup(day) {
     if (day.sleepHours > 0) tipParts.push(`${day.sleepHours.toFixed(1)}h sleep`);
     if (day.caloriesKcal > 0) tipParts.push(`${day.caloriesKcal.toLocaleString('en-US')} kcal`);
     if (day.musicTracks > 0) tipParts.push(`${day.musicTracks} track${day.musicTracks === 1 ? '' : 's'}`);
+    if ((day.orderItemsCount || 0) > 0) {
+        const firstOrderName = Array.isArray(day.orderNames) && day.orderNames.length > 0 ? day.orderNames[0] : '';
+        tipParts.push(
+            day.orderItemsCount === 1 && firstOrderName
+                ? truncateChip(firstOrderName, 28)
+                : `${day.orderItemsCount} items ordered`
+        );
+    }
     if (day.notes.length > 0) tipParts.push(`Note: ${truncateChip(day.notes[0], 36)}`);
 
     return {

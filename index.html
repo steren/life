@@ -141,7 +141,7 @@
             <search class="inline-search timeline-search-bar">
                 <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
                 <input type="search" id="timeline-search-input" class="inline-search-input"
-                    placeholder="Filter timeline (places, events, dives, food, music, notes…)"
+                    placeholder="Filter timeline (places, events, orders, dives, food, music, notes…)"
                     aria-label="Filter timeline" autocomplete="off" spellcheck="false">
             </search>
             <!-- Global date picker used -->
@@ -172,65 +172,74 @@
 
     <template id="finance-view-template">
         <div class="loading-overlay hidden" role="status" aria-live="polite">Loading...</div>
-        <div class="finance-dashboard">
-            <div class="card finance-summary-card">
-                <div class="finance-summary-main">
-                    <h3 id="total-money-heading">Total Balance</h3>
-                    <p class="amount primary" id="total-money">Loading...</p>
+        <nav class="finance-nav" aria-label="Finance sections">
+            <a href="#/finance/accounts" class="secondary-btn active" data-subview="accounts" aria-current="page">Accounts</a>
+            <a href="#/finance/orders" class="secondary-btn" data-subview="orders">Orders</a>
+        </nav>
+
+        <div id="finance-accounts-panel" class="finance-tab-panel">
+            <div class="finance-dashboard">
+                <div class="card finance-summary-card">
+                    <div class="finance-summary-main">
+                        <h3 id="total-money-heading">Total Balance</h3>
+                        <p class="amount primary" id="total-money">Loading...</p>
+                    </div>
+                    <div class="finance-fx-control" id="finance-fx-control">
+                        <label for="finance-eur-usd-input" class="finance-fx-label">EUR:USD</label>
+                        <input type="number" id="finance-eur-usd-input" class="text-input finance-fx-input"
+                            min="0.0001" max="1000" step="0.01" value="1.10" inputmode="decimal"
+                            aria-label="EUR:USD exchange rate">
+                    </div>
                 </div>
-                <div class="finance-fx-control" id="finance-fx-control">
-                    <label for="finance-eur-usd-input" class="finance-fx-label">EUR:USD</label>
-                    <input type="number" id="finance-eur-usd-input" class="text-input finance-fx-input"
-                        min="0.0001" max="1000" step="0.01" value="1.10" inputmode="decimal"
-                        aria-label="EUR:USD exchange rate">
-                </div>
+            </div>
+
+            <div class="finance-controls">
+                <label for="finance-account-select" class="sr-only">Account</label>
+                <select id="finance-account-select" class="select-input finance-account-select"
+                    aria-label="Filter by account">
+                    <option value="">All Accounts</option>
+                </select>
+                <label for="finance-category-select" class="sr-only">Category</label>
+                <select id="finance-category-select" class="select-input finance-category-select"
+                    aria-label="Filter by category" hidden>
+                    <option value="">All Categories</option>
+                </select>
+                <search class="inline-search finance-search-bar">
+                    <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
+                    <input type="search" id="finance-search-input" class="inline-search-input"
+                        placeholder="Search description, account, category, amount, notes…"
+                        aria-label="Search transactions" autocomplete="off" spellcheck="false">
+                </search>
+                <span id="finance-tx-summary" class="search-count-summary" aria-live="polite"></span>
+                <!-- Global date picker used -->
+            </div>
+
+            <div class="chart-row" id="finance-balance-chart-row" hidden>
+                <chart-card title="Balance History" chart-id="finance-balance-chart"></chart-card>
+            </div>
+
+            <div class="chart-row" id="finance-cashflow-chart-row" hidden>
+                <chart-card title="Income & Expenses" chart-id="finance-cashflow-chart" show-zero-line></chart-card>
+            </div>
+
+            <div class="transaction-list" tabindex="0" role="region" aria-label="Transactions">
+                <table class="data-table finance-tx-table has-account-col" id="finance-tx-table">
+                    <caption class="sr-only">Transactions</caption>
+                    <thead>
+                        <tr id="finance-tx-header-row">
+                            <th scope="col" class="tx-col-date">Date</th>
+                            <th scope="col" class="tx-col-desc">Description</th>
+                            <th scope="col" class="tx-col-account">Account</th>
+                            <th scope="col" class="tx-col-amount align-right">Amount</th>
+                        </tr>
+                    </thead>
+                    <tbody id="transaction-body">
+                    </tbody>
+                </table>
             </div>
         </div>
 
-        <div class="finance-controls">
-            <label for="finance-account-select" class="sr-only">Account</label>
-            <select id="finance-account-select" class="select-input finance-account-select"
-                aria-label="Filter by account">
-                <option value="">All Accounts</option>
-            </select>
-            <label for="finance-category-select" class="sr-only">Category</label>
-            <select id="finance-category-select" class="select-input finance-category-select"
-                aria-label="Filter by category" hidden>
-                <option value="">All Categories</option>
-            </select>
-            <search class="inline-search finance-search-bar">
-                <span class="icon icon-search inline-search-icon" aria-hidden="true"></span>
-                <input type="search" id="finance-search-input" class="inline-search-input"
-                    placeholder="Search description, account, category, amount, notes…"
-                    aria-label="Search transactions" autocomplete="off" spellcheck="false">
-            </search>
-            <span id="finance-tx-summary" class="search-count-summary" aria-live="polite"></span>
-            <!-- Global date picker used -->
-        </div>
-
-        <div class="chart-row" id="finance-balance-chart-row" hidden>
-            <chart-card title="Balance History" chart-id="finance-balance-chart"></chart-card>
-        </div>
-
-        <div class="chart-row" id="finance-cashflow-chart-row" hidden>
-            <chart-card title="Income & Expenses" chart-id="finance-cashflow-chart" show-zero-line></chart-card>
-        </div>
-
-        <div class="transaction-list" tabindex="0" role="region" aria-label="Transactions">
-            <table class="data-table finance-tx-table has-account-col" id="finance-tx-table">
-                <caption class="sr-only">Transactions</caption>
-                <thead>
-                    <tr id="finance-tx-header-row">
-                        <th scope="col" class="tx-col-date">Date</th>
-                        <th scope="col" class="tx-col-desc">Description</th>
-                        <th scope="col" class="tx-col-account">Account</th>
-                        <th scope="col" class="tx-col-amount align-right">Amount</th>
-                    </tr>
-                </thead>
-                <tbody id="transaction-body">
-                </tbody>
-            </table>
-        </div>
+        <div id="finance-orders-panel" class="finance-tab-panel" hidden></div>
     </template>
 
     <template id="energy-view-template">

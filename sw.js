@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v44';
+const CACHE_NAME = 'life-dashboard-shell-v45';
 
 const PRECACHE_URLS = [
     './',
@@ -19,6 +19,7 @@ const PRECACHE_URLS = [
     './icons/music.svg',
     './icons/note.svg',
     './icons/nutrition.svg',
+    './icons/order.svg',
     './icons/place.svg',
     './icons/post.svg',
     './icons/running.svg',
@@ -47,6 +48,7 @@ const PRECACHE_URLS = [
     './src/importers/calendar/google-calendar.js',
     './src/importers/energy/pge.js',
     './src/importers/energy/tesla.js',
+    './src/importers/finance/amazon.js',
     './src/importers/finance/amex.js',
     './src/importers/finance/sfcu.js',
     './src/importers/finance/sg.js',
@@ -85,6 +87,7 @@ const PRECACHE_URLS = [
     './src/utils/tweet-format.js',
     './src/utils/zip-archive.js',
     './src/views/energy-view.js',
+    './src/views/finance/orders-view.js',
     './src/views/finance-view.js',
     './src/views/health/activity-view.js',
     './src/views/health/body-view.js',

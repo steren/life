@@ -813,6 +813,17 @@ async function navigateToSearchResult({ item, action, query } = {}) {
         return;
     }
 
+    if (targetAction === 'finance/orders') {
+        await navigateToRoute('finance/orders');
+        if (state.currentViewInstance && typeof state.currentViewInstance.applyExternalSearch === 'function') {
+            state.currentViewInstance.applyExternalSearch({
+                subview: 'orders',
+                query: query || item.title || ''
+            });
+        }
+        return;
+    }
+
     if (targetAction === 'media/tweets') {
         await navigateToRoute('media/tweets');
         if (state.currentViewInstance && typeof state.currentViewInstance.applyExternalSearch === 'function') {

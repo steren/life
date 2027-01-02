@@ -5,6 +5,15 @@ import { formatLocalDate, parseLocalDate, shiftLocalDays } from '../utils/day-ra
 import { minorUnitsToMajor } from '../utils/currency.js';
 import { escapeHtml } from '../utils/html.js';
 import { highlightSearchHtml, tokenizeSearchQuery } from '../utils/search.js';
+import './finance/orders-view.js';
+
+export const FINANCE_SUBVIEWS = ['accounts', 'orders'];
+
+function normalizeFinanceSubView(subview) {
+    const clean = String(subview || '').trim().toLowerCase();
+    if (clean === 'orders' || clean === 'amazon') return 'orders';
+    return 'accounts';
+}
 
 // Virtualization thresholds expressed in multiples of the live scroll-container height
 // (screenfuls) rather than fixed row counts, adapting from mobile screens to 4K monitors.
@@ -94,6 +103,10 @@ export class FinanceView extends DataView {
         this.searchQuery = '';
         this.eurUsdRate = readStoredEurUsdRate();
         this._searchDebounceTimer = null;
+        this._activeSubView = 'accounts';
+        this._accountsNeedsRefresh = false;
+        this._ordersNeedsDateSync = false;
+        this._pendingOrdersSearch = null;
 
         // Virtualized transaction table state
         this._txLoadSeq = 0;
@@ -193,6 +206,11 @@ export class FinanceView extends DataView {
         const template = document.getElementById('finance-view-template');
         this.replaceChildren(template.content.cloneNode(true));
 
+        this.querySelectorAll('.finance-nav a').forEach(link => {
+            const subview = link.dataset.subview;
+            link.setAttribute('href', `#/finance/${subview}`);
+        });
+
         const fxInput = this.querySelector('#finance-eur-usd-input');
         if (fxInput) {
             fxInput.value = formatEurUsdRateInput(this.eurUsdRate);
@@ -253,7 +271,76 @@ export class FinanceView extends DataView {
         await this.loadTransactions();
     }
 
-    applyExternalSearch({ query = '', account = '' } = {}) {
+    async loadSubView(subview) {
+        const targetSubView = normalizeFinanceSubView(subview);
+        this._activeSubView = targetSubView;
+
+        this.querySelectorAll('.finance-nav a').forEach(link => {
+            const isMatch = link.dataset.subview === targetSubView;
+            link.classList.toggle('active', isMatch);
+            if (isMatch) {
+                link.setAttribute('aria-current', 'page');
+                if (typeof link.scrollIntoView === 'function') {
+                    link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }
+            } else {
+                link.removeAttribute('aria-current');
+            }
+        });
+
+        const accountsPanel = this.querySelector('#finance-accounts-panel');
+        const ordersPanel = this.querySelector('#finance-orders-panel');
+        if (accountsPanel) accountsPanel.hidden = targetSubView !== 'accounts';
+        if (ordersPanel) ordersPanel.hidden = targetSubView !== 'orders';
+
+        if (targetSubView === 'orders') {
+            this._teardownVirtualScroll();
+            if (!ordersPanel) return;
+
+            let ordersView = ordersPanel.querySelector('finance-orders-view') || ordersPanel.firstElementChild;
+            if (!ordersView) {
+                ordersView = document.createElement('finance-orders-view');
+                if (this.startDate) ordersView.setAttribute('start-date', this.startDate);
+                if (this.endDate) ordersView.setAttribute('end-date', this.endDate);
+                ordersView.eurUsdRate = this.eurUsdRate;
+                ordersPanel.appendChild(ordersView);
+                this._ordersNeedsDateSync = false;
+            } else if (this._ordersNeedsDateSync) {
+                this._ordersNeedsDateSync = false;
+                if (typeof ordersView.setDateRange === 'function') {
+                    ordersView.setDateRange(this.startDate, this.endDate);
+                }
+            }
+
+            if (this._pendingOrdersSearch && typeof ordersView.applyExternalSearch === 'function') {
+                const pending = this._pendingOrdersSearch;
+                this._pendingOrdersSearch = null;
+                ordersView.applyExternalSearch(pending);
+            }
+            return;
+        }
+
+        if (this._accountsNeedsRefresh) {
+            this._accountsNeedsRefresh = false;
+            this.loadBalanceChart();
+            this.loadCashflowChart();
+            await this.loadTransactions();
+        } else if (this._isVirtualized) {
+            this._setupVirtualScroll();
+            this._updateVirtualWindow({ force: true });
+        }
+    }
+
+    applyExternalSearch(opts = {}) {
+        const { query = '', account = '', subview = '' } = opts;
+        if (normalizeFinanceSubView(subview) === 'orders') {
+            this._pendingOrdersSearch = opts;
+            this.loadSubView('orders');
+            return;
+        }
+        if (this._activeSubView !== 'accounts') {
+            this.loadSubView('accounts');
+        }
         const select = this.querySelector('#finance-account-select');
         const nextAccount = account ? String(account).trim() : '';
         if (select) {
@@ -302,6 +389,20 @@ export class FinanceView extends DataView {
     }
 
     onDateRangeChanged() {
+        const ordersPanel = this.querySelector('#finance-orders-panel');
+        const ordersView = ordersPanel ? (ordersPanel.querySelector('finance-orders-view') || ordersPanel.firstElementChild) : null;
+
+        if (this._activeSubView === 'orders') {
+            this._accountsNeedsRefresh = true;
+            if (ordersView && typeof ordersView.setDateRange === 'function') {
+                ordersView.setDateRange(this.startDate, this.endDate);
+            }
+            return;
+        }
+
+        if (ordersView) {
+            this._ordersNeedsDateSync = true;
+        }
         this.loadBalanceChart();
         this.loadCashflowChart();
         this.loadTransactions();
@@ -319,6 +420,12 @@ export class FinanceView extends DataView {
         if (this.eurUsdRate === parsed) return;
         this.eurUsdRate = parsed;
         writeStoredEurUsdRate(parsed);
+
+        const ordersPanel = this.querySelector('#finance-orders-panel');
+        const ordersView = ordersPanel ? (ordersPanel.querySelector('finance-orders-view') || ordersPanel.firstElementChild) : null;
+        if (ordersView && typeof ordersView.setEurUsdRate === 'function') {
+            ordersView.setEurUsdRate(parsed);
+        }
 
         this.updateSummaryDisplay();
         this.loadBalanceChart();

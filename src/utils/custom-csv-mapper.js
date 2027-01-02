@@ -492,6 +492,43 @@ export const CUSTOM_CSV_TABLES = [
             SOURCE_FIELD
         ]
     },
+    {
+        table: 'orders',
+        label: 'Finance — Shopping & Retail Orders',
+        group: 'Finance',
+        category: 'finance',
+        timeMode: 'timestamp',
+        overflowCol: null,
+        keywords: ['order id', 'product name', 'asin', 'sku', 'unit price', 'shipping charge', 'order date', 'ship date', 'marketplace', 'total owed'],
+        fields: [
+            { key: 'timestamp', label: 'Order Date / Timestamp', type: 'datetime', required: true, aliases: ['order date', 'date', 'datetime', 'timestamp', 'purchased at'] },
+            { key: '_time_of_day', label: 'Order Time (combines with Date)', type: 'time', aliases: ['time', 'heure'] },
+            { key: 'ship_timestamp', label: 'Ship / Fulfillment Date', type: 'datetime', aliases: ['ship date', 'fulfilled date', 'delivery date', 'ship_timestamp'] },
+            { key: 'product_name', label: 'Product / Item Name', type: 'text', required: true, aliases: ['product name', 'item', 'item name', 'title', 'product'] },
+            { key: 'order_id', label: 'Order ID', type: 'text', aliases: ['order id', 'order number', 'order #', 'order_id'] },
+            { key: 'item_id', label: 'Line Item ID', type: 'text', schemaOnly: true, aliases: ['item_id', 'item id', 'digital order item id'] },
+            { key: 'asin', label: 'ASIN / Product SKU', type: 'text', aliases: ['asin', 'sku', 'isbn'] },
+            { key: 'category', label: 'Department / Category', type: 'text', aliases: ['department', 'category', 'product category'] },
+            { key: 'quantity', label: 'Quantity', type: 'integer', aliases: ['quantity', 'original quantity', 'qty', 'quantity ordered'] },
+            { key: '_total_amount_major', label: 'Total Amount Charged', type: 'currency', aliases: ['total amount', 'total owed', 'item total', 'line total', 'order total'] },
+            { key: '_unit_price_major', label: 'Unit Price (pre-tax)', type: 'currency', aliases: ['unit price', 'item price', 'price'] },
+            { key: '_tax_major', label: 'Tax Amount', type: 'currency', aliases: ['tax', 'unit price tax', 'sales tax', 'item tax'] },
+            { key: '_shipping_major', label: 'Shipping Charge', type: 'currency', aliases: ['shipping charge', 'shipping', 'delivery fee'] },
+            { key: '_discount_major', label: 'Discount Amount', type: 'currency', aliases: ['total discounts', 'discount', 'discounts', 'promo'] },
+            { key: 'total_amount_cents', label: 'Total Amount (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['total_amount_cents'] },
+            { key: 'unit_price_cents', label: 'Unit Price (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['unit_price_cents'] },
+            { key: 'tax_cents', label: 'Tax (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['tax_cents'] },
+            { key: 'shipping_cents', label: 'Shipping (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['shipping_cents'] },
+            { key: 'discount_cents', label: 'Discount (integer minor units / cents)', type: 'integer', exactOnly: true, schemaOnly: true, aliases: ['discount_cents'] },
+            { key: 'currency', label: 'Currency (ISO 4217, e.g. USD, EUR)', type: 'text', aliases: ['currency', 'base currency code', 'devise', 'curr'] },
+            { key: 'website', label: 'Storefront / Website', type: 'text', aliases: ['website', 'marketplace', 'store', 'storefront', 'merchant'] },
+            { key: 'condition', label: 'Condition (New / Used)', type: 'text', aliases: ['product condition', 'condition'] },
+            { key: 'order_type', label: 'Order Type (retail / digital)', type: 'text', aliases: ['order type', 'order_type'] },
+            { key: 'status', label: 'Order Status', type: 'text', aliases: ['order status', 'status'] },
+            { key: 'note', label: 'Note', type: 'text', aliases: ['note', 'notes', 'memo', 'comments'] },
+            SOURCE_FIELD
+        ]
+    },
 
     // --- Location & Calendar ---
     {
@@ -665,6 +702,9 @@ const TABLE_NAME_ALIASES = {
     nutrition_serving: 'nutrition_servings',
     transaction: 'transactions',
     tx: 'transactions',
+    order: 'orders',
+    amazon: 'orders',
+    amazon_orders: 'orders',
     balance: 'balances',
     account_balance: 'balances',
     account_balances: 'balances',
@@ -1746,6 +1786,11 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         let signedAmountRaw = null;
         let invertedAmountRaw = null;
         let balanceMajorRaw = null;
+        let orderTotalMajorRaw = null;
+        let orderUnitPriceMajorRaw = null;
+        let orderTaxMajorRaw = null;
+        let orderShippingMajorRaw = null;
+        let orderDiscountMajorRaw = null;
         let fatPctVal = null;
         let durationMinutesHelper = null;
         let durationSecondsHelper = null;
@@ -1915,6 +1960,21 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                     continue;
                 case '_balance_major':
                     balanceMajorRaw = strVal;
+                    continue;
+                case '_total_amount_major':
+                    orderTotalMajorRaw = strVal;
+                    continue;
+                case '_unit_price_major':
+                    orderUnitPriceMajorRaw = strVal;
+                    continue;
+                case '_tax_major':
+                    orderTaxMajorRaw = strVal;
+                    continue;
+                case '_shipping_major':
+                    orderShippingMajorRaw = strVal;
+                    continue;
+                case '_discount_major':
+                    orderDiscountMajorRaw = strVal;
                     continue;
                 default:
                     break;
@@ -2156,6 +2216,55 @@ export function mapCustomCsvRows(rows, mappingConfig) {
         if (table === 'posts' && !out.text) {
             recordRowError(rowIdx, `Missing required post text${buildRowSnippet(row)}`);
             continue;
+        }
+
+        if (table === 'orders') {
+            if (!out.product_name) {
+                recordRowError(rowIdx, `Missing required product name${buildRowSnippet(row)}`);
+                continue;
+            }
+            const cur = String(out.currency || defaultCurrency).trim().toUpperCase() || 'USD';
+            out.currency = cur;
+            if (out.quantity !== undefined && out.quantity < 0) {
+                recordRowError(rowIdx, `Negative order quantity (${out.quantity})${buildRowSnippet(row)}`);
+                continue;
+            }
+            if (out.quantity === undefined) {
+                out.quantity = 1;
+            }
+            if (orderUnitPriceMajorRaw !== null && out.unit_price_cents === undefined) {
+                const c = parseMinorUnits(orderUnitPriceMajorRaw, cur);
+                if (c !== null) out.unit_price_cents = c;
+            }
+            if (orderTaxMajorRaw !== null && out.tax_cents === undefined) {
+                const c = parseMinorUnits(orderTaxMajorRaw, cur);
+                if (c !== null) out.tax_cents = c;
+            }
+            if (orderShippingMajorRaw !== null && out.shipping_cents === undefined) {
+                const c = parseMinorUnits(orderShippingMajorRaw, cur);
+                if (c !== null) out.shipping_cents = c;
+            }
+            if (orderDiscountMajorRaw !== null && out.discount_cents === undefined) {
+                const c = parseMinorUnits(orderDiscountMajorRaw, cur);
+                if (c !== null) out.discount_cents = c > 0 ? -c : c;
+            }
+            if (orderTotalMajorRaw !== null && out.total_amount_cents === undefined) {
+                const c = parseMinorUnits(orderTotalMajorRaw, cur);
+                if (c !== null) out.total_amount_cents = c;
+            }
+            if (out.total_amount_cents === undefined && out.unit_price_cents !== undefined) {
+                out.total_amount_cents =
+                    out.unit_price_cents * out.quantity +
+                    (out.tax_cents || 0) +
+                    (out.shipping_cents || 0) +
+                    (out.discount_cents || 0);
+            }
+            if (out.order_type) {
+                const ot = String(out.order_type).trim().toLowerCase();
+                out.order_type = ot === 'digital' ? 'digital' : 'retail';
+            } else {
+                out.order_type = 'retail';
+            }
         }
 
         if (hasExtra && meta.overflowCol) {

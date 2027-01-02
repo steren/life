@@ -61,7 +61,7 @@ Options:
 - `--location <name>`: Property or service address for energy & water imports (`electricity_hourly`, `gas_daily`, `water_daily`; embedded file locations automatically reuse a uniquely prefix-matched existing database location, and otherwise prompt interactively or require `--location`).
 - `--lat <deg>` / `--lng <deg>` (alias `--lon`): Default decimal-degree coordinates (`-90..90`, `-180..180`) for spatial `--table` imports (`dives`, `visits`, `location`) when rows omit `lat`/`lng` columns.
 - `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
-- `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
+- `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `amazon`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
 - `--skip-errors`: Import valid rows and skip invalid rows when a file has row-level errors (by default, files with any row error are rejected atomically with `0` rows written).
 - `--backup`: Write `<db_path>.bak` before modifying an existing database.

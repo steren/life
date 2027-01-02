@@ -5,6 +5,7 @@ import { TeslaImporter } from '../importers/energy/tesla.js';
 import { SfcuImporter } from '../importers/finance/sfcu.js';
 import { AmexImporter } from '../importers/finance/amex.js';
 import { SgImporter } from '../importers/finance/sg.js';
+import { AmazonImporter } from '../importers/finance/amazon.js';
 import { WithingsImporter } from '../importers/health/withings.js';
 import { CronometerImporter } from '../importers/health/cronometer.js';
 import { GoogleTimelineImporter } from '../importers/location/google-timeline.js';
@@ -25,7 +26,7 @@ const INSTANT_UNIQUE_TABLES = [
     'activities', 'balances'
 ];
 const COMPLEX_KEY_TABLES = [
-    'transactions', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
+    'transactions', 'orders', 'dives', 'nutrition_servings', 'music', 'calendar_events', 'posts'
 ];
 
 function parseSourceTokens(sourceStr) {
@@ -73,8 +74,8 @@ function peekTrimmedPrefix(str, maxLen = 24) {
 export class DataImporter {
 
     static importers = [
-        PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, SgImporter, WithingsImporter,
-        CronometerImporter, GoogleTimelineImporter, FlumeImporter,
+        PgeImporter, TeslaImporter, SfcuImporter, AmexImporter, SgImporter, AmazonImporter,
+        WithingsImporter, CronometerImporter, GoogleTimelineImporter, FlumeImporter,
         SpotifyImporter, GoogleCalendarImporter, TwitterImporter
     ];
 
@@ -89,7 +90,9 @@ export class DataImporter {
             societe_generale: 'sg',
             'societe-generale': 'sg',
             'société_générale': 'sg',
-            'société-générale': 'sg'
+            'société-générale': 'sg',
+            amazon_orders: 'amazon',
+            'amazon-orders': 'amazon'
         };
         const targetSource = aliases[normalized] || normalized;
         return this.importers.find(i => i.source === targetSource) || null;
@@ -1250,7 +1253,7 @@ export class DataImporter {
                             const dateHint = data.date || (typeof data.timestamp === 'number' && !Number.isNaN(data.timestamp)
                                 ? new Date(data.timestamp).toISOString().slice(0, 10)
                                 : '');
-                            const nameHint = data.description || data.spot || data.title || data.food_name || data.track_name || data.account || '';
+                            const nameHint = data.description || data.product_name || data.spot || data.title || data.food_name || data.track_name || data.account || '';
                             const ctxParts = [table, dateHint, nameHint ? String(nameHint).slice(0, 36) : ''].filter(Boolean);
                             errorDetails.push(`${ctxParts.join(' · ')}: ${err && err.message ? err.message : String(err)}`);
                         }
@@ -2169,6 +2172,7 @@ export class DataImporter {
 
     static isStrictUniqueComplexRow(table, data) {
         if (table === 'transactions') return Boolean(data.transaction_id);
+        if (table === 'orders') return Boolean(data.item_id);
         if (table === 'dives') return data.dive_number !== null && data.dive_number !== undefined;
         if (table === 'posts') return Boolean(data.post_id);
         if (table === 'calendar_events') return Boolean(data.uid);
@@ -2282,6 +2286,8 @@ export class DataImporter {
         let selectCols = 'id, timestamp, source, note';
         if (table === 'transactions') {
             selectCols = 'id, timestamp, account, transaction_id, description, amount_cents, source, note';
+        } else if (table === 'orders') {
+            selectCols = 'id, timestamp, order_id, item_id, asin, product_name, quantity, total_amount_cents, source, note';
         } else if (table === 'nutrition_servings') {
             selectCols = 'id, timestamp, food_name, source, note';
         } else if (table === 'music') {
@@ -2322,6 +2328,7 @@ export class DataImporter {
                     return true;
                 }
                 if (table === 'transactions' && !data.transaction_id) return true;
+                if (table === 'orders' && !data.item_id) return true;
                 if (table === 'dives' && (data.dive_number === null || data.dive_number === undefined)) return true;
                 if (table === 'posts' && !data.post_id) return true;
                 return false;
@@ -2336,6 +2343,11 @@ export class DataImporter {
                 return `txid|${data.account ?? ''}|${data.transaction_id}|${src}`;
             }
             return `pos|${data.account ?? ''}|${data.timestamp}|${data.description ?? ''}|${data.amount_cents}|${src}`;
+        } else if (table === 'orders') {
+            if (data.item_id) {
+                return `itemid|${data.item_id}|${src}`;
+            }
+            return `pos|${data.order_id ?? ''}|${data.timestamp}|${data.asin ?? ''}|${data.product_name ?? ''}|${data.quantity ?? 1}|${data.total_amount_cents ?? 0}|${src}`;
         } else if (table === 'nutrition_servings') {
             return `${data.timestamp}|${data.food_name ?? ''}|${src}`;
         } else if (table === 'music') {
@@ -2370,6 +2382,26 @@ export class DataImporter {
                 result = execQuery(
                     "SELECT id, note, source FROM transactions WHERE IFNULL(account, '') = ? AND timestamp = ? AND description IS ? AND amount_cents = ? AND IFNULL(source, '') = ? ORDER BY id",
                     [data.account ?? '', data.timestamp, data.description ?? null, data.amount_cents, src]
+                );
+            }
+        } else if (table === 'orders') {
+            if (data.item_id) {
+                result = execQuery(
+                    "SELECT id, note, source FROM orders WHERE item_id = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [data.item_id, src]
+                );
+            } else {
+                result = execQuery(
+                    "SELECT id, note, source FROM orders WHERE IFNULL(order_id, '') = ? AND timestamp = ? AND IFNULL(asin, '') = ? AND product_name IS ? AND COALESCE(quantity, 1) = ? AND COALESCE(total_amount_cents, 0) = ? AND IFNULL(source, '') = ? ORDER BY id",
+                    [
+                        data.order_id ?? '',
+                        data.timestamp,
+                        data.asin ?? '',
+                        data.product_name ?? null,
+                        data.quantity ?? 1,
+                        data.total_amount_cents ?? 0,
+                        src
+                    ]
                 );
             }
         } else if (table === 'nutrition_servings') {
@@ -2722,6 +2754,33 @@ export class DataImporter {
                     data.category || null,
                     data.status || null,
                     data.transaction_id || null,
+                    batchId,
+                    data.source,
+                    data.note || null
+                ]
+            );
+        } else if (table === 'orders') {
+            execRun(
+                'INSERT INTO orders (timestamp, ship_timestamp, order_id, item_id, product_name, asin, category, quantity, unit_price_cents, tax_cents, shipping_cents, discount_cents, total_amount_cents, currency, website, condition, order_type, status, import_batch_id, source, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                [
+                    data.timestamp,
+                    data.ship_timestamp ?? null,
+                    data.order_id || null,
+                    data.item_id || null,
+                    data.product_name,
+                    data.asin || null,
+                    data.category || null,
+                    data.quantity ?? 1,
+                    data.unit_price_cents ?? null,
+                    data.tax_cents ?? null,
+                    data.shipping_cents ?? null,
+                    data.discount_cents ?? null,
+                    data.total_amount_cents ?? 0,
+                    data.currency || 'USD',
+                    data.website || null,
+                    data.condition || null,
+                    data.order_type || 'retail',
+                    data.status || null,
                     batchId,
                     data.source,
                     data.note || null
@@ -3084,6 +3143,8 @@ function applyDemoNotes(table, data) {
             data.note = "Extra strong espresso shot today.";
         } else if (table === 'dives' && day === 18 && month === 7) {
             data.note = "Amazing dive! Saw a turtle and several reef sharks.";
+        } else if (table === 'orders' && day === 14 && month === 5) {
+            data.note = "Gear for the summer diving trip.";
         }
     }
 }

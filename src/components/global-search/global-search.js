@@ -99,7 +99,7 @@ export class GlobalSearch extends HTMLElement {
                         <input type="search"
                             id="global-search-input"
                             class="search-dialog-input"
-                            placeholder="Search places, events, transactions, dives, food, music, posts, notes…"
+                            placeholder="Search places, events, transactions, orders, dives, food, music, posts, notes…"
                             aria-label="Search archive"
                             autocomplete="off"
                             spellcheck="false">
@@ -349,6 +349,11 @@ export class GlobalSearch extends HTMLElement {
             const actions = [];
             if (item.targetView === 'finance') {
                 actions.push(`<button type="button" class="search-action-pill is-primary" data-result-action="finance">Finance</button>`);
+                if (item.date) {
+                    actions.push(`<button type="button" class="search-action-pill" data-result-action="timeline">Timeline</button>`);
+                }
+            } else if (item.targetView === 'finance/orders') {
+                actions.push(`<button type="button" class="search-action-pill is-primary" data-result-action="finance/orders">Orders</button>`);
                 if (item.date) {
                     actions.push(`<button type="button" class="search-action-pill" data-result-action="timeline">Timeline</button>`);
                 }

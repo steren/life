@@ -1242,7 +1242,7 @@ Import Options:
   --lat <deg>           Default latitude (-90..90) for spatial --table imports (dives, visits, location)
   --lng <deg>           Default longitude (-180..180, alias --lon) for spatial --table imports
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
-  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
+  --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, amazon, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
   --skip-errors         Import valid rows and skip invalid rows when a file contains row errors
   --no-resolve-links    Skip resolving remaining t.co short links over HTTP during Twitter imports

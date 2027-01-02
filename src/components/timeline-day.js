@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import { getChartColor, getThemeColor, ChartColors } from '../utils/style.js';
+import { minorUnitsToMajor } from '../utils/currency.js';
 import { parseLocalDate } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
@@ -81,6 +82,7 @@ export class TimelineDay extends HTMLElement {
         const nutritionEvents = events.filter(e => e.type === 'nutrition');
         const musicEvents = events.filter(e => e.type === 'music');
         const diveEvents = events.filter(e => e.type === 'dive');
+        const orderEvents = events.filter(e => e.type === 'order');
         const postEvents = mergeNoteTweetDuplicates(events.filter(e => e.type === 'post'));
         const calendarEvents = events.filter(e => e.type === 'calendar');
 
@@ -517,6 +519,85 @@ export class TimelineDay extends HTMLElement {
             });
         });
 
+        // Orders (Amazon & retail/digital purchases)
+        if (orderEvents.length > 0) {
+            const orderedItems = orderEvents.toSorted((a, b) => a.timestamp - b.timestamp);
+            const formatMoney = (cents, curCode) => {
+                const cur = (curCode || 'USD').toUpperCase();
+                const major = minorUnitsToMajor(Number(cents || 0), cur);
+                try {
+                    return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur }).format(major);
+                } catch {
+                    return `${major.toFixed(2)} ${cur}`;
+                }
+            };
+            const shortenTitle = (str, maxLen = 52) => {
+                const clean = String(str || 'Order Item').trim().replace(/\s+/g, ' ');
+                if (clean.length <= maxLen) return clean;
+                return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+            };
+
+            const totalsByCur = new Map();
+            const orderIds = new Set();
+            const websites = new Set();
+            for (let i = 0; i < orderedItems.length; i++) {
+                const item = orderedItems[i];
+                const cur = (item.currency || 'USD').toUpperCase();
+                totalsByCur.set(cur, (totalsByCur.get(cur) || 0) + Number(item.total_amount_cents || 0));
+                orderIds.add(item.order_id || `item-${i}`);
+                if (item.website) websites.add(item.website);
+            }
+
+            const totalLabel = Array.from(totalsByCur.keys())
+                .sort((a, b) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)))
+                .map(cur => formatMoney(totalsByCur.get(cur), cur))
+                .join(' + ');
+
+            let summaryValue;
+            if (orderedItems.length === 1) {
+                const first = orderedItems[0];
+                const qtySuffix = first.quantity > 1 ? ` ×${first.quantity}` : '';
+                summaryValue = `${shortenTitle(first.product_name, 54)}${qtySuffix}`;
+            } else if (orderedItems.length === 2) {
+                summaryValue = `${shortenTitle(orderedItems[0].product_name, 30)} · ${shortenTitle(orderedItems[1].product_name, 30)}`;
+            } else {
+                summaryValue = `${shortenTitle(orderedItems[0].product_name, 40)} +${orderedItems.length - 1} more`;
+            }
+
+            const subParts = [];
+            if (websites.size === 1) {
+                subParts.push(Array.from(websites)[0]);
+            } else if (orderIds.size > 1) {
+                subParts.push(`${orderIds.size} orders`);
+            }
+            if (totalLabel) {
+                subParts.push(totalLabel);
+            }
+
+            const autoOpenOrders = searchTokens.length > 0 && orderedItems.some(o =>
+                matchesSearchTokens([o.product_name, o.order_id, o.asin, o.category, o.website, o.note], searchTokens)
+            );
+
+            stats.push({
+                icon: 'order',
+                label: orderIds.size === 1 ? 'Order' : 'Orders',
+                value: summaryValue,
+                sub: subParts.length > 0 ? subParts.join(' · ') : null,
+                linkId: `orders-toggle-${date}`,
+                expandHtml: `<div class="stat-details-collapsible" id="orders-toggle-${date}"${autoOpenOrders ? '' : ' hidden'}>
+                    <ul class="nutrition-foods">
+                        ${orderedItems.map(o => {
+                            const qtyText = o.quantity > 1 ? ` ×${o.quantity}` : '';
+                            const itemMoney = formatMoney(o.total_amount_cents, o.currency);
+                            const meta = [o.website, o.category, itemMoney].filter(Boolean).join(' · ');
+                            const noteHtml = o.note ? ` — <span class="timeline-inline-note">${hl(o.note)}</span>` : '';
+                            return `<li><strong>${hl(o.product_name || 'Order Item')}</strong>${escapeHtml(qtyText)} (${hl(meta)})${noteHtml}</li>`;
+                        }).join('')}
+                    </ul>
+                </div>`
+            });
+        }
+
         // Social Posts (rendered as dedicated tweet cards below summary stats)
         const fallbackTweetHandle = inferAuthorHandleFromPosts(postEvents);
         const tweetsHtml = postEvents.length > 0 ? `
@@ -556,6 +637,7 @@ export class TimelineDay extends HTMLElement {
             }
         });
         calendarEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Calendar', note: `${e.title}: ${e.note}` }); });
+        orderEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Order', note: `${e.product_name ? e.product_name + ': ' : ''}${e.note}` }); });
         postEvents.forEach(e => { if (e.note) dailyNotesList.push({ type: 'Post', note: e.note }); });
         diveEvents.forEach(e => {
             if (e.note) {
