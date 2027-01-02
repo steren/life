@@ -104,7 +104,8 @@ export class EnergyView extends DataView {
             endDate,
             'electricity_hourly',
             'sum',
-            'kWh'
+            'kWh',
+            { showZeroLine: true }
         );
 
         await this.renderDailyCostChart(startDate, endDate, hourlyData, location);
@@ -167,7 +168,7 @@ export class EnergyView extends DataView {
         });
     }
 
-    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '', aggregation = 'avg', unit = '') {
+    async renderMultiLineChart(chartId, data, datasetsConfig, startDate, endDate, tableName = '', aggregation = 'avg', unit = '', extraOptions = {}) {
         const chartCard = this.querySelector(`chart-card[chart-id="${chartId}"]`);
         if (!chartCard) return;
 
@@ -185,7 +186,8 @@ export class EnergyView extends DataView {
             interval,
             aggregation,
             startDate,
-            endDate
+            endDate,
+            ...extraOptions
         });
     }
 

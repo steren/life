@@ -51,6 +51,7 @@
     --chart-orange: #b4764f;
     --chart-red: #a85d57;
     --chart-magenta: #7d719b;
+    --chart-zero-line: #3b4c52;
 
     /* Sleep hypnogram stages (Awake, REM, Light, Deep) */
     --sleep-awake: #9d9994;
@@ -150,6 +151,7 @@
         --chart-orange: #ce9670;
         --chart-red: #c98682;
         --chart-magenta: #afa3c9;
+        --chart-zero-line: #c2d0d6;
 
         --sleep-awake: #9da6ab;
         --sleep-rem: #9dc0ff;

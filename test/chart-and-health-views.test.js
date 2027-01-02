@@ -72,6 +72,7 @@ const dataRepository = await import('../src/services/data-repository.js');
 const { ChartCard, formatYAxisTick } = await import('../src/components/chart-card/chart-card.js');
 const { HealthHeartView } = await import('../src/views/health/heart-view.js');
 const { HealthBodyView } = await import('../src/views/health/body-view.js');
+const { EnergyView } = await import('../src/views/energy-view.js');
 
 describe('ChartCard y-axis decimal formatting, inline 7d tooltips, and Height carry-forward', () => {
     it('strips IEEE-754 float noise and forces consistent decimals across y-axis ticks', () => {
@@ -247,5 +248,118 @@ describe('ChartCard y-axis decimal formatting, inline 7d tooltips, and Height ca
         assert.ok(!heartView.innerHTML.includes('ECG Recordings'), 'ECG Recordings list heading must be removed');
         assert.ok(!heartView.innerHTML.includes('ecg-list'), '#ecg-list must not be rendered');
         assert.ok(heartView.innerHTML.includes('ecg-intervals-chart'), 'ECG Intervals chart should still render');
+    });
+
+    it('renders a high-contrast 2px zero line on Electricity: Grid Flow and preserves it across theme updates', async () => {
+        const prevGetComputedStyle = globalThis.getComputedStyle;
+        let palette = {
+            '--text-color': '#1f2e33',
+            '--text-muted': '#5c6c72',
+            '--border-color': '#dbcec1',
+            '--chart-zero-line': '#3b4c52',
+            '--card-bg': '#ffffff',
+            '--chart-orange': '#b4764f'
+        };
+        globalThis.getComputedStyle = () => ({
+            getPropertyValue: (prop) => palette[prop] || ''
+        });
+
+        try {
+            const card = new ChartCard();
+            card.setAttribute('show-zero-line', '');
+            card.setTimeSeriesData(
+                [
+                    { timestamp: new Date('2026-08-24T12:00:00').getTime(), net_grid_kwh: -8.5 },
+                    { timestamp: new Date('2026-08-25T12:00:00').getTime(), net_grid_kwh: 6.2 }
+                ],
+                {
+                    series: [{ label: 'Net Grid (Import-Export)', key: 'net_grid_kwh', color: '--chart-orange' }],
+                    startDate: '2026-08-24',
+                    endDate: '2026-08-25',
+                    unit: 'kWh'
+                }
+            );
+
+            const yOpts = card.chartInstance.options.scales.y;
+            assert.strictEqual(yOpts.beginAtZero, true);
+            assert.strictEqual(yOpts.grid.color({ tick: { value: 0 } }), '#3b4c52');
+            assert.strictEqual(yOpts.grid.color({ tick: { value: -10 } }), '#dbcec1');
+            assert.strictEqual(yOpts.grid.lineWidth({ tick: { value: 0 } }), 2);
+            assert.strictEqual(yOpts.grid.lineWidth({ tick: { value: 10 } }), 1);
+            assert.strictEqual(yOpts.ticks.color({ tick: { value: 0 } }), '#1f2e33');
+            assert.strictEqual(yOpts.ticks.color({ tick: { value: 10 } }), '#5c6c72');
+            assert.deepStrictEqual(yOpts.ticks.font({ tick: { value: 0 } }), { weight: '600' });
+
+            // Verify zeroLine plugin draws a crisp 2px horizontal line across chartArea
+            const zeroPlugin = card.chartInstance.config.plugins.find(p => p.id === 'zeroLine');
+            assert.ok(zeroPlugin, 'zeroLine plugin must be registered');
+            const drawnCalls = [];
+            const mockCtx = {
+                lineWidth: 0,
+                strokeStyle: '',
+                save() { drawnCalls.push(['save']); },
+                beginPath() { drawnCalls.push(['beginPath']); },
+                moveTo(x, y) { drawnCalls.push(['moveTo', x, y]); },
+                lineTo(x, y) { drawnCalls.push(['lineTo', x, y]); },
+                stroke() { drawnCalls.push(['stroke', this.lineWidth, this.strokeStyle]); },
+                restore() { drawnCalls.push(['restore']); }
+            };
+            zeroPlugin.beforeDatasetsDraw({
+                ctx: mockCtx,
+                chartArea: { left: 48, right: 620, top: 16, bottom: 240 },
+                scales: {
+                    y: {
+                        min: -10,
+                        max: 10,
+                        getPixelForValue: (v) => (v === 0 ? 128.4 : 0)
+                    }
+                }
+            });
+            assert.deepStrictEqual(drawnCalls, [
+                ['save'],
+                ['beginPath'],
+                ['moveTo', 48, 128],
+                ['lineTo', 620, 128],
+                ['stroke', 2, '#3b4c52'],
+                ['restore']
+            ]);
+
+            // Simulate dark-mode switch via updateTheme()
+            palette = {
+                '--text-color': '#e9eef0',
+                '--text-muted': '#9fb0b6',
+                '--border-color': '#35434a',
+                '--chart-zero-line': '#c2d0d6',
+                '--card-bg': '#212a2e',
+                '--chart-orange': '#ce9670'
+            };
+            card.updateTheme();
+            assert.strictEqual(card.chartInstance.options.scales.y.grid.color({ tick: { value: 0 } }), '#c2d0d6');
+            assert.strictEqual(card.chartInstance.options.scales.y.grid.color({ tick: { value: 10 } }), '#35434a');
+            assert.strictEqual(card.chartInstance.options.scales.y.grid.lineWidth({ tick: { value: 0 } }), 2);
+
+            // Verify EnergyView enables showZeroLine specifically on grid-flow-chart
+            await dbService.connectBytes(null);
+            const captured = new Map();
+            const energyView = new EnergyView();
+            energyView.startDate = '2026-08-24';
+            energyView.endDate = '2026-08-25';
+            energyView.querySelector = (sel) => {
+                const match = sel.match(/chart-id="([^"]+)"/);
+                if (!match) return null;
+                const id = match[1];
+                return {
+                    setDateRange() {},
+                    setTimeSeriesData(data, cfg) {
+                        captured.set(id, { data, cfg });
+                    }
+                };
+            };
+            await energyView.loadData();
+            assert.strictEqual(captured.get('grid-flow-chart')?.cfg.showZeroLine, true);
+            assert.strictEqual(Boolean(captured.get('solar-chart')?.cfg.showZeroLine), false);
+        } finally {
+            globalThis.getComputedStyle = prevGetComputedStyle;
+        }
     });
 });

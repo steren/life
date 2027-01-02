@@ -109,13 +109,14 @@ export class ChartCard extends HTMLElement {
         this._yMin = null;
         this._yMax = null;
         this._yGrace = null;
+        this._showZeroLine = false;
         this._seriesMeta = null;
         this._highlightedIndex = -1;
         this._lastEmittedHoverTs = undefined;
     }
 
     static get observedAttributes() {
-        return ['y-min', 'y-max', 'y-grace', 'start-date', 'end-date'];
+        return ['y-min', 'y-max', 'y-grace', 'start-date', 'end-date', 'show-zero-line'];
     }
 
     attributeChangedCallback(name, oldValue, newValue) {
@@ -135,6 +136,13 @@ export class ChartCard extends HTMLElement {
                 break;
             case 'end-date':
                 this.endDate = newValue;
+                break;
+            case 'show-zero-line':
+                this._showZeroLine = newValue !== null && newValue !== 'false';
+                if (this.chartInstance) {
+                    this.updateTheme();
+                    this._updateChartYAxis();
+                }
                 break;
         }
     }
@@ -162,7 +170,7 @@ export class ChartCard extends HTMLElement {
         this.chartInstance.options.scales.y.min = this._yMin;
         this.chartInstance.options.scales.y.max = this._yMax;
         this.chartInstance.options.scales.y.grace = this._yGrace;
-        this.chartInstance.options.scales.y.beginAtZero = false; // Ensure this is set
+        this.chartInstance.options.scales.y.beginAtZero = Boolean(this._showZeroLine);
         this.chartInstance.update();
     }
 
@@ -260,12 +268,17 @@ export class ChartCard extends HTMLElement {
             fill = false,
             stacked = false,
             carryForward = false,
+            showZeroLine,
             showLegend,
             unit = '',
             unitPrefix = '',
             yTickFormatter = null,
             valueFormatter = null
         } = config;
+
+        this._showZeroLine = Boolean(
+            showZeroLine ?? (this.hasAttribute('show-zero-line') && this.getAttribute('show-zero-line') !== 'false')
+        );
 
         // Reset timestamps & notes map (populated per time bucket below)
         this.timestamps = [];
@@ -593,6 +606,31 @@ export class ChartCard extends HTMLElement {
             datasets.push(avgDataset);
         });
 
+        // Define prominent y = 0 reference line plugin for signed charts (e.g. Electricity: Grid Flow)
+        const zeroLinePlugin = {
+            id: 'zeroLine',
+            beforeDatasetsDraw: (chart) => {
+                if (!this._showZeroLine) return;
+                const yScale = chart.scales?.y;
+                const area = chart.chartArea;
+                if (!yScale || !area) return;
+                if (0 < yScale.min || 0 > yScale.max) return;
+                const rawY = yScale.getPixelForValue(0);
+                if (!Number.isFinite(rawY)) return;
+                const yZero = Math.round(rawY);
+
+                const ctx = chart.ctx;
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(area.left, yZero);
+                ctx.lineTo(area.right, yZero);
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = this._themeColors.zeroLineColor;
+                ctx.stroke();
+                ctx.restore();
+            }
+        };
+
         // Define vertical line plugin
         const verticalLinePlugin = {
             id: 'verticalLine',
@@ -783,16 +821,14 @@ export class ChartCard extends HTMLElement {
                 scales: {
                     y: {
                         stacked: stacked,
-                        beginAtZero: false,
+                        beginAtZero: this._showZeroLine,
                         min: this.yMin,
                         max: this.yMax,
                         grace: this.yGrace,
-                        grid: {
-                            color: this._themeColors.borderColor
-                        },
+                        grid: this._buildYGridConfig(),
                         ticks: {
                             display: true,
-                            color: this._themeColors.textSecondary,
+                            ...this._buildYTickStyle(),
                             callback: typeof yTickFormatter === 'function'
                                 ? yTickFormatter
                                 : (val, _index, ticks) => formatYAxisTick(val, ticks, { unit, unitPrefix })
@@ -820,7 +856,7 @@ export class ChartCard extends HTMLElement {
                     }
                 }
             },
-            plugins: [verticalLinePlugin, syncPlugin]
+            plugins: [zeroLinePlugin, verticalLinePlugin, syncPlugin]
         });
 
         // Also update internal state if needed
@@ -854,6 +890,43 @@ export class ChartCard extends HTMLElement {
         return resolved;
     }
 
+    _isZeroTick(ctx) {
+        const val = ctx?.tick?.value;
+        return val !== undefined && val !== null && cleanTickNumber(val) === 0;
+    }
+
+    _buildYGridConfig() {
+        if (!this._showZeroLine) {
+            return {
+                color: this._themeColors.borderColor,
+                lineWidth: 1
+            };
+        }
+        return {
+            color: (ctx) => this._isZeroTick(ctx)
+                ? this._themeColors.zeroLineColor
+                : this._themeColors.borderColor,
+            lineWidth: (ctx) => this._isZeroTick(ctx) ? 2 : 1
+        };
+    }
+
+    _buildYTickStyle() {
+        if (!this._showZeroLine) {
+            return {
+                color: this._themeColors.textSecondary,
+                font: {}
+            };
+        }
+        return {
+            color: (ctx) => this._isZeroTick(ctx)
+                ? this._themeColors.textPrimary
+                : this._themeColors.textSecondary,
+            font: (ctx) => this._isZeroTick(ctx)
+                ? { weight: '600' }
+                : {}
+        };
+    }
+
     _updateThemeColors() {
         const rootEl = document.body || document.documentElement;
         const style = typeof getComputedStyle === 'function' && rootEl ? getComputedStyle(rootEl) : null;
@@ -863,6 +936,7 @@ export class ChartCard extends HTMLElement {
         const textColor = read('--text-color');
         const textMuted = read('--text-muted') || textColor;
         const borderColor = read('--border-color');
+        const zeroLineColor = read('--chart-zero-line') || textMuted || borderColor;
         const cardBg = read('--card-bg');
         const noteColor = read('--note-color');
         const noteInlineColor = read('--note-inline-color');
@@ -871,6 +945,7 @@ export class ChartCard extends HTMLElement {
             textPrimary: textColor,
             textSecondary: textMuted,
             borderColor: borderColor,
+            zeroLineColor: zeroLineColor,
             cardBg: cardBg,
             noteColor: noteColor,
             noteInlineColor: noteInlineColor
@@ -890,8 +965,15 @@ export class ChartCard extends HTMLElement {
 
         // Update scales
         if (options.scales.x && options.scales.x.ticks) options.scales.x.ticks.color = this._themeColors.textSecondary;
-        if (options.scales.y && options.scales.y.grid) options.scales.y.grid.color = this._themeColors.borderColor;
-        if (options.scales.y && options.scales.y.ticks) options.scales.y.ticks.color = this._themeColors.textSecondary;
+        if (options.scales.y) {
+            options.scales.y.grid = {
+                ...(options.scales.y.grid || {}),
+                ...this._buildYGridConfig()
+            };
+            if (options.scales.y.ticks) {
+                Object.assign(options.scales.y.ticks, this._buildYTickStyle());
+            }
+        }
 
         // Update legend
         if (options.plugins.legend && options.plugins.legend.labels) options.plugins.legend.labels.color = this._themeColors.textPrimary;
