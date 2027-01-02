@@ -106,7 +106,7 @@ The application and `life.js` CLI support importing data from CSV, JSON, ICS, JS
 ### Twitter / X
 *   **File Type**: JavaScript (`tweets.js`, `tweets-part*.js`, `note-tweet.js` starting with `window.YTD.`) or JSON
 *   **Detection**: Items holding `full_text` + `created_at` or `noteTweet.core.text` + `noteTweet.createdAt`.
-*   **Data Processed**: Imports into `posts` (`timestamp`, `text`, `post_id`, `likes`, `reposts`, `reply_to`, `lang`), expanding shortened `t.co` links from `entities.urls` / `media` into their full destination URLs and unescaping HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`).
+*   **Data Processed**: Imports into `posts` (`timestamp`, `text`, `post_id`, `likes`, `reposts`, `reply_to`, `lang`), expanding shortened `t.co` links from `entities.urls` / `media` / `noteTweet.core.urls` into their full destination URLs, automatically resolving any remaining `t.co` links over HTTP during `life.js` CLI imports (pass `--no-resolve-links` to skip network lookups), and unescaping HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`).
 
 ## Calendar
 

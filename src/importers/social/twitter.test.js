@@ -3,7 +3,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { TwitterImporter } from './twitter.js';
+import { TwitterImporter, resolveTcoUrl, resolveTcoLinksInPosts } from './twitter.js';
+import { DataImporter } from '../../services/data-importer.js';
 
 const samplePath = path.resolve(import.meta.dirname, '../../../data-samples/social/twitter/tweets.js');
 const sampleContent = fs.readFileSync(samplePath, 'utf-8');
@@ -81,4 +82,152 @@ test('mapRow expands shortened t.co URLs, decodes HTML entities, and imports not
     const mappedNote = TwitterImporter.mapRow(TwitterImporter.extractItems(noteArchive)[0]);
     assert.strictEqual(mappedNote.post_id, 'nt-42');
     assert.strictEqual(mappedNote.text, 'Long note: https://example.org/deep-dive & https://example.org/camel-case');
+});
+
+test('resolveTcoUrl resolves 3xx Location headers, chained t.co hops, and HTML meta-refresh fallbacks', async () => {
+    const calls = [];
+    const mockFetch = async (url, init = {}) => {
+        calls.push({ url, method: init.method, redirect: init.redirect });
+        if (url === 'https://t.co/direct' && init.method === 'HEAD') {
+            return {
+                status: 301,
+                headers: new Headers({ location: 'https://example.com/article?a=1&b=2' })
+            };
+        }
+        if (url === 'https://t.co/hop1' && init.method === 'HEAD') {
+            return {
+                status: 302,
+                headers: new Headers({ location: 'https://t.co/hop2' })
+            };
+        }
+        if (url === 'https://t.co/hop2' && init.method === 'HEAD') {
+            return {
+                status: 301,
+                headers: new Headers({ location: 'https://example.org/final' })
+            };
+        }
+        if (url === 'https://t.co/metaRefresh') {
+            if (init.method === 'HEAD') {
+                return { status: 200, headers: new Headers() };
+            }
+            return {
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/html' }),
+                text: async () => '<head><noscript><META http-equiv="refresh" content="0;URL=https://example.net/page?x=1&amp;y=2"></noscript></head>'
+            };
+        }
+        if (url === 'https://t.co/jsReplace') {
+            if (init.method === 'HEAD') {
+                return { status: 405, headers: new Headers() };
+            }
+            return {
+                status: 200,
+                headers: new Headers({ 'content-type': 'text/html' }),
+                text: async () => '<script>window.opener=null;location.replace("https:\\/\\/example.dev\\/app")</script>'
+            };
+        }
+        if (url === 'https://t.co/dead') {
+            return { status: 404, headers: new Headers() };
+        }
+        throw new Error('network error');
+    };
+
+    assert.strictEqual(
+        await resolveTcoUrl('https://t.co/direct', { fetchImpl: mockFetch }),
+        'https://example.com/article?a=1&b=2'
+    );
+    assert.strictEqual(
+        await resolveTcoUrl('https://t.co/hop1', { fetchImpl: mockFetch }),
+        'https://example.org/final'
+    );
+    assert.strictEqual(
+        await resolveTcoUrl('https://t.co/metaRefresh', { fetchImpl: mockFetch }),
+        'https://example.net/page?x=1&y=2'
+    );
+    assert.strictEqual(
+        await resolveTcoUrl('https://t.co/jsReplace', { fetchImpl: mockFetch }),
+        'https://example.dev/app'
+    );
+    assert.strictEqual(await resolveTcoUrl('https://t.co/dead', { fetchImpl: mockFetch }), null);
+    assert.strictEqual(await resolveTcoUrl('https://t.co/offline', { fetchImpl: mockFetch }), null);
+    assert.strictEqual(await resolveTcoUrl('https://example.com/not-tco', { fetchImpl: mockFetch }), null);
+    assert.ok(calls.every(c => c.redirect === 'manual'));
+});
+
+test('TwitterImporter.postProcess resolves remaining t.co links via DataImporter.parseAndMap with caching and opt-out', async () => {
+    const notePayload = `window.YTD.note_tweet.part0 = ${JSON.stringify([
+        {
+            noteTweet: {
+                noteTweetId: 'nt-100',
+                createdAt: '2026-11-30T04:30:13.000Z',
+                core: {
+                    text: 'Ported Inkscape https://t.co/abc and also https://t.co/abc123 and broken https://t.co/broken',
+                    urls: []
+                }
+            }
+        },
+        {
+            noteTweet: {
+                noteTweetId: 'nt-101',
+                createdAt: '2026-11-30T05:00:00.000Z',
+                core: {
+                    text: 'Same link again: https://t.co/abc',
+                    urls: []
+                }
+            }
+        }
+    ])}`;
+
+    const fetchCounts = new Map();
+    const mockFetch = async (url) => {
+        fetchCounts.set(url, (fetchCounts.get(url) || 0) + 1);
+        if (url === 'https://t.co/abc') {
+            return { status: 301, headers: new Headers({ location: 'https://inkscape.example/wasm' }) };
+        }
+        if (url === 'https://t.co/abc123') {
+            return { status: 301, headers: new Headers({ location: 'https://blender.example/webgpu' }) };
+        }
+        return { status: 404, headers: new Headers() };
+    };
+
+    const sharedCache = new Map();
+    let reportedStats = null;
+    const parsed = await DataImporter.parseAndMap('note-tweet.js', notePayload, {
+        fetch: mockFetch,
+        tcoCache: sharedCache,
+        onTcoResolved: (stats) => { reportedStats = stats; }
+    });
+
+    assert.strictEqual(parsed.abortedResult, undefined);
+    const posts = parsed.itemsByTable.posts;
+    assert.strictEqual(posts.length, 2);
+    assert.strictEqual(
+        posts[0].text,
+        'Ported Inkscape https://inkscape.example/wasm and also https://blender.example/webgpu and broken https://t.co/broken'
+    );
+    assert.strictEqual(posts[1].text, 'Same link again: https://inkscape.example/wasm');
+    assert.deepStrictEqual(reportedStats, { total: 3, resolved: 2, failed: 1 });
+
+    // Deduplicated within batch: each unique URL fetched once
+    assert.strictEqual(fetchCounts.get('https://t.co/abc'), 1);
+    assert.strictEqual(fetchCounts.get('https://t.co/abc123'), 1);
+    assert.strictEqual(fetchCounts.get('https://t.co/broken'), 1);
+
+    // Reusing sharedCache avoids any additional network requests
+    const cachedPosts = [{ text: 'Cached: https://t.co/abc' }];
+    await resolveTcoLinksInPosts(cachedPosts, { fetch: mockFetch, tcoCache: sharedCache });
+    assert.strictEqual(cachedPosts[0].text, 'Cached: https://inkscape.example/wasm');
+    assert.strictEqual(fetchCounts.get('https://t.co/abc'), 1);
+
+    // Opt-out via resolveTcoLinks: false skips HTTP resolution entirely
+    let calledWhenDisabled = false;
+    const skipped = await DataImporter.parseAndMap('note-tweet.js', notePayload, {
+        resolveTcoLinks: false,
+        fetch: async () => {
+            calledWhenDisabled = true;
+            return { status: 301, headers: new Headers({ location: 'https://should-not-run.example' }) };
+        }
+    });
+    assert.strictEqual(calledWhenDisabled, false);
+    assert.match(skipped.itemsByTable.posts[0].text, /https:\/\/t\.co\/abc\b/);
 });

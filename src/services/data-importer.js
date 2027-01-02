@@ -366,7 +366,7 @@ export class DataImporter {
         }
 
         if (ImporterClass.postProcess) {
-            itemsByTable = ImporterClass.postProcess(itemsByTable, detectContext);
+            itemsByTable = await ImporterClass.postProcess(itemsByTable, detectContext, options);
         }
 
         const hasRemainingItems = Object.values(itemsByTable).some(list => Array.isArray(list) && list.length > 0);

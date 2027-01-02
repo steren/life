@@ -690,6 +690,7 @@ function parseImportCliArgs(rawArgs) {
     let skipInvalidRows = false;
     let backup = false;
     let useStdin = false;
+    let resolveTcoLinks = true;
 
     const valueFlags = new Set([
         '--provider', '--table', '--source', '--map',
@@ -736,6 +737,10 @@ function parseImportCliArgs(rawArgs) {
             useStdin = true;
             continue;
         }
+        if (flag === '--no-resolve-links') {
+            resolveTcoLinks = false;
+            continue;
+        }
 
         if (valueFlags.has(flag)) {
             const val = inlineVal !== null ? inlineVal : rawArgs[++i];
@@ -780,7 +785,8 @@ function parseImportCliArgs(rawArgs) {
         skipUnchangedFiles,
         skipInvalidRows,
         backup,
-        useStdin: useStdin || inputPath === '-'
+        useStdin: useStdin || inputPath === '-',
+        resolveTcoLinks
     };
 }
 
@@ -810,7 +816,8 @@ async function importCmd(host, rawArgs) {
         skipUnchangedFiles,
         skipInvalidRows,
         backup,
-        useStdin
+        useStdin,
+        resolveTcoLinks
     } = parsed;
 
     if (!dbPath || !inputPath) {
@@ -904,6 +911,7 @@ async function importCmd(host, rawArgs) {
             dbService.query('COMMIT');
         }
 
+        const sessionState = { promptedLocation: '', tcoCache: new Map() };
         const importOptions = {
             provider,
             targetTable,
@@ -919,9 +927,16 @@ async function importCmd(host, rawArgs) {
             demo,
             skipUnchangedFiles,
             skipInvalidRows,
-            useStdin
+            useStdin,
+            resolveTcoLinks,
+            tcoCache: sessionState.tcoCache,
+            onTcoResolved: ({ total, resolved }) => {
+                if (resolved > 0) {
+                    const detail = resolved === total ? `${resolved}` : `${resolved} of ${total}`;
+                    console.log(`  Resolved ${detail} t.co link${resolved === 1 ? '' : 's'}.`);
+                }
+            }
         };
-        const sessionState = { promptedLocation: '' };
 
         const outcome = useStdin
             ? await processStdin(host, importOptions, sessionState)
@@ -1232,6 +1247,7 @@ Import Options:
   --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches
   --skip-errors         Import valid rows and skip invalid rows when a file contains row errors
+  --no-resolve-links    Skip resolving remaining t.co short links over HTTP during Twitter imports
   --backup              Copy <db_path> to <db_path>.bak before importing
   --demo                Seed demo balances and generate 2025 demo notes
 `);
