@@ -173,9 +173,17 @@
     <template id="finance-view-template">
         <div class="loading-overlay hidden" role="status" aria-live="polite">Loading...</div>
         <div class="finance-dashboard">
-            <div class="card">
-                <h3 id="total-money-heading">Total Balance</h3>
-                <p class="amount primary" id="total-money">Loading...</p>
+            <div class="card finance-summary-card">
+                <div class="finance-summary-main">
+                    <h3 id="total-money-heading">Total Balance</h3>
+                    <p class="amount primary" id="total-money">Loading...</p>
+                </div>
+                <div class="finance-fx-control" id="finance-fx-control">
+                    <label for="finance-eur-usd-input" class="finance-fx-label">EUR:USD</label>
+                    <input type="number" id="finance-eur-usd-input" class="text-input finance-fx-input"
+                        min="0.0001" max="1000" step="0.01" value="1.10" inputmode="decimal"
+                        aria-label="EUR:USD exchange rate">
+                </div>
             </div>
         </div>
 
@@ -202,6 +210,10 @@
 
         <div class="chart-row" id="finance-balance-chart-row" hidden>
             <chart-card title="Balance History" chart-id="finance-balance-chart"></chart-card>
+        </div>
+
+        <div class="chart-row" id="finance-cashflow-chart-row" hidden>
+            <chart-card title="Income & Expenses" chart-id="finance-cashflow-chart" show-zero-line></chart-card>
         </div>
 
         <div class="transaction-list" tabindex="0" role="region" aria-label="Transactions">

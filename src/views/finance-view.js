@@ -23,6 +23,51 @@ const CURRENCY_PALETTE = [
     ChartColors.Magenta
 ];
 
+const CASHFLOW_INCOME_PALETTE = [
+    ChartColors.Green,
+    ChartColors.Cyan,
+    ChartColors.Blue
+];
+
+const CASHFLOW_EXPENSE_PALETTE = [
+    ChartColors.Red,
+    ChartColors.Orange,
+    ChartColors.Yellow,
+    ChartColors.Magenta
+];
+
+export const DEFAULT_EUR_USD_RATE = 1.10;
+const EUR_USD_STORAGE_KEY = 'life_finance_eur_usd_rate';
+
+function readStoredEurUsdRate() {
+    try {
+        const raw = globalThis.localStorage?.getItem(EUR_USD_STORAGE_KEY);
+        if (raw !== null && raw !== undefined && raw !== '') {
+            const parsed = Number(raw);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return parsed;
+            }
+        }
+    } catch {
+        // Ignore storage restrictions
+    }
+    return DEFAULT_EUR_USD_RATE;
+}
+
+function writeStoredEurUsdRate(rate) {
+    try {
+        globalThis.localStorage?.setItem(EUR_USD_STORAGE_KEY, String(rate));
+    } catch {
+        // Ignore storage restrictions
+    }
+}
+
+function formatEurUsdRateInput(rate) {
+    return Math.abs(rate * 100 - Math.round(rate * 100)) < 1e-9
+        ? rate.toFixed(2)
+        : String(rate);
+}
+
 const currencyFormatterCache = new Map();
 
 function getCurrencyFormatter(currency) {
@@ -47,6 +92,7 @@ export class FinanceView extends DataView {
         this.currentAccount = '';
         this.currentCategory = '';
         this.searchQuery = '';
+        this.eurUsdRate = readStoredEurUsdRate();
         this._searchDebounceTimer = null;
 
         // Virtualized transaction table state
@@ -147,10 +193,30 @@ export class FinanceView extends DataView {
         const template = document.getElementById('finance-view-template');
         this.replaceChildren(template.content.cloneNode(true));
 
+        const fxInput = this.querySelector('#finance-eur-usd-input');
+        if (fxInput) {
+            fxInput.value = formatEurUsdRateInput(this.eurUsdRate);
+            fxInput.addEventListener('input', () => {
+                const parsed = Number(fxInput.value);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    this.setEurUsdRate(parsed, { syncInput: false });
+                }
+            });
+            fxInput.addEventListener('change', () => {
+                const parsed = Number(fxInput.value);
+                if (Number.isFinite(parsed) && parsed > 0) {
+                    this.setEurUsdRate(parsed, { syncInput: false });
+                } else {
+                    fxInput.value = formatEurUsdRateInput(this.eurUsdRate);
+                }
+            });
+        }
+
         const catSelect = this.querySelector('#finance-category-select');
         if (catSelect) {
             catSelect.addEventListener('change', (e) => {
                 this.currentCategory = e.target.value || '';
+                this.loadCashflowChart();
                 this.loadTransactions();
             });
         }
@@ -164,6 +230,7 @@ export class FinanceView extends DataView {
                 const apply = () => {
                     if (this.searchQuery === next) return;
                     this.searchQuery = next;
+                    this.loadCashflowChart();
                     this.loadTransactions();
                 };
                 if (!next.trim()) {
@@ -182,6 +249,7 @@ export class FinanceView extends DataView {
         this.loadSummary();
         this.populateCategoryOptions();
         this.loadBalanceChart();
+        this.loadCashflowChart();
         await this.loadTransactions();
     }
 
@@ -208,6 +276,7 @@ export class FinanceView extends DataView {
         this.updateSummaryDisplay();
         this.populateCategoryOptions();
         this.loadBalanceChart();
+        this.loadCashflowChart();
         this.loadTransactions();
     }
 
@@ -234,7 +303,37 @@ export class FinanceView extends DataView {
 
     onDateRangeChanged() {
         this.loadBalanceChart();
+        this.loadCashflowChart();
         this.loadTransactions();
+    }
+
+    setEurUsdRate(rate, { syncInput = true } = {}) {
+        const parsed = Number(rate);
+        if (!Number.isFinite(parsed) || parsed <= 0) return;
+        if (syncInput) {
+            const fxInput = this.querySelector('#finance-eur-usd-input');
+            if (fxInput) {
+                fxInput.value = formatEurUsdRateInput(parsed);
+            }
+        }
+        if (this.eurUsdRate === parsed) return;
+        this.eurUsdRate = parsed;
+        writeStoredEurUsdRate(parsed);
+
+        this.updateSummaryDisplay();
+        this.loadBalanceChart();
+        this.loadCashflowChart();
+        if (this.searchQuery.trim() || this.currentCategory) {
+            this.loadTransactions();
+        }
+    }
+
+    _toMergedUsdCents(cents, currency) {
+        const cur = (currency || 'USD').toUpperCase();
+        if (cur === 'EUR') {
+            return Math.round(minorUnitsToMajor(cents, 'EUR') * this.eurUsdRate * 100);
+        }
+        return cents;
     }
 
     updateSummaryDisplay() {
@@ -252,19 +351,32 @@ export class FinanceView extends DataView {
 
         if (relevant.length === 0) {
             totalEl.textContent = this.currentAccount ? 'No balance snapshots' : 'No data';
+            if (typeof totalEl.removeAttribute === 'function') totalEl.removeAttribute('title');
             return;
         }
 
-        const totalByCurrency = new Map();
+        const rawByCurrency = new Map();
+        const mergedByCurrency = new Map();
         for (const snap of relevant) {
             const cents = snap.balance_cents !== undefined && snap.balance_cents !== null
                 ? Number(snap.balance_cents)
                 : 0;
             const currency = (snap.currency || 'USD').toUpperCase();
-            totalByCurrency.set(currency, (totalByCurrency.get(currency) || 0) + cents);
+            rawByCurrency.set(currency, (rawByCurrency.get(currency) || 0) + cents);
+            const targetCur = currency === 'EUR' ? 'USD' : currency;
+            const mergedCents = this._toMergedUsdCents(cents, currency);
+            mergedByCurrency.set(targetCur, (mergedByCurrency.get(targetCur) || 0) + mergedCents);
         }
 
-        this.updateMultiCurrencyAmount('total-money', totalByCurrency);
+        this.updateMultiCurrencyAmount('total-money', mergedByCurrency);
+        if (rawByCurrency.has('EUR')) {
+            const rawParts = Array.from(rawByCurrency.keys())
+                .sort((a, b) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)))
+                .map(cur => this.formatCurrency(minorUnitsToMajor(rawByCurrency.get(cur) || 0, cur), cur));
+            totalEl.title = `${rawParts.join(' + ')} (EUR:USD ${this.eurUsdRate})`;
+        } else if (typeof totalEl.removeAttribute === 'function') {
+            totalEl.removeAttribute('title');
+        }
     }
 
     async loadSummary() {
@@ -319,7 +431,37 @@ export class FinanceView extends DataView {
         this.updateSummaryDisplay();
         this.populateCategoryOptions();
         this.loadBalanceChart();
+        this.loadCashflowChart();
         return this.loadTransactions();
+    }
+
+    _buildCurrencyTickFormatter(singleCur) {
+        if (!singleCur) return null;
+        const baseFmt = getCurrencyFormatter(singleCur);
+        const maxCurDigits = baseFmt ? (baseFmt.resolvedOptions().maximumFractionDigits ?? 2) : 2;
+        return (val, _index, ticks) => {
+            if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
+            const cleaned = Number(Number(val).toPrecision(12));
+            if (!Number.isFinite(cleaned)) return '';
+            const hasCents = maxCurDigits > 0 && (Array.isArray(ticks) && ticks.length > 0
+                ? ticks.some(t => {
+                    const tv = Number(Number(t && typeof t === 'object' ? t.value : t).toPrecision(12));
+                    return Number.isFinite(tv) && !Number.isInteger(Number(tv.toFixed(maxCurDigits)));
+                })
+                : !Number.isInteger(Number(cleaned.toFixed(maxCurDigits))));
+            const digits = hasCents ? maxCurDigits : 0;
+            const rounded = Object.is(Number(cleaned.toFixed(digits)), -0) ? 0 : Number(cleaned.toFixed(digits));
+            try {
+                return new Intl.NumberFormat('en-US', {
+                    style: 'currency',
+                    currency: singleCur,
+                    minimumFractionDigits: digits,
+                    maximumFractionDigits: digits
+                }).format(rounded);
+            } catch {
+                return `${rounded.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${singleCur}`;
+            }
+        };
     }
 
     loadBalanceChart() {
@@ -361,7 +503,7 @@ export class FinanceView extends DataView {
         for (const snap of allSnapshots) {
             const acctKey = snap.account || '';
             const cur = (snap.currency || 'USD').toUpperCase();
-            currencies.add(cur);
+            currencies.add(cur === 'EUR' ? 'USD' : cur);
             if (!byAccount.has(acctKey)) byAccount.set(acctKey, { currency: cur, list: [] });
             byAccount.get(acctKey).list.push(snap);
         }
@@ -382,7 +524,9 @@ export class FinanceView extends DataView {
             pointers.set(accId, idx);
         }
 
-        const currencyList = Array.from(currencies).sort();
+        const currencyList = Array.from(currencies).sort((a, b) => (
+            a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)
+        ));
         const chartData = [];
         const firstSnapDayTs = new Date(allSnapshots[0].timestamp).setHours(0, 0, 0, 0);
         const walkStartTs = Math.max(rangeStartTs, firstSnapDayTs);
@@ -404,7 +548,8 @@ export class FinanceView extends DataView {
             if (dayTs >= rangeStartTs && currentBalances.size > 0) {
                 const sumsByCur = {};
                 for (const { currency, cents } of currentBalances.values()) {
-                    sumsByCur[currency] = (sumsByCur[currency] || 0) + cents;
+                    const targetCur = currency === 'EUR' ? 'USD' : currency;
+                    sumsByCur[targetCur] = (sumsByCur[targetCur] || 0) + this._toMergedUsdCents(cents, currency);
                 }
                 const point = { timestamp: dayTs };
                 for (const cur of currencyList) {
@@ -423,31 +568,7 @@ export class FinanceView extends DataView {
 
         chartRow.hidden = false;
         const singleCur = currencyList.length === 1 ? currencyList[0] : null;
-        const formatTickCurrency = singleCur
-            ? (val, _index, ticks) => {
-                if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
-                const cleaned = Number(Number(val).toPrecision(12));
-                if (!Number.isFinite(cleaned)) return '';
-                const hasCents = Array.isArray(ticks) && ticks.length > 0
-                    ? ticks.some(t => {
-                        const tv = Number(Number(t && typeof t === 'object' ? t.value : t).toPrecision(12));
-                        return Number.isFinite(tv) && !Number.isInteger(Number(tv.toFixed(2)));
-                    })
-                    : !Number.isInteger(Number(cleaned.toFixed(2)));
-                const digits = hasCents ? 2 : 0;
-                const rounded = Object.is(Number(cleaned.toFixed(digits)), -0) ? 0 : Number(cleaned.toFixed(digits));
-                try {
-                    return new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: singleCur,
-                        minimumFractionDigits: digits,
-                        maximumFractionDigits: digits
-                    }).format(rounded);
-                } catch {
-                    return `${rounded.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${singleCur}`;
-                }
-            }
-            : null;
+        const formatTickCurrency = this._buildCurrencyTickFormatter(singleCur);
 
         chartCard.setDateRange(this.startDate, this.endDate);
         chartCard.setTimeSeriesData(chartData, {
@@ -462,6 +583,143 @@ export class FinanceView extends DataView {
             interval: 'daily',
             fill: currencyList.length === 1,
             yTickFormatter: formatTickCurrency
+        });
+    }
+
+    loadCashflowChart() {
+        const chartRow = this.querySelector('#finance-cashflow-chart-row');
+        const chartCard = this.querySelector('chart-card[chart-id="finance-cashflow-chart"]');
+        if (!chartRow || !chartCard) return;
+
+        const {
+            interval,
+            startDate: resolvedStart,
+            endDate: resolvedEnd,
+            currencies,
+            buckets
+        } = dataRepository.getIncomeExpenseSeries({
+            account: this.currentAccount,
+            category: this.currentCategory,
+            search: this.searchQuery,
+            startDate: this.startDate,
+            endDate: this.endDate
+        });
+
+        if (buckets.length === 0 || currencies.length === 0) {
+            chartRow.hidden = true;
+            return;
+        }
+
+        // Merge EUR into USD using the view's EUR:USD rate and plot Expenses as negative values (< 0).
+        const mergedCurrenciesSet = new Set();
+        for (let i = 0; i < currencies.length; i++) {
+            const cur = currencies[i];
+            mergedCurrenciesSet.add(cur === 'EUR' ? 'USD' : cur);
+        }
+        const mergedCurrencies = Array.from(mergedCurrenciesSet).sort((a, b) => (
+            a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)
+        ));
+
+        const mergedStats = {};
+        for (let i = 0; i < mergedCurrencies.length; i++) {
+            mergedStats[mergedCurrencies[i]] = { hasIncome: false, hasExpenses: false };
+        }
+
+        const mergedBuckets = buckets.map((b) => {
+            const point = { timestamp: b.timestamp };
+            for (let i = 0; i < mergedCurrencies.length; i++) {
+                const cur = mergedCurrencies[i];
+                let incMajor = 0;
+                let expMajor = 0;
+                if (cur === 'USD') {
+                    incMajor = Number(b.inc_USD || 0) + Number(b.inc_EUR || 0) * this.eurUsdRate;
+                    expMajor = Number(b.exp_USD || 0) + Number(b.exp_EUR || 0) * this.eurUsdRate;
+                    incMajor = Math.round(incMajor * 100) / 100;
+                    expMajor = Math.round(expMajor * 100) / 100;
+                } else {
+                    incMajor = Number(b[`inc_${cur}`] || 0);
+                    expMajor = Number(b[`exp_${cur}`] || 0);
+                }
+                if (incMajor > 0) mergedStats[cur].hasIncome = true;
+                if (expMajor > 0) mergedStats[cur].hasExpenses = true;
+                point[`inc_${cur}`] = incMajor > 0 ? incMajor : 0;
+                point[`exp_${cur}`] = expMajor > 0 ? -expMajor : 0;
+            }
+            return point;
+        });
+
+        const isSingleCurrency = mergedCurrencies.length === 1;
+        const series = [];
+        mergedCurrencies.forEach((cur, idx) => {
+            const stat = mergedStats[cur];
+            const includeIncome = isSingleCurrency || stat.hasIncome;
+            const includeExpenses = isSingleCurrency || stat.hasExpenses;
+
+            if (includeIncome) {
+                series.push({
+                    label: isSingleCurrency ? 'Income' : `Income (${cur})`,
+                    key: `inc_${cur}`,
+                    color: CASHFLOW_INCOME_PALETTE[idx % CASHFLOW_INCOME_PALETTE.length],
+                    aggregation: 'sum',
+                    valueFormatter: (val) => this.formatCurrency(Number(val), cur)
+                });
+            }
+            if (includeExpenses) {
+                series.push({
+                    label: isSingleCurrency ? 'Expenses' : `Expenses (${cur})`,
+                    key: `exp_${cur}`,
+                    color: CASHFLOW_EXPENSE_PALETTE[idx % CASHFLOW_EXPENSE_PALETTE.length],
+                    aggregation: 'sum',
+                    valueFormatter: (val) => this.formatCurrency(Number(val), cur)
+                });
+            }
+        });
+
+        if (series.length === 0) {
+            chartRow.hidden = true;
+            return;
+        }
+
+        chartRow.hidden = false;
+        const bucketsByTs = new Map(mergedBuckets.map(b => [b.timestamp, b]));
+        const tooltipFooter = (tooltipItems) => {
+            if (!tooltipItems || tooltipItems.length === 0) return '';
+            const dataIndex = tooltipItems[0].dataIndex;
+            const bucketTs = chartCard.timestamps?.[dataIndex];
+            const point = bucketTs !== undefined ? bucketsByTs.get(bucketTs) : null;
+            if (!point) return '';
+
+            const netParts = [];
+            for (let i = 0; i < mergedCurrencies.length; i++) {
+                const cur = mergedCurrencies[i];
+                const inc = Number(point[`inc_${cur}`] || 0);
+                const exp = Number(point[`exp_${cur}`] || 0);
+                if (inc > 0 && exp < 0) {
+                    const net = Number((inc + exp).toFixed(6));
+                    const sign = net > 0 ? '+' : '';
+                    netParts.push(`${sign}${this.formatCurrency(net, cur)}`);
+                }
+            }
+            return netParts.length > 0 ? `Net: ${netParts.join(' / ')}` : '';
+        };
+
+        const effectiveStart = this.startDate || resolvedStart;
+        const effectiveEnd = this.endDate || resolvedEnd;
+        const singleCur = isSingleCurrency ? mergedCurrencies[0] : null;
+
+        chartCard.setDateRange(effectiveStart, effectiveEnd);
+        chartCard.setTimeSeriesData(mergedBuckets, {
+            type: 'bar',
+            stacked: true,
+            showZeroLine: true,
+            series,
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            interval,
+            aggregation: 'sum',
+            showLegend: true,
+            yTickFormatter: this._buildCurrencyTickFormatter(singleCur),
+            tooltipFooter
         });
     }
 
@@ -546,11 +804,18 @@ export class FinanceView extends DataView {
                         summaryEl.textContent = isFiltered ? '0 matching transactions' : '';
                     }
                 } else if (isFiltered && netByCurrency.length > 0) {
-                    const netStr = netByCurrency
-                        .map(({ currency, netCents }) => {
-                            const major = minorUnitsToMajor(netCents, currency);
+                    const mergedNetByCur = new Map();
+                    for (const { currency, netCents } of netByCurrency) {
+                        const cur = (currency || 'USD').toUpperCase();
+                        const targetCur = cur === 'EUR' ? 'USD' : cur;
+                        mergedNetByCur.set(targetCur, (mergedNetByCur.get(targetCur) || 0) + this._toMergedUsdCents(netCents, cur));
+                    }
+                    const netStr = Array.from(mergedNetByCur.entries())
+                        .sort((a, b) => (a[0] === 'USD' ? -1 : b[0] === 'USD' ? 1 : a[0].localeCompare(b[0])))
+                        .map(([cur, cents]) => {
+                            const major = minorUnitsToMajor(cents, cur);
                             const sign = major > 0 ? '+' : '';
-                            return `${sign}${this.formatCurrency(major, currency)}`;
+                            return `${sign}${this.formatCurrency(major, cur)}`;
                         })
                         .join(' / ');
                     const baseSummary = `${totalRows.toLocaleString()} matching${hasOutOfRange ? ` (${allTimeRows.toLocaleString()} all time)` : ''} · Net ${netStr}`;

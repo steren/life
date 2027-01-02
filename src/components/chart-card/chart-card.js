@@ -261,6 +261,7 @@ export class ChartCard extends HTMLElement {
     setTimeSeriesData(data, config) {
         const {
             series,
+            type = 'line',
             interval = 'daily',
             aggregation = 'avg',
             startDate,
@@ -273,9 +274,12 @@ export class ChartCard extends HTMLElement {
             unit = '',
             unitPrefix = '',
             yTickFormatter = null,
-            valueFormatter = null
+            valueFormatter = null,
+            tooltipFooter = null
         } = config;
 
+        const isBar = type === 'bar';
+        this._hasCustomTooltipFooter = typeof tooltipFooter === 'function';
         this._showZeroLine = Boolean(
             showZeroLine ?? (this.hasAttribute('show-zero-line') && this.getAttribute('show-zero-line') !== 'false')
         );
@@ -445,166 +449,203 @@ export class ChartCard extends HTMLElement {
             currentTs = nextTs;
         }
 
-        // Calculate Rolling Average (or carried-forward curve) sized to the bucket resolution
-        let windowSize = 7;
-        if (effectiveInterval === 'hourly') windowSize = 168;
-        else if (effectiveInterval === 'weekly') windowSize = 4;
-        else if (effectiveInterval === 'monthly') windowSize = 3;
-        const movingAverages = {};
-
-        series.forEach(s => {
-            const rawData = normalizedData[s.key];
-            const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
-            if (seriesCarryForward) {
-                const carried = new Array(rawData.length);
-                let lastVal = priorValues[s.key];
-                for (let i = 0; i < rawData.length; i++) {
-                    const v = rawData[i];
-                    if (v !== null && v !== undefined && !Number.isNaN(Number(v))) {
-                        lastVal = Number(v);
-                    }
-                    carried[i] = lastVal;
-                }
-                movingAverages[s.key] = carried;
-            } else {
-                movingAverages[s.key] = calculateMovingAverage(rawData, windowSize);
-            }
-        });
-
-        this._seriesMeta = { series, fill };
+        this._seriesMeta = { series, fill, type: isBar ? 'bar' : 'line', interval: effectiveInterval };
 
         // Initialize cached colors before building datasets
         this._updateThemeColors();
 
-        const avgWindowTag = effectiveInterval === 'monthly'
-            ? '3m'
-            : (effectiveInterval === 'weekly' ? '4w' : '7d');
-        const avgSuffix = `(${avgWindowTag} Avg)`;
-
-        const hasNotes = this.notesMap.size > 0;
         const datasets = [];
-        series.forEach((s, sIdx) => {
-            const resolvedColor = this._resolveColor(s.color);
-            const cleanLabel = (unit || unitPrefix || s.unit || s.unitPrefix)
-                ? stripTrailingUnitFromLabel(s.label)
-                : s.label;
-            const seriesUnit = s.unit ?? unit;
-            const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
-            const seriesFormatter = s.valueFormatter || null;
-            const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
-            const rawValues = normalizedData[s.key];
-            const len = rawValues.length;
+        if (isBar) {
+            series.forEach((s) => {
+                const resolvedColor = this._resolveColor(s.color);
+                const cleanLabel = (unit || unitPrefix || s.unit || s.unitPrefix)
+                    ? stripTrailingUnitFromLabel(s.label)
+                    : s.label;
+                const seriesUnit = s.unit ?? unit;
+                const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
+                const seriesFormatter = s.valueFormatter || null;
+                const rawValues = normalizedData[s.key];
+                const barValues = new Array(rawValues.length);
+                for (let i = 0; i < rawValues.length; i++) {
+                    const v = rawValues[i];
+                    const num = (v !== null && v !== undefined) ? Number(v) : NaN;
+                    barValues[i] = (!Number.isNaN(num) && num !== 0) ? num : null;
+                }
 
-            let rawPointRadius = 0;
-            let rawPointBg = resolvedColor;
-            let rawPointBorder = resolvedColor;
-            let rawPointBorderWidth = 0;
+                const barDataset = {
+                    label: cleanLabel,
+                    _isBar: true,
+                    _cleanLabel: cleanLabel,
+                    _unit: seriesUnit,
+                    _unitPrefix: seriesUnitPrefix,
+                    _valueFormatter: seriesFormatter,
+                    data: barValues,
+                    backgroundColor: this._hexToRgba(resolvedColor, 0.78),
+                    hoverBackgroundColor: resolvedColor,
+                    borderColor: resolvedColor,
+                    borderWidth: 1,
+                    borderRadius: 2,
+                    maxBarThickness: 36
+                };
+                if (stacked) barDataset.stack = s.stack || 'bar';
+                datasets.push(barDataset);
+            });
+        } else {
+            // Calculate Rolling Average (or carried-forward curve) sized to the bucket resolution
+            let windowSize = 7;
+            if (effectiveInterval === 'hourly') windowSize = 168;
+            else if (effectiveInterval === 'weekly') windowSize = 4;
+            else if (effectiveInterval === 'monthly') windowSize = 3;
+            const movingAverages = {};
 
-            // Check whether any isolated point or note requires per-index point arrays
-            let needsRawRadiusArray = hasNotes;
-            if (!needsRawRadiusArray) {
-                for (let i = 0; i < len; i++) {
-                    const val = rawValues[i];
-                    if (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) {
-                        needsRawRadiusArray = true;
-                        break;
+            series.forEach(s => {
+                const rawData = normalizedData[s.key];
+                const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
+                if (seriesCarryForward) {
+                    const carried = new Array(rawData.length);
+                    let lastVal = priorValues[s.key];
+                    for (let i = 0; i < rawData.length; i++) {
+                        const v = rawData[i];
+                        if (v !== null && v !== undefined && !Number.isNaN(Number(v))) {
+                            lastVal = Number(v);
+                        }
+                        carried[i] = lastVal;
                     }
+                    movingAverages[s.key] = carried;
+                } else {
+                    movingAverages[s.key] = calculateMovingAverage(rawData, windowSize);
                 }
-            }
+            });
 
-            if (needsRawRadiusArray) {
-                rawPointRadius = new Array(len);
-                if (hasNotes) {
-                    rawPointBg = new Array(len);
-                    rawPointBorder = new Array(len);
-                    rawPointBorderWidth = new Array(len);
-                }
-                for (let i = 0; i < len; i++) {
-                    const ts = this.timestamps[i];
-                    const isNote = hasNotes && this.notesMap.has(ts);
-                    if (isNote) {
-                        rawPointRadius[i] = 6;
-                        rawPointBg[i] = this._themeColors.noteInlineColor;
-                        rawPointBorder[i] = this._themeColors.noteColor;
-                        rawPointBorderWidth[i] = 2;
-                    } else {
+            const avgWindowTag = effectiveInterval === 'monthly'
+                ? '3m'
+                : (effectiveInterval === 'weekly' ? '4w' : '7d');
+            const avgSuffix = `(${avgWindowTag} Avg)`;
+
+            const hasNotes = this.notesMap.size > 0;
+            series.forEach((s, sIdx) => {
+                const resolvedColor = this._resolveColor(s.color);
+                const cleanLabel = (unit || unitPrefix || s.unit || s.unitPrefix)
+                    ? stripTrailingUnitFromLabel(s.label)
+                    : s.label;
+                const seriesUnit = s.unit ?? unit;
+                const seriesUnitPrefix = s.unitPrefix ?? unitPrefix;
+                const seriesFormatter = s.valueFormatter || null;
+                const seriesCarryForward = Boolean(s.carryForward ?? carryForward);
+                const rawValues = normalizedData[s.key];
+                const len = rawValues.length;
+
+                let rawPointRadius = 0;
+                let rawPointBg = resolvedColor;
+                let rawPointBorder = resolvedColor;
+                let rawPointBorderWidth = 0;
+
+                // Check whether any isolated point or note requires per-index point arrays
+                let needsRawRadiusArray = hasNotes;
+                if (!needsRawRadiusArray) {
+                    for (let i = 0; i < len; i++) {
                         const val = rawValues[i];
-                        rawPointRadius[i] = (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) ? 3 : 0;
-                        if (hasNotes) {
-                            rawPointBg[i] = resolvedColor;
-                            rawPointBorder[i] = resolvedColor;
-                            rawPointBorderWidth[i] = 0;
+                        if (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) {
+                            needsRawRadiusArray = true;
+                            break;
                         }
                     }
                 }
-            }
 
-            // Original Daily Data (Faded)
-            const rawDataset = {
-                label: cleanLabel,
-                _isRaw: true,
-                _avgDatasetIndex: sIdx * 2 + 1,
-                _cleanLabel: cleanLabel,
-                _unit: seriesUnit,
-                _unitPrefix: seriesUnitPrefix,
-                _valueFormatter: seriesFormatter,
-                data: rawValues,
-                borderColor: this._hexToRgba(resolvedColor, 0.2),
-                borderWidth: 1,
-                pointRadius: rawPointRadius,
-                pointHoverRadius: 6,
-                pointBackgroundColor: rawPointBg,
-                pointBorderColor: rawPointBorder,
-                pointBorderWidth: rawPointBorderWidth,
-                tension: 0,
-                stepped: 'middle',
-                fill: false,
-                spanGaps: false,
-                order: 1
-            };
-            if (stacked) rawDataset.stack = 'raw';
-            datasets.push(rawDataset);
-
-            // Rolling Average / Carried-Forward Curve (Prominent)
-            const avgSeries = movingAverages[s.key];
-            let avgPointRadius = 0;
-            for (let i = 0; i < avgSeries.length; i++) {
-                const val = avgSeries[i];
-                if (val !== null && val !== undefined && avgSeries[i - 1] == null && avgSeries[i + 1] == null) {
-                    avgPointRadius = new Array(avgSeries.length);
-                    for (let j = 0; j < avgSeries.length; j++) {
-                        const v = avgSeries[j];
-                        avgPointRadius[j] = (v !== null && v !== undefined && avgSeries[j - 1] == null && avgSeries[j + 1] == null) ? 3 : 0;
+                if (needsRawRadiusArray) {
+                    rawPointRadius = new Array(len);
+                    if (hasNotes) {
+                        rawPointBg = new Array(len);
+                        rawPointBorder = new Array(len);
+                        rawPointBorderWidth = new Array(len);
                     }
-                    break;
+                    for (let i = 0; i < len; i++) {
+                        const ts = this.timestamps[i];
+                        const isNote = hasNotes && this.notesMap.has(ts);
+                        if (isNote) {
+                            rawPointRadius[i] = 6;
+                            rawPointBg[i] = this._themeColors.noteInlineColor;
+                            rawPointBorder[i] = this._themeColors.noteColor;
+                            rawPointBorderWidth[i] = 2;
+                        } else {
+                            const val = rawValues[i];
+                            rawPointRadius[i] = (val !== null && val !== undefined && rawValues[i - 1] == null && rawValues[i + 1] == null) ? 3 : 0;
+                            if (hasNotes) {
+                                rawPointBg[i] = resolvedColor;
+                                rawPointBorder[i] = resolvedColor;
+                                rawPointBorderWidth[i] = 0;
+                            }
+                        }
+                    }
                 }
-            }
 
-            const avgDataset = {
-                label: seriesCarryForward ? cleanLabel : `${cleanLabel} ${avgSuffix}`,
-                _isAvg: true,
-                _rawDatasetIndex: sIdx * 2,
-                _cleanLabel: cleanLabel,
-                _avgTag: avgWindowTag,
-                _carryForward: seriesCarryForward,
-                _unit: seriesUnit,
-                _unitPrefix: seriesUnitPrefix,
-                _valueFormatter: seriesFormatter,
-                data: avgSeries,
-                borderColor: resolvedColor,
-                borderWidth: 2,
-                pointRadius: avgPointRadius,
-                pointBackgroundColor: resolvedColor,
-                pointHoverRadius: 4,
-                tension: seriesCarryForward ? 0 : 0.4,
-                fill: fill ? (stacked ? true : 'origin') : false,
-                backgroundColor: fill ? this._hexToRgba(resolvedColor, 0.2) : undefined,
-                spanGaps: false,
-                order: 2
-            };
-            if (stacked) avgDataset.stack = 'avg';
-            datasets.push(avgDataset);
-        });
+                // Original Daily Data (Faded)
+                const rawDataset = {
+                    label: cleanLabel,
+                    _isRaw: true,
+                    _avgDatasetIndex: sIdx * 2 + 1,
+                    _cleanLabel: cleanLabel,
+                    _unit: seriesUnit,
+                    _unitPrefix: seriesUnitPrefix,
+                    _valueFormatter: seriesFormatter,
+                    data: rawValues,
+                    borderColor: this._hexToRgba(resolvedColor, 0.2),
+                    borderWidth: 1,
+                    pointRadius: rawPointRadius,
+                    pointHoverRadius: 6,
+                    pointBackgroundColor: rawPointBg,
+                    pointBorderColor: rawPointBorder,
+                    pointBorderWidth: rawPointBorderWidth,
+                    tension: 0,
+                    stepped: 'middle',
+                    fill: false,
+                    spanGaps: false,
+                    order: 1
+                };
+                if (stacked) rawDataset.stack = 'raw';
+                datasets.push(rawDataset);
+
+                // Rolling Average / Carried-Forward Curve (Prominent)
+                const avgSeries = movingAverages[s.key];
+                let avgPointRadius = 0;
+                for (let i = 0; i < avgSeries.length; i++) {
+                    const val = avgSeries[i];
+                    if (val !== null && val !== undefined && avgSeries[i - 1] == null && avgSeries[i + 1] == null) {
+                        avgPointRadius = new Array(avgSeries.length);
+                        for (let j = 0; j < avgSeries.length; j++) {
+                            const v = avgSeries[j];
+                            avgPointRadius[j] = (v !== null && v !== undefined && avgSeries[j - 1] == null && avgSeries[j + 1] == null) ? 3 : 0;
+                        }
+                        break;
+                    }
+                }
+
+                const avgDataset = {
+                    label: seriesCarryForward ? cleanLabel : `${cleanLabel} ${avgSuffix}`,
+                    _isAvg: true,
+                    _rawDatasetIndex: sIdx * 2,
+                    _cleanLabel: cleanLabel,
+                    _avgTag: avgWindowTag,
+                    _carryForward: seriesCarryForward,
+                    _unit: seriesUnit,
+                    _unitPrefix: seriesUnitPrefix,
+                    _valueFormatter: seriesFormatter,
+                    data: avgSeries,
+                    borderColor: resolvedColor,
+                    borderWidth: 2,
+                    pointRadius: avgPointRadius,
+                    pointBackgroundColor: resolvedColor,
+                    pointHoverRadius: 4,
+                    tension: seriesCarryForward ? 0 : 0.4,
+                    fill: fill ? (stacked ? true : 'origin') : false,
+                    backgroundColor: fill ? this._hexToRgba(resolvedColor, 0.2) : undefined,
+                    spanGaps: false,
+                    order: 2
+                };
+                if (stacked) avgDataset.stack = 'avg';
+                datasets.push(avgDataset);
+            });
+        }
 
         // Define prominent y = 0 reference line plugin for signed charts (e.g. Electricity: Grid Flow)
         const zeroLinePlugin = {
@@ -716,7 +757,7 @@ export class ChartCard extends HTMLElement {
         const maxXTicks = cardWidth < 420 ? 4 : (cardWidth < 680 ? 6 : 10);
 
         this.setConfiguration({
-            type: 'line',
+            type: isBar ? 'bar' : 'line',
             data: { labels, datasets },
             options: {
                 responsive: true,
@@ -736,7 +777,9 @@ export class ChartCard extends HTMLElement {
                         backgroundColor: this._themeColors.cardBg,
                         titleColor: this._themeColors.textPrimary,
                         bodyColor: this._themeColors.textSecondary,
-                        footerColor: this._themeColors.noteColor,
+                        footerColor: this._hasCustomTooltipFooter
+                            ? this._themeColors.textPrimary
+                            : this._themeColors.noteColor,
                         borderColor: this._themeColors.borderColor,
                         borderWidth: 1,
                         displayColors: true,
@@ -808,12 +851,17 @@ export class ChartCard extends HTMLElement {
                             },
                             footer: (tooltipItems) => {
                                 if (!tooltipItems.length) return '';
+                                const parts = [];
+                                if (typeof tooltipFooter === 'function') {
+                                    const custom = tooltipFooter(tooltipItems);
+                                    if (custom) parts.push(custom);
+                                }
                                 const index = tooltipItems[0].dataIndex;
                                 const timestamp = this.timestamps[index];
                                 if (this.notesMap && this.notesMap.has(timestamp)) {
-                                    return `Note: ${this.notesMap.get(timestamp)}`;
+                                    parts.push(`Note: ${this.notesMap.get(timestamp)}`);
                                 }
-                                return '';
+                                return parts.join('\n');
                             }
                         }
                     },
@@ -821,14 +869,14 @@ export class ChartCard extends HTMLElement {
                         display: showLegend ?? (series.length > 1),
                         labels: {
                             color: this._themeColors.textPrimary,
-                            filter: (item) => item.datasetIndex % 2 === 1
+                            ...(isBar ? {} : { filter: (item) => item.datasetIndex % 2 === 1 })
                         }
                     }
                 },
                 scales: {
                     y: {
                         stacked: stacked,
-                        beginAtZero: this._showZeroLine,
+                        beginAtZero: isBar || this._showZeroLine,
                         min: this.yMin,
                         max: this.yMax,
                         grace: this.yGrace,
@@ -863,7 +911,7 @@ export class ChartCard extends HTMLElement {
                     }
                 }
             },
-            plugins: [zeroLinePlugin, verticalLinePlugin, syncPlugin]
+            plugins: isBar ? [zeroLinePlugin, syncPlugin] : [zeroLinePlugin, verticalLinePlugin, syncPlugin]
         });
 
         // Also update internal state if needed
@@ -990,42 +1038,56 @@ export class ChartCard extends HTMLElement {
             options.plugins.tooltip.backgroundColor = this._themeColors.cardBg;
             options.plugins.tooltip.titleColor = this._themeColors.textPrimary;
             options.plugins.tooltip.bodyColor = this._themeColors.textSecondary;
-            options.plugins.tooltip.footerColor = this._themeColors.noteColor;
+            options.plugins.tooltip.footerColor = this._hasCustomTooltipFooter
+                ? this._themeColors.textPrimary
+                : this._themeColors.noteColor;
             options.plugins.tooltip.borderColor = this._themeColors.borderColor;
         }
 
         // Update series and note marker colors when configured with theme tokens
         if (this._seriesMeta) {
-            const { series, fill } = this._seriesMeta;
+            const { series, fill, type: chartType } = this._seriesMeta;
             const datasets = this.chartInstance.data.datasets;
-            series.forEach((s, idx) => {
-                const resolvedColor = this._resolveColor(s.color);
-                const rawDs = datasets[idx * 2];
-                const avgDs = datasets[idx * 2 + 1];
-                if (rawDs) {
-                    rawDs.borderColor = this._hexToRgba(resolvedColor, 0.2);
-                    if (this.notesMap && this.notesMap.size > 0 && Array.isArray(rawDs.data)) {
-                        rawDs.pointBackgroundColor = rawDs.data.map((_, i) =>
-                            this.notesMap.has(this.timestamps[i])
-                                ? this._themeColors.noteInlineColor
-                                : resolvedColor
-                        );
-                        rawDs.pointBorderColor = rawDs.data.map((_, i) =>
-                            this.notesMap.has(this.timestamps[i])
-                                ? this._themeColors.noteColor
-                                : resolvedColor
-                        );
-                    } else {
-                        rawDs.pointBackgroundColor = resolvedColor;
-                        rawDs.pointBorderColor = resolvedColor;
+            if (chartType === 'bar') {
+                series.forEach((s, idx) => {
+                    const resolvedColor = this._resolveColor(s.color);
+                    const barDs = datasets[idx];
+                    if (barDs) {
+                        barDs.backgroundColor = this._hexToRgba(resolvedColor, 0.78);
+                        barDs.hoverBackgroundColor = resolvedColor;
+                        barDs.borderColor = resolvedColor;
                     }
-                }
-                if (avgDs) {
-                    avgDs.borderColor = resolvedColor;
-                    avgDs.pointBackgroundColor = resolvedColor;
-                    if (fill) avgDs.backgroundColor = this._hexToRgba(resolvedColor, 0.2);
-                }
-            });
+                });
+            } else {
+                series.forEach((s, idx) => {
+                    const resolvedColor = this._resolveColor(s.color);
+                    const rawDs = datasets[idx * 2];
+                    const avgDs = datasets[idx * 2 + 1];
+                    if (rawDs) {
+                        rawDs.borderColor = this._hexToRgba(resolvedColor, 0.2);
+                        if (this.notesMap && this.notesMap.size > 0 && Array.isArray(rawDs.data)) {
+                            rawDs.pointBackgroundColor = rawDs.data.map((_, i) =>
+                                this.notesMap.has(this.timestamps[i])
+                                    ? this._themeColors.noteInlineColor
+                                    : resolvedColor
+                            );
+                            rawDs.pointBorderColor = rawDs.data.map((_, i) =>
+                                this.notesMap.has(this.timestamps[i])
+                                    ? this._themeColors.noteColor
+                                    : resolvedColor
+                            );
+                        } else {
+                            rawDs.pointBackgroundColor = resolvedColor;
+                            rawDs.pointBorderColor = resolvedColor;
+                        }
+                    }
+                    if (avgDs) {
+                        avgDs.borderColor = resolvedColor;
+                        avgDs.pointBackgroundColor = resolvedColor;
+                        if (fill) avgDs.backgroundColor = this._hexToRgba(resolvedColor, 0.2);
+                    }
+                });
+            }
         }
 
         this.chartInstance.update();
@@ -1067,10 +1129,13 @@ export class ChartCard extends HTMLElement {
         }
 
         let closestIndex = -1;
+        const isBucketedBar = this._seriesMeta?.type === 'bar';
         if (lo >= arr.length) {
             closestIndex = arr.length - 1;
         } else if (hi < 0) {
             closestIndex = 0;
+        } else if (isBucketedBar) {
+            closestIndex = hi;
         } else {
             closestIndex = (timestamp - arr[hi] <= arr[lo] - timestamp) ? hi : lo;
         }
@@ -1081,10 +1146,14 @@ export class ChartCard extends HTMLElement {
         this._highlightedIndex = closestIndex;
 
         if (closestIndex !== -1) {
-            const activeElements = this.chartInstance.data.datasets.map((ds, i) => ({
-                datasetIndex: i,
-                index: closestIndex,
-            }));
+            const activeElements = [];
+            this.chartInstance.data.datasets.forEach((ds, i) => {
+                if (isBucketedBar) {
+                    const val = ds?.data?.[closestIndex];
+                    if (val === null || val === undefined || Number.isNaN(Number(val))) return;
+                }
+                activeElements.push({ datasetIndex: i, index: closestIndex });
+            });
 
             this.chartInstance.tooltip.setActiveElements(activeElements, { x: 0, y: 0 });
             this.chartInstance.update('none');

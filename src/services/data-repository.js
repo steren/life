@@ -644,6 +644,396 @@ export function getTransactionsPage({
     };
 }
 
+// Windows up to 45 inclusive calendar days (~1.5 months, covering 28..31-day months and the
+// "Last 30 days" preset) render daily bars; wider windows aggregate by calendar month.
+export const CASHFLOW_DAILY_MAX_DAYS = 45;
+
+// Inter-account transfer matching window: up to 5 local calendar days apart (+1h for fall-back DST).
+export const TRANSFER_MAX_DIFF_MS = 5 * 86400000 + 3600000;
+
+function countInclusiveCalendarDays(startDateStr, endDateStr) {
+    if (!startDateStr || !endDateStr) return null;
+    const sParts = String(startDateStr).split('-').map(Number);
+    const eParts = String(endDateStr).split('-').map(Number);
+    if (sParts.length !== 3 || eParts.length !== 3 || sParts.some(Number.isNaN) || eParts.some(Number.isNaN)) {
+        return null;
+    }
+    const startUtc = Date.UTC(sParts[0], sParts[1] - 1, sParts[2]);
+    const endUtc = Date.UTC(eParts[0], eParts[1] - 1, eParts[2]);
+    return Math.abs(Math.round((endUtc - startUtc) / 86400000)) + 1;
+}
+
+export function resolveCashflowInterval(startDate, endDate) {
+    const days = countInclusiveCalendarDays(startDate, endDate);
+    if (days === null) return 'monthly';
+    return days <= CASHFLOW_DAILY_MAX_DAYS ? 'daily' : 'monthly';
+}
+
+function toFifteenMinSlotTs(ts) {
+    return ts >= 0
+        ? Math.trunc(ts / 900000) * 900000
+        : Math.trunc((ts - 899999) / 900000) * 900000;
+}
+
+/**
+ * Identifies 1-to-1 inter-account transfer legs (equal magnitude, opposite sign, same currency,
+ * distinct non-empty accounts, within `TRANSFER_MAX_DIFF_MS`) using closest-timestamp greedy pairing.
+ * Scans a padding margin around `[rangeStartTs, rangeEndTs]` so transfers straddling a window
+ * boundary still pair accurately even when only one leg falls inside the active date window.
+ */
+function _findMatchedTransferLegs(rangeStartTs, rangeEndTs) {
+    const hasBounds = rangeStartTs !== null && rangeEndTs !== null;
+    const posRangeSql = hasBounds ? ' AND timestamp >= ? AND timestamp <= ?' : '';
+    const posMargin = 2 * TRANSFER_MAX_DIFF_MS;
+    const negMargin = 3 * TRANSFER_MAX_DIFF_MS;
+    const posParams = hasBounds ? [rangeStartTs - posMargin, rangeEndTs + posMargin] : [];
+
+    const posRows = dbService.query(
+        `SELECT id,
+                timestamp,
+                amount_cents,
+                LOWER(TRIM(account)) AS acct,
+                COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS cur
+         FROM transactions
+         WHERE timestamp IS NOT NULL
+           AND amount_cents > 0
+           AND account IS NOT NULL
+           AND TRIM(account) != ''${posRangeSql}
+         ORDER BY timestamp ASC, id ASC`,
+        posParams
+    );
+
+    if (posRows.length === 0) return [];
+
+    const negRangeSql = hasBounds ? ' AND timestamp >= ? AND timestamp <= ?' : '';
+    const negParams = hasBounds
+        ? [rangeStartTs - negMargin, rangeEndTs + negMargin, rangeStartTs - posMargin, rangeEndTs + posMargin]
+        : [];
+
+    const negRows = dbService.query(
+        `SELECT id,
+                timestamp,
+                -amount_cents AS abs_cents,
+                LOWER(TRIM(account)) AS acct,
+                COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS cur
+         FROM transactions
+         WHERE timestamp IS NOT NULL
+           AND amount_cents < 0
+           AND account IS NOT NULL
+           AND TRIM(account) != ''${negRangeSql}
+           AND -amount_cents IN (
+               SELECT DISTINCT amount_cents
+               FROM transactions
+               WHERE timestamp IS NOT NULL
+                 AND amount_cents > 0
+                 AND account IS NOT NULL
+                 AND TRIM(account) != ''${posRangeSql}
+           )
+         ORDER BY timestamp ASC, id ASC`,
+        negParams
+    );
+
+    if (negRows.length === 0) return [];
+
+    const negByKey = new Map();
+    for (let i = 0; i < negRows.length; i++) {
+        const n = negRows[i];
+        const key = `${n.cur}:${n.abs_cents}`;
+        let list = negByKey.get(key);
+        if (!list) {
+            list = [];
+            negByKey.set(key, list);
+        }
+        list.push(n);
+    }
+
+    const candidates = [];
+    const leftIdxByKey = new Map();
+    for (let i = 0; i < posRows.length; i++) {
+        const p = posRows[i];
+        const key = `${p.cur}:${p.amount_cents}`;
+        const negs = negByKey.get(key);
+        if (!negs) continue;
+
+        let lo = leftIdxByKey.get(key) || 0;
+        const minNegTs = p.timestamp - TRANSFER_MAX_DIFF_MS;
+        const maxNegTs = p.timestamp + TRANSFER_MAX_DIFF_MS;
+        while (lo < negs.length && negs[lo].timestamp < minNegTs) {
+            lo++;
+        }
+        leftIdxByKey.set(key, lo);
+
+        for (let j = lo; j < negs.length && negs[j].timestamp <= maxNegTs; j++) {
+            const n = negs[j];
+            if (n.acct !== p.acct) {
+                candidates.push({
+                    pos: p,
+                    neg: n,
+                    diff: Math.abs(p.timestamp - n.timestamp),
+                    minTs: Math.min(p.timestamp, n.timestamp)
+                });
+            }
+        }
+    }
+
+    if (candidates.length === 0) return [];
+
+    candidates.sort((a, b) =>
+        (a.diff - b.diff) ||
+        (a.minTs - b.minTs) ||
+        (a.pos.id - b.pos.id) ||
+        (a.neg.id - b.neg.id)
+    );
+
+    const matchedIds = new Set();
+    const matchedLegs = [];
+    for (let i = 0; i < candidates.length; i++) {
+        const { pos, neg } = candidates[i];
+        if (matchedIds.has(pos.id) || matchedIds.has(neg.id)) continue;
+        matchedIds.add(pos.id);
+        matchedIds.add(neg.id);
+        matchedLegs.push(
+            {
+                id: pos.id,
+                timestamp: pos.timestamp,
+                absCents: Number(pos.amount_cents),
+                currency: pos.cur,
+                isIncome: true
+            },
+            {
+                id: neg.id,
+                timestamp: neg.timestamp,
+                absCents: Number(neg.abs_cents),
+                currency: neg.cur,
+                isIncome: false
+            }
+        );
+    }
+
+    return matchedLegs;
+}
+
+/**
+ * Sums income and expenses per local calendar month (or per local calendar day when the active
+ * window is close to a month, `<= CASHFLOW_DAILY_MAX_DAYS`), excluding inter-account transfers.
+ */
+export function getIncomeExpenseSeries({
+    account = '',
+    category = '',
+    search = '',
+    startDate,
+    endDate
+} = {}) {
+    let normStart = startDate || null;
+    let normEnd = endDate || null;
+    if (normStart && normEnd && normStart > normEnd) {
+        [normStart, normEnd] = [normEnd, normStart];
+    }
+
+    const tables = getTables();
+    if (!tables.includes('transactions')) {
+        return {
+            interval: resolveCashflowInterval(normStart, normEnd),
+            startDate: normStart,
+            endDate: normEnd,
+            currencies: [],
+            currencyStats: {},
+            buckets: [],
+            excludedTransferCount: 0
+        };
+    }
+
+    const {
+        where,
+        params,
+        nonDateConditions,
+        nonDateParams,
+        hasDateFilter
+    } = _buildTransactionsFilter({
+        account,
+        category,
+        search,
+        startDate: normStart,
+        endDate: normEnd
+    });
+
+    const rangeStartTs = hasDateFilter ? new Date(normStart + 'T00:00:00').getTime() : null;
+    const rangeEndTs = hasDateFilter ? new Date(normEnd + 'T23:59:59.999').getTime() : null;
+
+    const extraCond = 'timestamp IS NOT NULL AND COALESCE(amount_cents, 0) != 0';
+    const slotWhere = where ? `${where} AND ${extraCond}` : ` WHERE ${extraCond}`;
+    const slotRows = dbService.query(
+        `SELECT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts,
+                COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD') AS currency,
+                COALESCE(SUM(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END), 0) AS income_cents,
+                COALESCE(SUM(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END), 0) AS expense_cents
+         FROM transactions${slotWhere}
+         GROUP BY slot_ts, COALESCE(UPPER(NULLIF(TRIM(currency), '')), 'USD')
+         ORDER BY slot_ts ASC, currency ASC`,
+        params
+    );
+
+    if (slotRows.length === 0) {
+        return {
+            interval: resolveCashflowInterval(normStart, normEnd),
+            startDate: normStart,
+            endDate: normEnd,
+            currencies: [],
+            currencyStats: {},
+            buckets: [],
+            excludedTransferCount: 0
+        };
+    }
+
+    const slotMap = new Map();
+    for (let i = 0; i < slotRows.length; i++) {
+        const r = slotRows[i];
+        const slotTs = Number(r.slot_ts);
+        const cur = r.currency || 'USD';
+        slotMap.set(`${slotTs}:${cur}`, {
+            slotTs,
+            currency: cur,
+            incomeCents: Number(r.income_cents || 0),
+            expenseCents: Number(r.expense_cents || 0)
+        });
+    }
+
+    const allMatchedLegs = _findMatchedTransferLegs(rangeStartTs, rangeEndTs);
+    let inRangeLegs = hasDateFilter
+        ? allMatchedLegs.filter(l => l.timestamp >= rangeStartTs && l.timestamp <= rangeEndTs)
+        : allMatchedLegs;
+
+    if (inRangeLegs.length > 0 && nonDateConditions.length > 0) {
+        const matchingFilterIds = new Set();
+        const extraFilterSql = nonDateConditions.join(' AND ');
+        const CHUNK_SIZE = 400;
+        for (let offset = 0; offset < inRangeLegs.length; offset += CHUNK_SIZE) {
+            const slice = inRangeLegs.slice(offset, offset + CHUNK_SIZE);
+            const placeholders = slice.map(() => '?').join(', ');
+            const rows = dbService.query(
+                `SELECT id FROM transactions WHERE id IN (${placeholders}) AND (${extraFilterSql})`,
+                [...slice.map(l => l.id), ...nonDateParams]
+            );
+            for (let j = 0; j < rows.length; j++) {
+                matchingFilterIds.add(rows[j].id);
+            }
+        }
+        inRangeLegs = inRangeLegs.filter(l => matchingFilterIds.has(l.id));
+    }
+
+    for (let i = 0; i < inRangeLegs.length; i++) {
+        const leg = inRangeLegs[i];
+        const slotTs = toFifteenMinSlotTs(leg.timestamp);
+        const entry = slotMap.get(`${slotTs}:${leg.currency}`);
+        if (!entry) continue;
+        if (leg.isIncome) {
+            entry.incomeCents = Math.max(0, entry.incomeCents - leg.absCents);
+        } else {
+            entry.expenseCents = Math.max(0, entry.expenseCents - leg.absCents);
+        }
+    }
+
+    const activeSlots = [];
+    let minSlotTs = Infinity;
+    let maxSlotTs = -Infinity;
+    for (const entry of slotMap.values()) {
+        if (entry.incomeCents > 0 || entry.expenseCents > 0) {
+            activeSlots.push(entry);
+            if (entry.slotTs < minSlotTs) minSlotTs = entry.slotTs;
+            if (entry.slotTs > maxSlotTs) maxSlotTs = entry.slotTs;
+        }
+    }
+
+    const effectiveStart = normStart || (Number.isFinite(minSlotTs) ? formatLocalDate(minSlotTs) : null);
+    const effectiveEnd = normEnd || (Number.isFinite(maxSlotTs) ? formatLocalDate(maxSlotTs) : null);
+    const interval = resolveCashflowInterval(effectiveStart, effectiveEnd);
+
+    if (activeSlots.length === 0) {
+        return {
+            interval,
+            startDate: effectiveStart,
+            endDate: effectiveEnd,
+            currencies: [],
+            currencyStats: {},
+            buckets: [],
+            excludedTransferCount: inRangeLegs.length
+        };
+    }
+
+    const bucketMap = new Map(); // bucketTs -> Map<currency, { incomeCents, expenseCents }>
+    for (let i = 0; i < activeSlots.length; i++) {
+        const { slotTs, currency, incomeCents, expenseCents } = activeSlots[i];
+        const d = new Date(slotTs);
+        const bucketTs = interval === 'daily'
+            ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+            : new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+
+        let byCur = bucketMap.get(bucketTs);
+        if (!byCur) {
+            byCur = new Map();
+            bucketMap.set(bucketTs, byCur);
+        }
+        let sums = byCur.get(currency);
+        if (!sums) {
+            sums = { incomeCents: 0, expenseCents: 0 };
+            byCur.set(currency, sums);
+        }
+        sums.incomeCents += incomeCents;
+        sums.expenseCents += expenseCents;
+    }
+
+    const currencyStats = {};
+    for (const byCur of bucketMap.values()) {
+        for (const [cur, { incomeCents, expenseCents }] of byCur.entries()) {
+            if (incomeCents <= 0 && expenseCents <= 0) continue;
+            let stat = currencyStats[cur];
+            if (!stat) {
+                stat = { activeBuckets: 0, totalIncomeCents: 0, totalExpenseCents: 0 };
+                currencyStats[cur] = stat;
+            }
+            stat.activeBuckets += 1;
+            stat.totalIncomeCents += incomeCents;
+            stat.totalExpenseCents += expenseCents;
+        }
+    }
+
+    const currencies = Object.keys(currencyStats).sort((a, b) => {
+        const sa = currencyStats[a];
+        const sb = currencyStats[b];
+        if (sb.activeBuckets !== sa.activeBuckets) return sb.activeBuckets - sa.activeBuckets;
+        const volDiff = (sb.totalIncomeCents + sb.totalExpenseCents) - (sa.totalIncomeCents + sa.totalExpenseCents);
+        if (volDiff !== 0) return volDiff;
+        if (a === 'USD') return -1;
+        if (b === 'USD') return 1;
+        return a.localeCompare(b);
+    });
+
+    const sortedBucketTimestamps = Array.from(bucketMap.keys()).sort((a, b) => a - b);
+    const buckets = sortedBucketTimestamps.map(bucketTs => {
+        const byCur = bucketMap.get(bucketTs);
+        const point = { timestamp: bucketTs };
+        for (let i = 0; i < currencies.length; i++) {
+            const cur = currencies[i];
+            const sums = byCur.get(cur);
+            const incCents = sums ? sums.incomeCents : 0;
+            const expCents = sums ? sums.expenseCents : 0;
+            point[`inc_${cur}`] = incCents > 0 ? minorUnitsToMajor(incCents, cur) : 0;
+            point[`exp_${cur}`] = expCents > 0 ? minorUnitsToMajor(expCents, cur) : 0;
+        }
+        return point;
+    });
+
+    return {
+        interval,
+        startDate: effectiveStart,
+        endDate: effectiveEnd,
+        currencies,
+        currencyStats,
+        buckets,
+        excludedTransferCount: inRangeLegs.length
+    };
+}
+
 // --- Energy ---
 
 export function getEnergyOldestDate() {

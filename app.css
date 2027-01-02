@@ -1170,6 +1170,38 @@ map-view {
     margin-bottom: 2rem;
 }
 
+.finance-summary-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    flex-wrap: wrap;
+}
+
+.finance-summary-main {
+    min-width: 0;
+}
+
+.finance-fx-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.finance-fx-label {
+    font-size: 0.82rem;
+    font-weight: var(--weight-strong);
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.finance-fx-input {
+    width: 5.5rem;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 600px) {
     .finance-dashboard {
         margin-bottom: 1rem;
@@ -4445,7 +4477,8 @@ a.tweet-time:focus-visible {
     height: auto;
 }
 
-#finance-balance-chart-row {
+#finance-balance-chart-row,
+#finance-cashflow-chart-row {
     margin-bottom: 1.25rem;
 }
 
