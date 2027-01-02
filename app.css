@@ -1,9 +1,9 @@
 /* app.css — layout, components, and design tokens for Life Dashboard.
  *
  * All colours, fonts, radii, borders, and shadows are defined as CSS custom
- * properties on :root (with automatic OS dark mode via prefers-color-scheme
- * and color-scheme: light dark). Component rules read exclusively from these
- * tokens — never hard-code hex or rgb()/hsl() colour literals outside :root.
+ * properties on :root (with automatic OS dark mode via color-scheme: light dark
+ * and light-dark()). Component rules read exclusively from these tokens — never
+ * hard-code hex or rgb()/hsl() colour literals outside :root.
  */
 
 :root {
@@ -15,66 +15,67 @@
     --control-height: 36px;
 
     /* Surfaces & text */
-    --bg-color: #f7f6f5;
-    --text-color: #1f2e33;
-    --text-muted: #5c6c72;
-    --nav-bg: #efebe6;
-    --surface-muted: #efebe6;
-    --card-bg: #ffffff;
-    --border-color: #dbcec1;
-    --hairline-color: rgba(31, 46, 51, 0.08);
+    --bg-color: light-dark(#f7f6f5, #1a2124);
+    --text-color: light-dark(#1f2e33, #e9eef0);
+    --text-muted: light-dark(#5c6c72, #9fb0b6);
+    --nav-bg: light-dark(#efebe6, #263136);
+    --surface-muted: light-dark(#efebe6, #263136);
+    --card-bg: light-dark(#ffffff, #212a2e);
+    --border-color: light-dark(#dbcec1, #35434a);
+    --hairline-color: light-dark(rgba(31, 46, 51, 0.08), rgba(233, 238, 240, 0.09));
 
     /* Accents: sea blues */
-    --primary-color: #487280;
-    --primary-text: #ffffff;
-    --primary-border: #487280;
-    --primary-hover: #3c606c;
-    --secondary-color: #3d7387;
-    --accent-color: #96d5eb;
+    --primary-color: light-dark(#487280, #96d5eb);
+    --primary-text: light-dark(#ffffff, #12262e);
+    --primary-border: light-dark(#487280, #96d5eb);
+    --primary-hover: light-dark(#3c606c, #aee0f0);
+    --secondary-color: light-dark(#3d7387, #96d5eb);
+    --accent-color: light-dark(#96d5eb, #dbcec1);
 
     /* States */
-    --hover-surface: #efebe6;
-    --row-hover-bg: #eff5f8;
+    --hover-surface: light-dark(#efebe6, #2a3539);
+    --row-hover-bg: light-dark(#eff5f8, #263136);
     --row-hover-text: inherit;
-    --nav-active-bg: #e4eff3;
-    --nav-active-text: #1f2e33;
-    --focus-color: #4f7f8f;
-    --range-track-border: #76868c;
-    --scrollbar-thumb: #cfc4b8;
-    --overlay-bg: rgba(31, 46, 51, 0.4);
+    --nav-active-bg: light-dark(#e4eff3, #2c383d);
+    --nav-active-text: light-dark(#1f2e33, #f2f7f9);
+    --focus-color: light-dark(#4f7f8f, #96d5eb);
+    --range-track-border: light-dark(#76868c, #6f8289);
+    --scrollbar-track: transparent;
+    --scrollbar-thumb: light-dark(#76868c, #788c94);
+    --overlay-bg: light-dark(rgba(31, 46, 51, 0.4), rgba(0, 0, 0, 0.6));
 
     /* Chart palette */
-    --chart-blue: #4f7f8f;
-    --chart-cyan: #5199b2;
-    --chart-green: #5f8f76;
-    --chart-yellow: #b28f45;
-    --chart-orange: #b4764f;
-    --chart-red: #a85d57;
-    --chart-magenta: #7d719b;
-    --chart-zero-line: #3b4c52;
+    --chart-blue: light-dark(#4f7f8f, #7fb6c9);
+    --chart-cyan: light-dark(#5199b2, #96d5eb);
+    --chart-green: light-dark(#5f8f76, #8fbfa4);
+    --chart-yellow: light-dark(#b28f45, #d8bc7c);
+    --chart-orange: light-dark(#b4764f, #ce9670);
+    --chart-red: light-dark(#a85d57, #c98682);
+    --chart-magenta: light-dark(#7d719b, #afa3c9);
+    --chart-zero-line: light-dark(#3b4c52, #c2d0d6);
 
     /* Sleep hypnogram stages (Awake, REM, Light, Deep) */
-    --sleep-awake: #9d9994;
-    --sleep-rem: #a6c0fd;
-    --sleep-light: #5d84f8;
-    --sleep-deep: #344c8e;
+    --sleep-awake: light-dark(#9d9994, #9da6ab);
+    --sleep-rem: light-dark(#a6c0fd, #9dc0ff);
+    --sleep-light: light-dark(#5d84f8, #5b86f7);
+    --sleep-deep: light-dark(#344c8e, #3856a3);
 
     /* Notes */
-    --note-color: #b08b5a;
-    --note-bg: #f5efe7;
-    --note-text: #5b4327;
-    --note-inline-color: #8a6733;
+    --note-color: light-dark(#b08b5a, #c9a577);
+    --note-bg: light-dark(#f5efe7, #33291d);
+    --note-text: light-dark(#5b4327, #f0e2cd);
+    --note-inline-color: light-dark(#8a6733, #c9a577);
 
     /* Semantic statuses (WCAG AA >= 5.5:1 on tinted & card surfaces) */
-    --status-error: #a62622;
-    --status-error-bg: #fdf2f2;
-    --status-error-border: #d97773;
-    --status-warning: #8f4e10;
-    --status-warning-bg: #fdf7ee;
-    --status-warning-border: #d6a46c;
-    --status-success: #256845;
-    --status-success-bg: #f0f8f4;
-    --status-success-border: #7cb697;
+    --status-error: light-dark(#a62622, #f59894);
+    --status-error-bg: light-dark(#fdf2f2, #342022);
+    --status-error-border: light-dark(#d97773, #a84d49);
+    --status-warning: light-dark(#8f4e10, #f0be78);
+    --status-warning-bg: light-dark(#fdf7ee, #33291b);
+    --status-warning-border: light-dark(#d6a46c, #9e7133);
+    --status-success: light-dark(#256845, #8ed6ad);
+    --status-success-bg: light-dark(#f0f8f4, #1e3128);
+    --status-success-border: light-dark(#7cb697, #478062);
 
     /* Type */
     --font-ui: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter,
@@ -106,7 +107,7 @@
     --card-radius: 10px;
     --card-gap: 0.75rem;
     --day-header-bg: transparent;
-    --map-bg: #f2efe9;
+    --map-bg: light-dark(#f2efe9, #000000);
 
     background-color: var(--bg-color);
     color: var(--text-color);
@@ -117,62 +118,6 @@
 
 @media (prefers-color-scheme: dark) {
     :root {
-        --bg-color: #1a2124;
-        --map-bg: #000000;
-        --text-color: #e9eef0;
-        --text-muted: #9fb0b6;
-        --nav-bg: #263136;
-        --surface-muted: #263136;
-        --card-bg: #212a2e;
-        --border-color: #35434a;
-        --hairline-color: rgba(233, 238, 240, 0.09);
-
-        --primary-color: #96d5eb;
-        --primary-text: #12262e;
-        --primary-border: #96d5eb;
-        --primary-hover: #aee0f0;
-        --secondary-color: #96d5eb;
-        --accent-color: #dbcec1;
-
-        --hover-surface: #2a3539;
-        --row-hover-bg: #263136;
-        --row-hover-text: inherit;
-        --nav-active-bg: #2c383d;
-        --nav-active-text: #f2f7f9;
-        --focus-color: #96d5eb;
-        --range-track-border: #6f8289;
-        --scrollbar-thumb: #3e4c53;
-        --overlay-bg: rgba(0, 0, 0, 0.6);
-
-        --chart-blue: #7fb6c9;
-        --chart-cyan: #96d5eb;
-        --chart-green: #8fbfa4;
-        --chart-yellow: #d8bc7c;
-        --chart-orange: #ce9670;
-        --chart-red: #c98682;
-        --chart-magenta: #afa3c9;
-        --chart-zero-line: #c2d0d6;
-
-        --sleep-awake: #9da6ab;
-        --sleep-rem: #9dc0ff;
-        --sleep-light: #5b86f7;
-        --sleep-deep: #3856a3;
-
-        --note-color: #c9a577;
-        --note-bg: #33291d;
-        --note-text: #f0e2cd;
-        --note-inline-color: #c9a577;
-
-        --status-error: #f59894;
-        --status-error-bg: #342022;
-        --status-error-border: #a84d49;
-        --status-warning: #f0be78;
-        --status-warning-bg: #33291b;
-        --status-warning-border: #9e7133;
-        --status-success: #8ed6ad;
-        --status-success-bg: #1e3128;
-        --status-success-border: #478062;
-
         --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
         --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);
     }
@@ -187,6 +132,8 @@
 * {
     margin: 0;
     padding: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 body {
@@ -204,26 +151,32 @@ body {
     color: var(--primary-text);
 }
 
-/* Slim, borderless scrollbars that fade into the page */
-::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-}
+/* Legacy fallback for WebKit/Blink engines without standard scrollbar-color */
+@supports not (scrollbar-color: auto) {
+    * {
+        scrollbar-width: auto;
+    }
 
-::-webkit-scrollbar-track {
-    background: transparent;
-    border-left: none;
-}
+    ::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+    }
 
-::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border: 2px solid transparent;
-    background-clip: padding-box;
-    border-radius: var(--radius-pill);
-}
+    ::-webkit-scrollbar-track {
+        background: var(--scrollbar-track);
+        border-left: none;
+    }
 
-::-webkit-scrollbar-corner {
-    background: transparent;
+    ::-webkit-scrollbar-thumb {
+        background: var(--scrollbar-thumb);
+        border: 2px solid transparent;
+        background-clip: padding-box;
+        border-radius: var(--radius-pill);
+    }
+
+    ::-webkit-scrollbar-corner {
+        background: transparent;
+    }
 }
 
 
@@ -1061,35 +1014,59 @@ map-view {
     letter-spacing: -0.02em;
 }
 
-/* Modals */
-.modal-overlay {
+/* Modal Dialogs */
+dialog:modal {
+    overscroll-behavior: contain;
+}
+
+dialog::backdrop {
     background: var(--overlay-bg);
     backdrop-filter: blur(2px);
+    overflow: hidden;
+    overscroll-behavior: contain;
 }
 
-.modal-content {
-    background: var(--card-bg);
-    padding: 1rem;
+.app-dialog {
+    margin: auto;
+    width: min(440px, calc(100vw - 1.5rem));
+    max-height: 86dvh;
+    padding: 0;
     border: var(--border-width-strong) solid var(--border-color);
     border-radius: var(--radius-lg);
+    background: var(--card-bg);
+    color: var(--text-color);
     box-shadow: var(--shadow-pop);
+    overflow-y: auto;
 }
 
-.close-modal {
-    top: 0;
-    right: 0;
-    padding: 0.5rem 1rem;
-    background: var(--primary-color);
-    color: var(--primary-text);
-    border-left: var(--border-width) solid var(--border-color);
-    border-bottom: var(--border-width) solid var(--border-color);
-    font-family: var(--font-ui);
-    font-weight: var(--weight-strong);
+.app-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    padding: 1.15rem 1.25rem;
 }
 
-.close-modal:hover {
-    background: var(--text-color);
-    color: var(--bg-color);
+.app-dialog-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: var(--weight-heading);
+    color: var(--text-color);
+}
+
+.app-dialog-message {
+    margin: 0;
+    font-size: 0.9rem;
+    line-height: 1.5;
+    color: var(--text-color);
+}
+
+.app-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.55rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid var(--hairline-color);
 }
 
 timeline-view {

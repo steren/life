@@ -133,12 +133,23 @@ export class GlobalSearch extends HTMLElement {
         const catBar = this.querySelector('#global-search-categories');
         const resultsEl = this.querySelector('#global-search-results');
 
-        // Light-dismiss fallback when clicking the dialog backdrop outside `.search-dialog-panel`
-        dialog.addEventListener('click', (e) => {
-            if (e.target === dialog) {
-                this.close();
-            }
-        });
+        // Progressive-enhancement light-dismiss fallback where `<dialog closedby="any">` is unsupported
+        if (typeof HTMLDialogElement === 'undefined' || !('closedBy' in HTMLDialogElement.prototype)) {
+            const isOutsideDialog = (e) => {
+                const r = dialog.getBoundingClientRect();
+                return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+            };
+            let pressedOutside = false;
+            dialog.addEventListener('pointerdown', (e) => {
+                pressedOutside = isOutsideDialog(e);
+            });
+            dialog.addEventListener('pointerup', (e) => {
+                if (pressedOutside && isOutsideDialog(e)) {
+                    this.close();
+                }
+                pressedOutside = false;
+            });
+        }
 
         closeBtn.addEventListener('click', () => this.close());
 
@@ -168,6 +179,7 @@ export class GlobalSearch extends HTMLElement {
                 e.preventDefault();
                 this.setActiveIndex((this.activeIndex - 1 + this.results.length) % this.results.length);
             } else if (e.key === 'Enter') {
+                if (e.isComposing || e.keyCode === 229) return;
                 if (e.target === scopeBtn || e.target === closeBtn || e.target.closest('.search-cat-chip')) {
                     return;
                 }

@@ -103,7 +103,7 @@ function mergeTwoPostRecords(truncatedPost, fullPost) {
  */
 export function mergeNoteTweetDuplicates(posts) {
     if (!Array.isArray(posts) || posts.length === 0) return [];
-    const sorted = [...posts].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    const sorted = posts.toSorted((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     if (sorted.length < 2) return sorted;
 
     const consumed = new Set();

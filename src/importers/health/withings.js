@@ -1248,7 +1248,7 @@ export class WithingsImporter extends BaseImporter {
             return itemsByTable;
         }
 
-        const sorted = [...sleeps].sort((a, b) => {
+        const sorted = sleeps.toSorted((a, b) => {
             const sa = a.start_timestamp ?? a.timestamp;
             const sb = b.start_timestamp ?? b.timestamp;
             return sa - sb || a.timestamp - b.timestamp;

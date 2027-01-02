@@ -16,10 +16,8 @@ export class EnergyView extends DataView {
     }
 
     setupView() {
-        this.innerHTML = '';
         const template = document.getElementById('energy-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
 
         const locSelect = this.querySelector('#energy-location-select');
         if (locSelect) {
@@ -43,7 +41,7 @@ export class EnergyView extends DataView {
         }
 
         controls.hidden = false;
-        locSelect.innerHTML = '';
+        locSelect.replaceChildren();
 
         if (locations.length === 1) {
             const opt = document.createElement('option');

@@ -336,7 +336,7 @@ async function processPath(host, inputPath, options = {}, isRootCall = true, ses
     let totalImported = 0;
 
     if (stat.isDirectory) {
-        const files = [...(await host.readDir(inputPath))].sort(compareArchiveEntryOrder);
+        const files = (await host.readDir(inputPath)).toSorted(compareArchiveEntryOrder);
         for (const file of files) {
             if (file.startsWith('.')) continue;
             const childPath = joinPath(inputPath, file);
@@ -508,7 +508,7 @@ async function exportDb(host, dbPath, outputDir, format = 'jsonl') {
         const schemaSql = ddlRows.map(r => `${r.sql};`).join('\n\n') + '\n';
         await host.writeText(joinPath(outputDir, 'schema.sql'), schemaSql);
 
-        const tables = [...dbService.getTables()].sort();
+        const tables = dbService.getTables().toSorted();
         let exportedRows = 0;
 
         for (const table of tables) {
@@ -1229,8 +1229,6 @@ Usage:
   node life.js rollback <db_path> <batch_id>
   node life.js add <db_path> --table <name> --<column> <value> [...] [--backup]
   node life.js import <db_path> <file_or_dir_or_-> [options]
-
-  (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
 
 Import Options:
   --table <name>        Import CSV/TSV directly into a target SQLite table (run "node life.js schema" to list all tables)

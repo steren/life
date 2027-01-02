@@ -44,6 +44,7 @@ if (typeof globalThis.HTMLElement === 'undefined') {
         }
         querySelectorAll() { return []; }
         closest() { return null; }
+        replaceChildren() { this.innerHTML = ''; }
     };
 }
 if (typeof globalThis.customElements === 'undefined') {

@@ -152,7 +152,7 @@ export class PgeImporter extends BaseImporter {
         const items = itemsByTable['electricity_hourly'];
         if (!items || items.length < 2) return itemsByTable;
 
-        const sorted = [...items].sort((a, b) => a.timestamp - b.timestamp);
+        const sorted = items.toSorted((a, b) => a.timestamp - b.timestamp);
         const gaps = [];
         for (let i = 1; i < sorted.length; i++) {
             const dt = sorted[i].timestamp - sorted[i - 1].timestamp;

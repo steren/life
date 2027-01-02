@@ -26,10 +26,11 @@ export class MediaView extends DataView {
     }
 
     render() {
-        this.innerHTML = '';
         const template = document.getElementById('media-view-template');
         if (template) {
-            this.appendChild(template.content.cloneNode(true));
+            this.replaceChildren(template.content.cloneNode(true));
+        } else {
+            this.replaceChildren();
         }
 
         this.querySelectorAll('.media-nav a').forEach(link => {
@@ -93,7 +94,7 @@ export class MediaView extends DataView {
         await this.showLoading();
         try {
             this._activeSubView = targetSubView;
-            content.innerHTML = '';
+            content.replaceChildren();
 
             const tagName = SUBVIEW_TAGS[targetSubView] || 'music-view';
             const viewElement = document.createElement(tagName);

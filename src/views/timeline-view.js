@@ -535,7 +535,7 @@ export class TimelineView extends DataView {
         try {
             this.teardownSentinel();
             this._hideHoverTip();
-            content.innerHTML = '';
+            content.replaceChildren();
             this.days = [];
             this.loadedDays = 0;
             this._periodItems = [];
@@ -1387,17 +1387,7 @@ export class TimelineView extends DataView {
             });
         } catch (e) { console.warn('Posts fetch failed', e); }
 
-        // Group by Day
-        const groupedByDay = {};
-        events.forEach(event => {
-            const dateStr = event.dayKey || toDayKey(event.timestamp);
-            if (!groupedByDay[dateStr]) {
-                groupedByDay[dateStr] = [];
-            }
-            groupedByDay[dateStr].push(event);
-        });
-
-        return groupedByDay;
+        return Object.groupBy(events, event => event.dayKey || toDayKey(event.timestamp));
     }
 
     /**
@@ -1744,7 +1734,7 @@ export class TimelineView extends DataView {
         const content = this.querySelector('#timeline-content');
 
         if (!scaleEl) return;
-        scaleEl.innerHTML = '';
+        scaleEl.replaceChildren();
 
         if (!container || !content) return;
 
@@ -2071,10 +2061,8 @@ export class TimelineView extends DataView {
         this.viewMode = initialRoute.mode;
         this.searchQuery = initialRoute.query;
 
-        this.innerHTML = '';
         const template = document.getElementById('timeline-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
         this.dataset.mode = this.viewMode;
         this._syncModeSwitchButtons();
 

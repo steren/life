@@ -24,7 +24,7 @@ let cachedSqlJsPromise = null;
 /**
  * Loads the vendored SQLite WebAssembly engine (`vendor/sql-wasm.js` + `vendor/sql-wasm.wasm`)
  * using standard Web APIs (`WebAssembly`, `URL`, `TextDecoder`, `Uint8Array`) across browsers,
- * Web Workers, Deno, Bun, and Node.js without any native or `node:sqlite` dependency.
+ * Web Workers, and the CLI without any native or `node:sqlite` dependency.
  */
 async function loadSqlJs() {
     if (cachedSqlJsPromise) return cachedSqlJsPromise;

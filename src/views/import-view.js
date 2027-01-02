@@ -675,8 +675,6 @@ export class ImportView extends HTMLElement {
     handleDocumentPaste(e) {
         if (!this.isConnected) return;
         if (document.querySelector('dialog[open]')) return;
-        const modal = document.getElementById('modal-overlay');
-        if (modal && !modal.classList.contains('hidden')) return;
 
         const active = document.activeElement;
         if (active && active.id === 'paste-csv-textarea') return;
@@ -886,7 +884,7 @@ export class ImportView extends HTMLElement {
         const pasteArea = this.querySelector('#paste-csv-area');
         if (pasteArea) {
             pasteArea.hidden = true;
-            pasteArea.innerHTML = '';
+            pasteArea.replaceChildren();
         }
     }
 
@@ -1013,7 +1011,7 @@ export class ImportView extends HTMLElement {
         const mapperArea = this.querySelector('#custom-mapper-area');
         if (mapperArea) {
             mapperArea.hidden = true;
-            mapperArea.innerHTML = '';
+            mapperArea.replaceChildren();
         }
     }
 
@@ -1374,7 +1372,7 @@ export class ImportView extends HTMLElement {
             importBtn.disabled = true;
             msgEl.className = 'mapper-validation-msg is-warning';
             msgEl.textContent = check.reason;
-            previewBox.innerHTML = '';
+            previewBox.replaceChildren();
             return;
         }
 
@@ -1383,7 +1381,7 @@ export class ImportView extends HTMLElement {
             importBtn.disabled = true;
             msgEl.className = 'mapper-validation-msg is-error';
             msgEl.textContent = 'No sample rows produced valid records — check your Date Format or mapped columns.';
-            previewBox.innerHTML = '';
+            previewBox.replaceChildren();
             return;
         }
 

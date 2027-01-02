@@ -15,10 +15,8 @@ export class MusicView extends DataView {
     }
 
     async render() {
-        this.innerHTML = '';
         const template = document.getElementById('music-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
 
         await this.loadData();
     }

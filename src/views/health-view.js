@@ -21,10 +21,8 @@ export class HealthView extends DataView {
     }
 
     async render() {
-        this.innerHTML = '';
         const template = document.getElementById('health-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
 
 
 
@@ -87,7 +85,7 @@ export class HealthView extends DataView {
             const content = this.querySelector('#health-content');
             if (!content) return;
 
-            content.innerHTML = ''; // Clear
+            content.replaceChildren();
 
             const startDate = this.startDate;
             const endDate = this.endDate;

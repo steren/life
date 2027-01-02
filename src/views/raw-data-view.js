@@ -1,5 +1,6 @@
 import { dbService } from '../db.js';
 import * as dataRepository from '../services/data-repository.js';
+import { showAlertDialog } from '../components/app-dialog/app-dialog.js';
 import { DataView } from '../components/data-view/data-view.js';
 import { formatLocalDateTime } from '../utils/day-range.js';
 import { escapeHtml } from '../utils/html.js';
@@ -50,10 +51,8 @@ export class RawDataView extends DataView {
     }
 
     async render() {
-        this.innerHTML = '';
         const template = document.getElementById('raw-data-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
 
         const importContainer = this.querySelector('#import-view-container');
         if (importContainer) {
@@ -475,7 +474,10 @@ export class RawDataView extends DataView {
             URL.revokeObjectURL(url);
         } catch (error) {
             console.error('Failed to export database:', error);
-            alert('Failed to export database');
+            await showAlertDialog({
+                title: 'Export failed',
+                message: 'Failed to export database.'
+            });
         }
     }
 
@@ -512,7 +514,7 @@ export class RawDataView extends DataView {
     }
 
     startInlineRowEdit(tr, row, columns, colMetaMap) {
-        tr.innerHTML = '';
+        tr.replaceChildren();
         const inputsByCol = new Map();
 
         columns.forEach(col => {
@@ -639,8 +641,8 @@ export class RawDataView extends DataView {
             const countSpan = this.querySelector('#data-count');
             const searchTokens = tokenizeSearchQuery(this.searchQuery);
 
-            thead.innerHTML = '';
-            tbody.innerHTML = '';
+            thead.replaceChildren();
+            tbody.replaceChildren();
             countSpan.textContent = '';
 
             if (data.length === 0) {
@@ -748,8 +750,7 @@ export class RawDataView extends DataView {
                                 input.type = 'text';
                                 input.value = noteVal;
                                 input.className = 'note-edit-input';
-                                td.innerHTML = '';
-                                td.appendChild(input);
+                                td.replaceChildren(input);
                                 input.focus();
 
                                 let saved = false;
@@ -774,8 +775,11 @@ export class RawDataView extends DataView {
                                 input.addEventListener('blur', saveNote);
                                 input.addEventListener('keydown', (e) => {
                                     if (e.key === 'Enter') {
+                                        e.preventDefault();
+                                        if (e.isComposing || e.keyCode === 229) return;
                                         saveNote();
                                     } else if (e.key === 'Escape') {
+                                        if (e.isComposing || e.keyCode === 229) return;
                                         saved = true;
                                         renderStatic();
                                     }

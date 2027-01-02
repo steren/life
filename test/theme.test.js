@@ -127,8 +127,25 @@ describe('Design token & system dark mode compliance', () => {
 
         const appCss = fs.readFileSync(path.join(ROOT, 'app.css'), 'utf-8');
         assert.match(appCss, /:root\s*\{[\s\S]*?color-scheme\s*:\s*light dark\s*;/);
+        assert.match(appCss, /--bg-color\s*:\s*light-dark\(/);
+        assert.match(appCss, /scrollbar-color\s*:\s*var\(--scrollbar-thumb\)\s+var\(--scrollbar-track\)\s*;/);
         assert.match(appCss, /@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{\s*:root\s*\{/);
         assert.ok(!appCss.includes('data-theme'), 'app.css must not depend on JS-applied data-theme attributes');
         assert.strictEqual(fs.existsSync(path.join(ROOT, 'themes')), false, 'themes/ directory should be removed');
+    });
+
+    it('resolves light-dark() CSS token values for Canvas and SVG chart consumers', async () => {
+        const { resolveLightDarkColor } = await import('../src/utils/style.js');
+        assert.strictEqual(resolveLightDarkColor('light-dark(#4f7f8f, #7fb6c9)', false), '#4f7f8f');
+        assert.strictEqual(resolveLightDarkColor('light-dark(#4f7f8f, #7fb6c9)', true), '#7fb6c9');
+        assert.strictEqual(
+            resolveLightDarkColor('light-dark(rgba(31, 46, 51, 0.4), rgba(0, 0, 0, 0.6))', false),
+            'rgba(31, 46, 51, 0.4)'
+        );
+        assert.strictEqual(
+            resolveLightDarkColor('light-dark(rgba(31, 46, 51, 0.4), rgba(0, 0, 0, 0.6))', true),
+            'rgba(0, 0, 0, 0.6)'
+        );
+        assert.strictEqual(resolveLightDarkColor('#487280', true), '#487280');
     });
 });

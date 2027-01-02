@@ -21,6 +21,7 @@ import { MediaView } from './src/views/media-view.js';
 
 import { RawDataView } from './src/views/raw-data-view.js';
 import { ImportView } from './src/views/import-view.js';
+import { showAlertDialog, showConfirmDialog } from './src/components/app-dialog/app-dialog.js';
 import './src/components/chart-card/chart-card.js';
 import './src/components/date-range-picker/date-range-picker.js';
 import './src/components/data-view/data-view.js';
@@ -184,7 +185,7 @@ function updateStatus() {
         hasConflict: dbService.hasExternalConflict
     });
 
-    statusEl.innerHTML = '';
+    statusEl.replaceChildren();
 
     const appendCloseBtn = () => {
         const closeBtn = document.createElement('button');
@@ -370,7 +371,10 @@ async function loadDatabaseFromHandle(handle) {
     } catch (e) {
         console.error('Failed to load from handle:', e);
         await FileStorage.clear(); // Clear bad handle
-        alert('Failed to load stored database. Please open it again.');
+        await showAlertDialog({
+            title: 'Could not open database',
+            message: 'Failed to load stored database. Please open it again.'
+        });
     }
 }
 
@@ -390,7 +394,10 @@ async function handleAutoSaveOpen() {
     } catch (err) {
         if (err.name !== 'AbortError') {
             console.error('Auto-save open error:', err);
-            alert('Failed to open database: ' + err.message);
+            await showAlertDialog({
+                title: 'Could not open database',
+                message: `Failed to open database: ${err.message}`
+            });
         }
     }
 }
@@ -514,7 +521,10 @@ function setupEventListeners() {
                     if ((await state.pendingHandle.requestPermission({ mode: 'readwrite' })) === 'granted') {
                         await loadDatabaseFromHandle(state.pendingHandle);
                     } else {
-                        alert('Permission denied. Cannot load database.');
+                        await showAlertDialog({
+                            title: 'Permission denied',
+                            message: 'Permission denied. Cannot load database.'
+                        });
                     }
                 }
             } else if (e.target.closest('#forget-db-btn')) {
@@ -583,8 +593,7 @@ function setupEventListeners() {
         }
 
         if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !elements.globalSearch.isOpen) {
-            const modal = document.getElementById('modal-overlay');
-            if (modal && !modal.classList.contains('hidden')) return;
+            if (document.querySelector('dialog[open]')) return;
             const active = document.activeElement;
             const tag = active ? active.tagName : '';
             if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active?.isContentEditable) {
@@ -592,33 +601,6 @@ function setupEventListeners() {
             }
             e.preventDefault();
             openGlobalSearch();
-        }
-    });
-
-    // Modal keyboard support
-    document.addEventListener('keydown', (e) => {
-        const modal = document.getElementById('modal-overlay');
-        if (!modal || modal.classList.contains('hidden')) return;
-
-        if (e.key === 'Escape') {
-            modal.classList.add('hidden');
-            return;
-        }
-
-        // Focus trap
-        if (e.key === 'Tab') {
-            const focusable = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
-            if (focusable.length === 0) return;
-            const first = focusable[0];
-            const last = focusable[focusable.length - 1];
-
-            if (e.shiftKey && document.activeElement === first) {
-                e.preventDefault();
-                last.focus();
-            } else if (!e.shiftKey && document.activeElement === last) {
-                e.preventDefault();
-                first.focus();
-            }
         }
     });
 
@@ -838,7 +820,7 @@ async function navigateToSearchResult({ item, action, query } = {}) {
 }
 
 async function renderView(viewName) {
-    elements.viewContainer.innerHTML = ''; // Clear container
+    elements.viewContainer.replaceChildren();
 
     // Optional: Destroy previous view instance
     if (state.currentViewInstance && state.currentViewInstance.destroy) {
@@ -1017,14 +999,26 @@ async function closeDatabase() {
             console.error('Failed to flush pending changes before close:', err);
             state.isSaving = false;
             updateStatus();
-            if (!window.confirm('Could not save pending changes to disk. Close anyway and discard unsaved changes?')) {
+            const discardOnSaveError = await showConfirmDialog({
+                title: 'Discard unsaved changes?',
+                message: 'Could not save pending changes to disk. Close anyway and discard unsaved changes?',
+                confirmLabel: 'Discard & Close',
+                cancelLabel: 'Keep Open'
+            });
+            if (!discardOnSaveError) {
                 return;
             }
         } finally {
             state.isSaving = false;
         }
     } else if (state.isDirty) {
-        if (!window.confirm('Close database and discard unsaved changes?')) {
+        const discardUnsaved = await showConfirmDialog({
+            title: 'Discard unsaved changes?',
+            message: 'Close database and discard unsaved changes?',
+            confirmLabel: 'Discard & Close',
+            cancelLabel: 'Cancel'
+        });
+        if (!discardUnsaved) {
             return;
         }
         await clearOpfsWorkingDraft();

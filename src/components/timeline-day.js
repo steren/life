@@ -89,7 +89,7 @@ export class TimelineDay extends HTMLElement {
 
         // Named Place Visits
         if (placeVisitEvents.length > 0) {
-            const orderedVisits = [...placeVisitEvents].sort((a, b) => a.timestamp - b.timestamp);
+            const orderedVisits = placeVisitEvents.toSorted((a, b) => a.timestamp - b.timestamp);
             const namedLabels = [];
             const seenLabels = new Set();
             for (const v of orderedVisits) {
@@ -129,7 +129,7 @@ export class TimelineDay extends HTMLElement {
 
         // Travel & Transit Journeys
         if (travelEvents.length > 0) {
-            const orderedTravels = [...travelEvents].sort((a, b) => a.timestamp - b.timestamp);
+            const orderedTravels = travelEvents.toSorted((a, b) => a.timestamp - b.timestamp);
             let totalTravelMeters = 0;
             const modeLabels = [];
             const seenModes = new Set();
@@ -257,7 +257,7 @@ export class TimelineDay extends HTMLElement {
         // icons/multisport.svg); types without a file use the generic one.
         const activityIcons = new Set(['running', 'cycling', 'swimming', 'hiking', 'ski', 'multisport']);
 
-        [...workoutEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(e => {
+        workoutEvents.toSorted((a, b) => a.timestamp - b.timestamp).forEach(e => {
             const durationMinutes = e.end_timestamp
                 ? Math.round((e.end_timestamp - e.timestamp) / 60000)
                 : null;
@@ -285,7 +285,7 @@ export class TimelineDay extends HTMLElement {
         });
 
         // ECG Checkups
-        [...ecgEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(e => {
+        ecgEvents.toSorted((a, b) => a.timestamp - b.timestamp).forEach(e => {
             const subParts = [];
             if (e.heart_rate_bpm > 0) subParts.push(`${e.heart_rate_bpm} bpm`);
             if (e.ecg_qtc_ms > 0) subParts.push(`QTc ${Math.round(e.ecg_qtc_ms)} ms`);
@@ -369,7 +369,7 @@ export class TimelineDay extends HTMLElement {
             // Sort meals: Breakfast, Lunch, Snacks, Dinner, Uncategorized
             const mealOrder = { 'Breakfast': 0, 'Lunch': 1, 'Snacks': 2, 'Dinner': 3, 'Uncategorized': 98 };
             const mealsWithContent = nutritionEvents.filter(e => e.meal_group || (e.foods && e.foods.length > 0));
-            const sorted = [...mealsWithContent].sort((a, b) =>
+            const sorted = mealsWithContent.toSorted((a, b) =>
                 (mealOrder[a.meal_group] ?? 50) - (mealOrder[b.meal_group] ?? 50)
             );
 
@@ -502,7 +502,7 @@ export class TimelineDay extends HTMLElement {
         }
 
         // Calendar Events
-        [...calendarEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(e => {
+        calendarEvents.toSorted((a, b) => a.timestamp - b.timestamp).forEach(e => {
             const formatTime = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
             const timeStr = e.all_day
                 ? 'All day'
@@ -654,14 +654,14 @@ export class TimelineDay extends HTMLElement {
             return null;
         };
 
-        let sortedLocations = [...locations]
-            .sort((a, b) => a.timestamp - b.timestamp)
+        let sortedLocations = locations
+            .toSorted((a, b) => a.timestamp - b.timestamp)
             .map(l => ({ ...l, coords: parseCoords(l) }))
             .filter(l => l.coords !== null);
 
         if (sortedLocations.length === 0 && Array.isArray(travels) && travels.length > 0) {
             const fallbackPts = [];
-            for (const tr of [...travels].sort((a, b) => a.timestamp - b.timestamp)) {
+            for (const tr of travels.toSorted((a, b) => a.timestamp - b.timestamp)) {
                 if (typeof tr.start_lat === 'number' && typeof tr.start_lng === 'number') {
                     fallbackPts.push({ timestamp: tr.timestamp, coords: [tr.start_lat, tr.start_lng] });
                 }
@@ -672,8 +672,8 @@ export class TimelineDay extends HTMLElement {
             sortedLocations = fallbackPts;
         }
 
-        const validVisits = [...placeVisits]
-            .sort((a, b) => a.timestamp - b.timestamp)
+        const validVisits = placeVisits
+            .toSorted((a, b) => a.timestamp - b.timestamp)
             .map(v => ({ ...v, coords: parseCoords(v) }))
             .filter(v => v.coords !== null);
 

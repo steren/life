@@ -28,7 +28,7 @@ Then open http://localhost:8000 in your browser.
 
 ## CLI Tool
 
-The project includes a zero-dependency CLI tool (`life.js`) that runs on Node.js, Deno, or Bun using the same WebAssembly SQLite engine as the browser UI.
+The project includes a zero-dependency CLI tool (`life.js`) that runs on Node.js using the same WebAssembly SQLite engine and standard Web APIs as the browser UI.
 
 ### View Database Summary
 

@@ -93,7 +93,7 @@ function ensureSortedByTimestamp(data) {
     if (!Array.isArray(data) || data.length < 2) return data || [];
     for (let i = 1; i < data.length; i++) {
         if (data[i].timestamp < data[i - 1].timestamp) {
-            return [...data].sort((a, b) => a.timestamp - b.timestamp);
+            return data.toSorted((a, b) => a.timestamp - b.timestamp);
         }
     }
     return data;

@@ -34,10 +34,8 @@ export class MapView extends DataView {
     }
 
     async render() {
-        this.innerHTML = '';
         const template = document.getElementById('map-view-template');
-        const content = template.content.cloneNode(true);
-        this.appendChild(content);
+        this.replaceChildren(template.content.cloneNode(true));
 
         this.initMap();
         this._activeLoadPromise = this.loadData();

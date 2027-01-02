@@ -196,7 +196,7 @@ export class HealthActivityView extends DataView {
             listContainer.innerHTML = '<li>No activities found.</li>';
             if (moreContainer) {
                 moreContainer.hidden = true;
-                moreContainer.innerHTML = '';
+                moreContainer.replaceChildren();
             }
             return;
         }
@@ -244,7 +244,7 @@ export class HealthActivityView extends DataView {
                 }
             } else {
                 moreContainer.hidden = true;
-                moreContainer.innerHTML = '';
+                moreContainer.replaceChildren();
             }
         }
     }

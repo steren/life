@@ -7,7 +7,7 @@ For step-by-step instructions on adding a new provider export format or importer
 ## Codebase Map
 
 *   **[index.html](index.html) & [app.js](app.js)** — No-build SPA shell, strict CSP + import map, hash router (`#/map`, `#/timeline`, `#/health`, `#/finance`, `#/energy`, `#/media`, `#/data`, `#/import`), global date range picker, and OPFS draft/file persistence.
-*   **[life.js](life.js) & [src/utils/cli-host.js](src/utils/cli-host.js)** — Zero-dependency cross-runtime CLI (`cli-host.js` is the *only* module allowed to access Node, Deno, or Bun host APIs).
+*   **[life.js](life.js) & [src/utils/cli-host.js](src/utils/cli-host.js)** — Zero-dependency CLI (`cli-host.js` is the *only* module allowed to access Node.js host APIs).
 *   **[src/db.js](src/db.js)** — Single SQLite schema source of truth (`createSchema()`), `sql.js` WebAssembly wrapper, and schema version checks.
 *   **[src/services/data-importer.js](src/services/data-importer.js), [src/importers/](src/importers/), [src/utils/custom-csv-mapper.js](src/utils/custom-csv-mapper.js), [src/workers/import-worker.js](src/workers/import-worker.js)** — Content-sniffed format routing, provider parsers, generic `--table` / spreadsheet column mapper, and off-main-thread Web Worker import pipeline.
 *   **[src/services/data-repository.js](src/services/data-repository.js)** — All SQLite read, aggregation, pagination, search, and batch-rollback queries used by the UI.
@@ -53,7 +53,7 @@ TZ=Asia/Tokyo node --test
 *   **Zero Node/DOM Lock-In in Shared Code**: Code under `src/importers/`, `src/services/`, and `src/utils/` (except [src/utils/cli-host.js](src/utils/cli-host.js)) executes across **three** environments:
     1.  The browser main thread
     2.  The Import Web Worker ([src/workers/import-worker.js](src/workers/import-worker.js))
-    3.  The [life.js](life.js) CLI (Node.js, Deno, or Bun, powered by the same vendored [vendor/sql-wasm.wasm](vendor/sql-wasm.wasm) SQLite engine; host filesystem and CLI argument access is isolated in [src/utils/cli-host.js](src/utils/cli-host.js))
+    3.  The [life.js](life.js) CLI (Node.js, powered by the same vendored [vendor/sql-wasm.wasm](vendor/sql-wasm.wasm) SQLite engine; host filesystem and CLI argument access is isolated in [src/utils/cli-host.js](src/utils/cli-host.js))
 
     Never import `node:*` modules, Node `Buffer`, or DOM globals (`window`, `document`) inside importers or shared services and utilities.
 
@@ -72,7 +72,7 @@ TZ=Asia/Tokyo node --test
 ### Styling & Themes
 *   **Pure CSS**: Use semantic classes and plain CSS. No Tailwind or shadcn/ui. Avoid presentational class names (e.g., no `"centered"`).
 *   **Modern CSS**: Use CSS custom properties, color functions, and modern layout primitives.
-*   **Design Tokens & System Appearance**: [app.css](app.css) defines every color, font, border, radius, and shadow as a CSS custom property on `:root`, adapting automatically to the OS light/dark preference via `<meta name="color-scheme" content="light dark">`, `color-scheme: light dark`, and `@media (prefers-color-scheme: dark)`. Never use hard-coded hex (`#...`), `rgb()`/`hsl()` colors, or font names in `index.html`, `app.js`, `src/**/*.js`, or outside `:root` token definitions in `app.css` (enforced by `test/theme.test.js`); use CSS variables and `ChartColors` / `getThemeColor` ([src/utils/style.js](src/utils/style.js)) for charts.
+*   **Design Tokens & System Appearance**: [app.css](app.css) defines every color, font, border, radius, and shadow as a CSS custom property on `:root`, adapting automatically to the OS light/dark preference via `<meta name="color-scheme" content="light dark">`, `color-scheme: light dark`, `light-dark()`, and `@media (prefers-color-scheme: dark)`. Never use hard-coded hex (`#...`), `rgb()`/`hsl()` colors, or font names in `index.html`, `app.js`, `src/**/*.js`, or outside `:root` token definitions in `app.css` (enforced by `test/theme.test.js`); use CSS variables and `ChartColors` / `getThemeColor` ([src/utils/style.js](src/utils/style.js)) for charts.
 
 ### XSS Escaping & Strict CSP
 *   Always escape untrusted database or file strings interpolated into `innerHTML` using `escapeHtml` ([src/utils/html.js](src/utils/html.js)), or assign via `textContent`.

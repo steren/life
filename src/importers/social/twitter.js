@@ -353,7 +353,7 @@ export class TwitterImporter extends BaseImporter {
         }
 
         const hasCustomResolver = typeof options.resolveTcoUrl === 'function' || typeof options.fetch === 'function';
-        const isCliRuntime = Boolean(globalThis.process || globalThis.Deno || globalThis.Bun);
+        const isCliRuntime = Boolean(globalThis.process);
         const shouldResolve = hasCustomResolver
             || options.resolveTcoLinks === true
             || (isCliRuntime && typeof globalThis.fetch === 'function');

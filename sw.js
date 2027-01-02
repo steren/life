@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v43';
+const CACHE_NAME = 'life-dashboard-shell-v44';
 
 const PRECACHE_URLS = [
     './',
@@ -36,6 +36,7 @@ const PRECACHE_URLS = [
     './vendor/leaflet.js',
     './vendor/sql-wasm.js',
     './vendor/sql-wasm.wasm',
+    './src/components/app-dialog/app-dialog.js',
     './src/components/chart-card/chart-card.js',
     './src/components/data-view/data-view.js',
     './src/components/date-range-picker/date-range-picker.js',

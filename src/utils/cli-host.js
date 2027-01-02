@@ -1,9 +1,9 @@
 /**
- * Thin cross-runtime CLI host adapter (Deno, Bun, and Node.js).
+ * Thin CLI host adapter isolating Node.js host APIs behind standard Web types.
  *
  * All functions exchange standard Web / ECMAScript types (`Uint8Array`,
- * `string`, `URL`, `Promise`) so `life.js` and `src/` remain free of
- * Node-specific `Buffer`, `node:path`, `node:url`, `node:sqlite`, or
+ * `ReadableStream`, `string`, `URL`, `Promise`) so `life.js` and `src/` remain
+ * free of Node-specific `Buffer`, `node:path`, `node:url`, `node:sqlite`, or
  * synchronous `fs.*Sync` / `process.exit` calls.
  */
 
@@ -50,8 +50,8 @@ export function joinPath(...parts) {
 }
 
 /**
- * Cross-runtime entrypoint check using standard `import.meta.main`
- * (Deno, Bun, Node 22.18+/24+), with a URL fallback for older runtimes.
+ * Entrypoint check using standard `import.meta.main` (Node 22.18+/24+),
+ * with a URL fallback against `process.argv[1]` for older Node releases.
  */
 export function isMainModule(importMeta) {
     if (!importMeta) return false;
@@ -70,15 +70,9 @@ export function isMainModule(importMeta) {
 }
 
 /**
- * Cross-runtime CLI arguments array (excluding runtime binary and script path).
+ * CLI arguments array (excluding runtime binary and script path).
  */
 export function getCliArgs() {
-    if (globalThis.Deno?.args) {
-        return Array.from(globalThis.Deno.args);
-    }
-    if (globalThis.Bun?.argv) {
-        return globalThis.Bun.argv.slice(2);
-    }
     if (globalThis.process?.argv) {
         return globalThis.process.argv.slice(2);
     }
@@ -93,8 +87,6 @@ export function applyExitCode(code) {
     if (code === 0) return;
     if (globalThis.process) {
         globalThis.process.exitCode = code;
-    } else if (typeof globalThis.Deno?.exit === 'function') {
-        globalThis.Deno.exit(code);
     }
 }
 
@@ -111,7 +103,7 @@ function randomHexSuffix() {
 let nodeFsPromises = null;
 async function getPosixFs() {
     if (!nodeFsPromises) {
-        // Dynamic specifier keeps static module graphs free of `node:*` in Deno / browsers.
+        // Dynamic specifier keeps static module graphs free of `node:*` in browsers.
         const specifier = 'node:fs/promises';
         nodeFsPromises = await import(specifier);
     }
@@ -124,20 +116,10 @@ function resolveTarget(pathOrUrl) {
 
 export const cliHost = {
     isInteractive() {
-        if (
-            typeof globalThis.Deno?.stdin?.isTerminal === 'function' &&
-            typeof globalThis.Deno?.stdout?.isTerminal === 'function'
-        ) {
-            return Boolean(globalThis.Deno.stdin.isTerminal() && globalThis.Deno.stdout.isTerminal());
-        }
         return Boolean(globalThis.process?.stdin?.isTTY && globalThis.process?.stdout?.isTTY);
     },
 
     async promptLine(promptText) {
-        if (typeof globalThis.Deno?.stdin?.isTerminal === 'function' && typeof globalThis.prompt === 'function') {
-            const ans = globalThis.prompt(String(promptText || '').replace(/\s+$/, ''));
-            return ans === null ? null : String(ans);
-        }
         const stdin = globalThis.process?.stdin;
         const stdout = globalThis.process?.stdout;
         if (!stdin || !stdout) return null;
@@ -155,14 +137,6 @@ export const cliHost = {
 
     async exists(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.stat) {
-            try {
-                await globalThis.Deno.stat(target);
-                return true;
-            } catch {
-                return false;
-            }
-        }
         const fsp = await getPosixFs();
         try {
             await fsp.access(target);
@@ -174,10 +148,6 @@ export const cliHost = {
 
     async stat(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.stat) {
-            const info = await globalThis.Deno.stat(target);
-            return { isDirectory: Boolean(info.isDirectory), size: Number(info.size || 0) };
-        }
         const fsp = await getPosixFs();
         const info = await fsp.stat(target);
         return { isDirectory: info.isDirectory(), size: Number(info.size || 0) };
@@ -185,13 +155,6 @@ export const cliHost = {
 
     async readDir(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.readDir) {
-            const names = [];
-            for await (const entry of globalThis.Deno.readDir(target)) {
-                names.push(entry.name);
-            }
-            return names.sort();
-        }
         const fsp = await getPosixFs();
         const names = await fsp.readdir(target);
         return names.sort();
@@ -204,12 +167,6 @@ export const cliHost = {
             return new Uint8Array(await res.arrayBuffer());
         }
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.readFile) {
-            return await globalThis.Deno.readFile(target);
-        }
-        if (globalThis.Bun?.file) {
-            return new Uint8Array(await globalThis.Bun.file(target).arrayBuffer());
-        }
         const fsp = await getPosixFs();
         const buf = await fsp.readFile(target);
         return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -227,28 +184,6 @@ export const cliHost = {
             };
         }
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.open) {
-            const file = await globalThis.Deno.open(target, { read: true });
-            const info = await file.stat();
-            return {
-                size: Number(info.size || 0),
-                async readSlice(offset, length) {
-                    if (length <= 0) return new Uint8Array(0);
-                    await file.seek(offset, globalThis.Deno.SeekMode.Start);
-                    const out = new Uint8Array(length);
-                    let filled = 0;
-                    while (filled < length) {
-                        const n = await file.read(out.subarray(filled));
-                        if (n === null || n === 0) break;
-                        filled += n;
-                    }
-                    return filled === length ? out : out.subarray(0, filled);
-                },
-                async close() {
-                    try { file.close(); } catch {}
-                }
-            };
-        }
         const fsp = await getPosixFs();
         const fh = await fsp.open(target, 'r');
         const info = await fh.stat();
@@ -278,13 +213,6 @@ export const cliHost = {
             return res.body;
         }
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.open) {
-            const file = await globalThis.Deno.open(target, { read: true });
-            return file.readable;
-        }
-        if (globalThis.Bun?.file) {
-            return globalThis.Bun.file(target).stream();
-        }
         const fsSpecifier = 'node:fs';
         const fsMod = await import(fsSpecifier);
         const nodeStream = fsMod.createReadStream(target);
@@ -317,9 +245,7 @@ export const cliHost = {
     },
 
     async readStdinBytes() {
-        const stream = globalThis.Deno?.stdin?.readable
-            || (typeof globalThis.Bun?.stdin?.stream === 'function' ? globalThis.Bun.stdin.stream() : null)
-            || globalThis.process?.stdin;
+        const stream = globalThis.process?.stdin;
         if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') {
             throw new Error('Standard input stream is not available in this runtime.');
         }
@@ -345,14 +271,6 @@ export const cliHost = {
     async writeBytes(pathOrUrl, uint8Array) {
         const target = resolveTarget(pathOrUrl);
         const bytes = uint8Array instanceof Uint8Array ? uint8Array : new Uint8Array(uint8Array);
-        if (globalThis.Deno?.writeFile) {
-            await globalThis.Deno.writeFile(target, bytes);
-            return;
-        }
-        if (globalThis.Bun?.write) {
-            await globalThis.Bun.write(target, bytes);
-            return;
-        }
         const fsp = await getPosixFs();
         await fsp.writeFile(target, bytes);
     },
@@ -363,12 +281,8 @@ export const cliHost = {
         const bytes = uint8Array instanceof Uint8Array ? uint8Array : new Uint8Array(uint8Array);
         try {
             await this.writeBytes(tmpPath, bytes);
-            if (globalThis.Deno?.rename) {
-                await globalThis.Deno.rename(tmpPath, target);
-            } else {
-                const fsp = await getPosixFs();
-                await fsp.rename(tmpPath, target);
-            }
+            const fsp = await getPosixFs();
+            await fsp.rename(tmpPath, target);
         } catch (err) {
             await this.remove(tmpPath).catch(() => {});
             throw err;
@@ -377,20 +291,12 @@ export const cliHost = {
 
     async writeText(pathOrUrl, text) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.writeTextFile) {
-            await globalThis.Deno.writeTextFile(target, text);
-            return;
-        }
         const bytes = new TextEncoder().encode(text);
         await this.writeBytes(target, bytes);
     },
 
     async mkdir(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.mkdir) {
-            await globalThis.Deno.mkdir(target, { recursive: true });
-            return;
-        }
         const fsp = await getPosixFs();
         await fsp.mkdir(target, { recursive: true });
     },
@@ -398,20 +304,12 @@ export const cliHost = {
     async copyFile(srcPathOrUrl, destPathOrUrl) {
         const src = resolveTarget(srcPathOrUrl);
         const dest = resolveTarget(destPathOrUrl);
-        if (globalThis.Deno?.copyFile) {
-            await globalThis.Deno.copyFile(src, dest);
-            return;
-        }
         const fsp = await getPosixFs();
         await fsp.copyFile(src, dest);
     },
 
     async remove(pathOrUrl) {
         const target = resolveTarget(pathOrUrl);
-        if (globalThis.Deno?.remove) {
-            await globalThis.Deno.remove(target);
-            return;
-        }
         const fsp = await getPosixFs();
         await fsp.unlink(target);
     }

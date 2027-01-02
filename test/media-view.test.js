@@ -40,6 +40,7 @@ if (typeof globalThis.HTMLElement === 'undefined') {
         querySelector() { return null; }
         querySelectorAll() { return []; }
         closest() { return null; }
+        replaceChildren() { this.innerHTML = ''; }
     };
 }
 if (typeof globalThis.MutationObserver === 'undefined') {
@@ -114,6 +115,9 @@ describe('Media top-bar navigation & sub-tab views (Music, Movies, Books, Tweets
             get firstElementChild() { return mountedChild; },
             set innerHTML(val) {
                 if (val === '') mountedChild = null;
+            },
+            replaceChildren(...nodes) {
+                mountedChild = nodes[0] ?? null;
             },
             appendChild(el) { mountedChild = el; }
         };

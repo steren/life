@@ -119,6 +119,7 @@ function createMockTableDom() {
 
     const tbody = {
         innerHTML: '',
+        replaceChildren() { this.innerHTML = ''; },
         querySelector() { return null; },
         querySelectorAll() { return []; },
         getBoundingClientRect() { return { top: 0, bottom: 0 }; }
