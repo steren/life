@@ -6,7 +6,7 @@ For step-by-step instructions on adding a new provider export format or importer
 
 ## Codebase Map
 
-*   **[index.html](index.html) & [app.js](app.js)** — No-build SPA shell, strict CSP + import map, hash router (`#/map`, `#/timeline`, `#/health`, `#/finance`, `#/energy`, `#/music`, `#/data`, `#/import`), global date range picker, and OPFS draft/file persistence.
+*   **[index.html](index.html) & [app.js](app.js)** — No-build SPA shell, strict CSP + import map, hash router (`#/map`, `#/timeline`, `#/health`, `#/finance`, `#/energy`, `#/media`, `#/data`, `#/import`), global date range picker, and OPFS draft/file persistence.
 *   **[life.js](life.js) & [src/utils/cli-host.js](src/utils/cli-host.js)** — Zero-dependency cross-runtime CLI (`cli-host.js` is the *only* module allowed to access Node, Deno, or Bun host APIs).
 *   **[src/db.js](src/db.js)** — Single SQLite schema source of truth (`createSchema()`), `sql.js` WebAssembly wrapper, and schema version checks.
 *   **[src/services/data-importer.js](src/services/data-importer.js), [src/importers/](src/importers/), [src/utils/custom-csv-mapper.js](src/utils/custom-csv-mapper.js), [src/workers/import-worker.js](src/workers/import-worker.js)** — Content-sniffed format routing, provider parsers, generic `--table` / spreadsheet column mapper, and off-main-thread Web Worker import pipeline.

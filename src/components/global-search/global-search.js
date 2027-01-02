@@ -215,7 +215,10 @@ export class GlobalSearch extends HTMLElement {
         const scopeBtn = this.querySelector('#global-search-scope-btn');
         if (!scopeBtn) return;
         const isRange = this.scope === 'range' && this.startDate && this.endDate;
-        scopeBtn.textContent = isRange ? `${this.startDate} – ${this.endDate}` : 'All time';
+        const rangeLabel = this.startDate === this.endDate
+            ? this.startDate
+            : `${this.startDate} – ${this.endDate}`;
+        scopeBtn.textContent = isRange ? rangeLabel : 'All time';
         scopeBtn.classList.toggle('is-active', Boolean(isRange));
     }
 
@@ -306,7 +309,9 @@ export class GlobalSearch extends HTMLElement {
                     <p class="search-empty-title">No matching records found</p>
                     <p class="search-empty-hint">
                         ${inRangeOnly
-                            ? `No matches between ${escapeHtml(this.startDate)} and ${escapeHtml(this.endDate)}.`
+                            ? (this.startDate === this.endDate
+                                ? `No matches on ${escapeHtml(this.startDate)}.`
+                                : `No matches between ${escapeHtml(this.startDate)} and ${escapeHtml(this.endDate)}.`)
                             : 'Try broader keywords or switch category filters above.'}
                     </p>
                     ${inRangeOnly
@@ -343,6 +348,11 @@ export class GlobalSearch extends HTMLElement {
                 }
             } else {
                 actions.push(`<button type="button" class="search-action-pill is-primary" data-result-action="timeline">Timeline</button>`);
+                if (item.category === 'social') {
+                    actions.push(`<button type="button" class="search-action-pill" data-result-action="media/tweets">Tweets</button>`);
+                } else if (item.category === 'music') {
+                    actions.push(`<button type="button" class="search-action-pill" data-result-action="media/music">Music</button>`);
+                }
             }
             if (hasCoords) {
                 actions.push(`<button type="button" class="search-action-pill" data-result-action="map">Map</button>`);

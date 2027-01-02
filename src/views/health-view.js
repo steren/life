@@ -59,7 +59,9 @@ export class HealthView extends DataView {
         const content = this.querySelector('#health-content');
         if (content && content.firstElementChild) {
             const currentView = content.firstElementChild;
-            if (typeof currentView.startDate !== 'undefined') {
+            if (typeof currentView.setDateRange === 'function') {
+                currentView.setDateRange(this.startDate, this.endDate);
+            } else if (typeof currentView.startDate !== 'undefined') {
                 currentView.startDate = this.startDate;
                 currentView.endDate = this.endDate;
             }

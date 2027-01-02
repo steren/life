@@ -17,7 +17,7 @@ import { TimelineView } from './src/views/timeline-view.js';
 import { HealthView } from './src/views/health-view.js';
 import { FinanceView } from './src/views/finance-view.js';
 import { EnergyView } from './src/views/energy-view.js';
-import { MusicView } from './src/views/music-view.js';
+import { MediaView } from './src/views/media-view.js';
 
 import { RawDataView } from './src/views/raw-data-view.js';
 import { ImportView } from './src/views/import-view.js';
@@ -631,8 +631,12 @@ function setupEventListeners() {
 
             // Update current view if it exists
             if (state.currentViewInstance) {
-                state.currentViewInstance.setAttribute('start-date', startDate);
-                state.currentViewInstance.setAttribute('end-date', endDate);
+                if (typeof state.currentViewInstance.setDateRange === 'function') {
+                    state.currentViewInstance.setDateRange(startDate, endDate);
+                } else {
+                    state.currentViewInstance.setAttribute('start-date', startDate);
+                    state.currentViewInstance.setAttribute('end-date', endDate);
+                }
             }
         });
     }
@@ -669,6 +673,13 @@ async function handleRouting() {
     // Default to map if empty
     if (parts.length === 0 || !viewName) {
         window.location.hash = '#/map';
+        return;
+    }
+
+    // Redirect legacy #/music bookmarks to #/media/music
+    if (viewName === 'music') {
+        const suffix = queryPart ? `?${queryPart}` : '';
+        window.location.hash = `#/media/music${suffix}`;
         return;
     }
 
@@ -726,15 +737,22 @@ function ensureDateInActiveRange(dateStr) {
         elements.datePicker.endDate = nextEnd;
     }
     if (state.currentViewInstance) {
-        state.currentViewInstance.setAttribute('start-date', nextStart);
-        state.currentViewInstance.setAttribute('end-date', nextEnd);
+        if (typeof state.currentViewInstance.setDateRange === 'function') {
+            state.currentViewInstance.setDateRange(nextStart, nextEnd);
+        } else {
+            state.currentViewInstance.setAttribute('start-date', nextStart);
+            state.currentViewInstance.setAttribute('end-date', nextEnd);
+        }
     }
     return true;
 }
 
 async function navigateToRoute(routePath) {
     const cleanInput = String(routePath || 'map').replace(/^#?\/?/, '');
-    const { parts, subViewName, restParts, queryPart } = parseHashRoute(`#/${cleanInput}`);
+    const normalizedInput = cleanInput === 'music' || cleanInput.startsWith('music?')
+        ? cleanInput.replace(/^music/, 'media/music')
+        : cleanInput;
+    const { parts, subViewName, restParts, queryPart } = parseHashRoute(`#/${normalizedInput}`);
     const viewName = parts[0] || 'map';
     const targetHash = `#/${parts.join('/')}${queryPart ? `?${queryPart}` : ''}`;
 
@@ -792,6 +810,16 @@ async function navigateToSearchResult({ item, action, query } = {}) {
             state.currentViewInstance.applyExternalSearch({
                 query: query || item.title || '',
                 account: item.account || ''
+            });
+        }
+        return;
+    }
+
+    if (targetAction === 'media/tweets') {
+        await navigateToRoute('media/tweets');
+        if (state.currentViewInstance && typeof state.currentViewInstance.applyExternalSearch === 'function') {
+            state.currentViewInstance.applyExternalSearch({
+                query: query || ''
             });
         }
         return;
@@ -920,8 +948,9 @@ async function renderView(viewName) {
         case 'energy':
             tagName = 'energy-view';
             break;
+        case 'media':
         case 'music':
-            tagName = 'music-view';
+            tagName = 'media-view';
             break;
         case 'data':
             tagName = 'raw-data-view';

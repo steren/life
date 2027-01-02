@@ -3,7 +3,6 @@ import { DataView } from '../components/data-view/data-view.js';
 import { ChartColors } from '../utils/style.js';
 import { escapeHtml } from '../utils/html.js';
 import { formatDurationBreakdown } from '../utils/math.js';
-import '../components/chart-card/chart-card.js';
 
 export class MusicView extends DataView {
     constructor() {

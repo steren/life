@@ -4,6 +4,7 @@ export class DataView extends HTMLElement {
         this._startDate = null;
         this._endDate = null;
         this._refreshSeq = 0;
+        this._suppressAttrRefresh = false;
         this.observer = null;
         this.handleChartHover = this.handleChartHover.bind(this);
     }
@@ -17,10 +18,35 @@ export class DataView extends HTMLElement {
             if (name === 'start-date') this._startDate = newValue;
             if (name === 'end-date') this._endDate = newValue;
 
-            if (this.isConnected) {
+            if (this.isConnected && !this._suppressAttrRefresh) {
                 this.updateChildren();
                 this.onDateRangeChanged();
             }
+        }
+    }
+
+    /**
+     * Updates both `start-date` and `end-date` atomically so views refresh once
+     * instead of firing an intermediate query with half-updated bounds.
+     */
+    setDateRange(startVal, endVal) {
+        const changed = startVal !== this._startDate || endVal !== this._endDate;
+        this._startDate = startVal;
+        this._endDate = endVal;
+        this._suppressAttrRefresh = true;
+        try {
+            if (startVal !== null && startVal !== undefined) {
+                this.setAttribute('start-date', startVal);
+            }
+            if (endVal !== null && endVal !== undefined) {
+                this.setAttribute('end-date', endVal);
+            }
+        } finally {
+            this._suppressAttrRefresh = false;
+        }
+        if (changed && this.isConnected) {
+            this.updateChildren();
+            this.onDateRangeChanged();
         }
     }
 
@@ -92,18 +118,7 @@ export class DataView extends HTMLElement {
     handleDateChange(e) {
         const target = e.target;
         if (target.tagName === 'DATE-RANGE-PICKER') {
-            // Update our state
-            this._startDate = target.startDate;
-            this._endDate = target.endDate;
-
-            // Sync attrs without triggering loop if possible, or just set props
-            this.setAttribute('start-date', this._startDate);
-            this.setAttribute('end-date', this._endDate);
-
-            this.updateChildren();
-            this.onDateRangeChanged();
-
-            // Stop propagation? Probably not, maybe parent wants to know.
+            this.setDateRange(target.startDate, target.endDate);
         }
     }
 

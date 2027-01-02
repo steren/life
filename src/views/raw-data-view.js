@@ -649,10 +649,13 @@ export class RawDataView extends DataView {
                         ? ` from ${allTimeMinDate === allTimeMaxDate ? allTimeMinDate : `${allTimeMinDate} to ${allTimeMaxDate}`}`
                         : '';
                     const noun = searchTokens.length > 0 ? 'matching row' : 'row';
+                    const activeRangeText = this.startDate === this.endDate
+                        ? `on ${escapeHtml(this.startDate)}`
+                        : `in ${escapeHtml(this.startDate)} – ${escapeHtml(this.endDate)}`;
                     tbody.innerHTML = `
                         <tr>
                             <td class="table-empty-message">
-                                <span>No ${searchTokens.length > 0 ? 'matching ' : ''}rows in ${escapeHtml(this.startDate)} – ${escapeHtml(this.endDate)} (${allTimeRows.toLocaleString()} ${noun}${allTimeRows === 1 ? '' : 's'}${escapeHtml(spanHint)} outside this date range).</span>
+                                <span>No ${searchTokens.length > 0 ? 'matching ' : ''}rows ${activeRangeText} (${allTimeRows.toLocaleString()} ${noun}${allTimeRows === 1 ? '' : 's'}${escapeHtml(spanHint)} outside this selection).</span>
                                 <button type="button" class="secondary-btn text-small empty-range-action-btn" data-action="show-all-time">Show All Time</button>
                             </td>
                         </tr>

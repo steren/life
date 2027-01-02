@@ -1,8 +1,18 @@
+import { dbService } from '../../db.js';
 import * as dataRepository from '../../services/data-repository.js';
 import { DataView } from '../../components/data-view/data-view.js';
 import { getChartColor, getThemeColor, ChartColors } from '../../utils/style.js';
-import { formatLocalDate } from '../../utils/day-range.js';
+import { formatLocalDate, dayStartTs, dayEndTs } from '../../utils/day-range.js';
 import { resolveDiveCoordinates } from '../../utils/dive-coordinates.js';
+import {
+    buildCumulativeDiveSeries,
+    buildDiveRecordFromForm,
+    colorWithAlpha,
+    computeNextDiveNumber,
+    findRecentSpotDefaults,
+    formatCumulativeTickLabel,
+    formatDiveScatterTooltip
+} from '../../utils/dive-stats.js';
 import { escapeHtml } from '../../utils/html.js';
 import { createMapTileLayer } from '../../utils/map-tiles.js';
 import Chart from 'chart.js';
@@ -41,8 +51,10 @@ export class HealthDivesView extends DataView {
         super.connectedCallback();
         this.renderStructure();
         this.initMaps();
+        this.bindFilterEvents();
         this.populateFilters();
         this.bindTabEvents();
+        this.bindAddDiveEvents();
         this.updateDashboard();
     }
 
@@ -390,7 +402,11 @@ export class HealthDivesView extends DataView {
                             <select id="filter-center" class="select-input"></select>
                         </div>
                     </div>
+                    <div class="dives-header-actions">
+                        <button type="button" id="add-dive-btn" class="primary-btn"${dbService.isReadOnlyNewerSchema ? ' hidden' : ''}>+ Add Dive</button>
+                    </div>
                 </div>
+                <div id="dives-status-banner" class="import-log-item import-log-success" role="status" aria-live="polite" hidden></div>
                 
                 <!-- Panel 1: Dashboard View -->
                 <div id="panel-dashboard" class="dives-grid">
@@ -503,6 +519,127 @@ export class HealthDivesView extends DataView {
                     </div>
                 </div>
             </div>
+
+            <dialog id="add-dive-dialog" class="add-dive-dialog" aria-labelledby="add-dive-dialog-title">
+                <div class="add-dive-dialog-body">
+                    <div class="add-dive-dialog-header">
+                        <h1 id="add-dive-dialog-title">Add Dive</h1>
+                        <button type="button" id="close-add-dive-btn" class="icon-btn add-dive-close-btn" aria-label="Close add dive dialog">&times;</button>
+                    </div>
+                    <form id="add-dive-form" class="add-dive-form" aria-labelledby="add-dive-dialog-title" novalidate>
+                        <div id="add-dive-error" class="import-log-item import-log-error" role="alert" hidden></div>
+
+                        <div class="add-dive-row add-dive-row-3">
+                            <div class="add-dive-field">
+                                <label for="dive-field-date">Date <span aria-hidden="true">*</span></label>
+                                <input type="date" id="dive-field-date" name="date" class="date-input" required autofocus>
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-time">Start time</label>
+                                <input type="time" id="dive-field-time" name="time" class="text-input">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-number">Dive #</label>
+                                <input type="number" id="dive-field-number" name="dive_number" class="text-input" min="1" step="1">
+                            </div>
+                        </div>
+
+                        <div class="add-dive-row add-dive-row-2">
+                            <div class="add-dive-field">
+                                <label for="dive-field-spot">Dive spot</label>
+                                <input type="text" id="dive-field-spot" name="spot" class="text-input" list="dive-spots-datalist" placeholder="e.g. Manta Heaven">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-city">City / Island</label>
+                                <input type="text" id="dive-field-city" name="city" class="text-input" list="dive-cities-datalist" placeholder="e.g. Kona">
+                            </div>
+                        </div>
+
+                        <div class="add-dive-row add-dive-row-2">
+                            <div class="add-dive-field">
+                                <label for="dive-field-region">Region / State</label>
+                                <input type="text" id="dive-field-region" name="region" class="text-input" list="dive-regions-datalist" placeholder="e.g. Hawaii">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-country">Country</label>
+                                <input type="text" id="dive-field-country" name="country" class="text-input" list="dive-countries-datalist" placeholder="e.g. USA">
+                            </div>
+                        </div>
+
+                        <div class="add-dive-row add-dive-row-4">
+                            <div class="add-dive-field">
+                                <label for="dive-field-depth">Max depth (m)</label>
+                                <input type="number" id="dive-field-depth" name="max_depth_meters" class="text-input" min="0" step="0.1" placeholder="18.5">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-duration">Duration (min)</label>
+                                <input type="number" id="dive-field-duration" name="duration_minutes" class="text-input" min="0" step="1" placeholder="48">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-bottom-temp">Bottom (°C)</label>
+                                <input type="number" id="dive-field-bottom-temp" name="bottom_temp_c" class="text-input" step="0.1" placeholder="22">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-surface-temp">Surface (°C)</label>
+                                <input type="number" id="dive-field-surface-temp" name="surface_temp_c" class="text-input" step="0.1" placeholder="24">
+                            </div>
+                        </div>
+
+                        <div class="add-dive-row add-dive-row-2">
+                            <div class="add-dive-field">
+                                <label for="dive-field-type">Dive type</label>
+                                <input type="text" id="dive-field-type" name="dive_type" class="text-input" list="dive-types-datalist" placeholder="Exploration">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-center">Dive center</label>
+                                <input type="text" id="dive-field-center" name="center" class="text-input" list="dive-centers-datalist" placeholder="e.g. Big Island Divers">
+                            </div>
+                        </div>
+
+                        <div class="add-dive-row add-dive-row-buddies">
+                            <div class="add-dive-field">
+                                <label for="dive-field-divers">Buddies / Divers</label>
+                                <input type="text" id="dive-field-divers" name="divers" class="text-input" placeholder="Comma-separated names, e.g. Anne, Marc">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-total-divers">Total divers</label>
+                                <input type="number" id="dive-field-total-divers" name="total_divers" class="text-input" min="1" step="1">
+                            </div>
+                        </div>
+
+                        <details class="add-dive-coords-details">
+                            <summary class="add-dive-coords-summary">GPS coordinates (optional)</summary>
+                            <div class="add-dive-row add-dive-row-2 add-dive-coords-row">
+                                <div class="add-dive-field">
+                                    <label for="dive-field-lat">Latitude (-90 to 90)</label>
+                                    <input type="number" id="dive-field-lat" name="lat" class="text-input" min="-90" max="90" step="any" placeholder="19.6399">
+                                </div>
+                                <div class="add-dive-field">
+                                    <label for="dive-field-lng">Longitude (-180 to 180)</label>
+                                    <input type="number" id="dive-field-lng" name="lng" class="text-input" min="-180" max="180" step="any" placeholder="-155.9969">
+                                </div>
+                            </div>
+                        </details>
+
+                        <div class="add-dive-field">
+                            <label for="dive-field-note">Notes</label>
+                            <textarea id="dive-field-note" name="note" rows="2" placeholder="Marine life spotted, conditions, gear notes…"></textarea>
+                        </div>
+
+                        <datalist id="dive-spots-datalist"></datalist>
+                        <datalist id="dive-cities-datalist"></datalist>
+                        <datalist id="dive-regions-datalist"></datalist>
+                        <datalist id="dive-countries-datalist"></datalist>
+                        <datalist id="dive-types-datalist"></datalist>
+                        <datalist id="dive-centers-datalist"></datalist>
+
+                        <div class="add-dive-dialog-footer">
+                            <button type="button" id="cancel-add-dive-btn" class="secondary-btn">Cancel</button>
+                            <button type="submit" id="save-add-dive-btn" class="primary-btn">Save Dive</button>
+                        </div>
+                    </form>
+                </div>
+            </dialog>
         `;
     }
 
@@ -550,53 +687,262 @@ export class HealthDivesView extends DataView {
         });
     }
 
+    bindFilterEvents() {
+        const mappings = [
+            ['filter-country', 'selectedCountry'],
+            ['filter-region', 'selectedRegion'],
+            ['filter-city', 'selectedCity'],
+            ['filter-type', 'selectedType'],
+            ['filter-center', 'selectedCenter']
+        ];
+        for (const [id, prop] of mappings) {
+            const select = this.querySelector(`#${id}`);
+            if (!select) continue;
+            select.addEventListener('change', (e) => {
+                this[prop] = e.target.value;
+                this.tablePage = 1;
+                this.updateDashboard();
+            });
+        }
+    }
+
     populateFilters() {
         const allData = dataRepository.getDiveLogs();
 
-        const getUniqueSorted = (key) => {
-            const set = new Set();
+        const getUniqueSorted = (key, extras = []) => {
+            const set = new Set(extras);
             allData.forEach(d => {
-                if (d[key]) set.add(d[key].trim());
+                if (d[key] && String(d[key]).trim()) {
+                    set.add(String(d[key]).trim());
+                }
             });
-            return Array.from(set).sort();
+            return Array.from(set).sort((a, b) => a.localeCompare(b));
         };
 
-        const populateSelect = (id, values, allLabel) => {
+        const populateSelect = (id, values, allLabel, currentVal) => {
             const select = this.querySelector(`#${id}`);
             if (!select) return;
             select.innerHTML = `<option value="">${escapeHtml(allLabel)}</option>` +
                 values.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
-                
-            select.addEventListener('change', (e) => {
-                const key = id.replace('filter-', '');
-                if (key === 'country') this.selectedCountry = e.target.value;
-                if (key === 'region') this.selectedRegion = e.target.value;
-                if (key === 'city') this.selectedCity = e.target.value;
-                if (key === 'type') this.selectedType = e.target.value;
-                if (key === 'center') this.selectedCenter = e.target.value;
-                
-                this.tablePage = 1; // Reset pagination
-                this.updateDashboard();
-            });
+            if (currentVal && values.includes(currentVal)) {
+                select.value = currentVal;
+            }
         };
 
-        populateSelect('filter-country', getUniqueSorted('country'), 'All Countries');
-        populateSelect('filter-region', getUniqueSorted('region'), 'All Regions');
-        populateSelect('filter-city', getUniqueSorted('city'), 'All Cities');
-        populateSelect('filter-type', getUniqueSorted('dive_type'), 'All Types');
-        populateSelect('filter-center', getUniqueSorted('center'), 'All Centers');
+        const populateDatalist = (id, values) => {
+            const dl = this.querySelector(`#${id}`);
+            if (!dl) return;
+            dl.innerHTML = values.map(v => `<option value="${escapeHtml(v)}"></option>`).join('');
+        };
+
+        const countries = getUniqueSorted('country');
+        const regions = getUniqueSorted('region');
+        const cities = getUniqueSorted('city');
+        const types = getUniqueSorted('dive_type');
+        const centers = getUniqueSorted('center');
+        const spots = getUniqueSorted('spot');
+        const suggestedTypes = getUniqueSorted('dive_type', ['Exploration', 'Training', 'Night', 'Drift', 'Wreck']);
+
+        populateSelect('filter-country', countries, 'All Countries', this.selectedCountry);
+        populateSelect('filter-region', regions, 'All Regions', this.selectedRegion);
+        populateSelect('filter-city', cities, 'All Cities', this.selectedCity);
+        populateSelect('filter-type', types, 'All Types', this.selectedType);
+        populateSelect('filter-center', centers, 'All Centers', this.selectedCenter);
+
+        populateDatalist('dive-spots-datalist', spots);
+        populateDatalist('dive-cities-datalist', cities);
+        populateDatalist('dive-regions-datalist', regions);
+        populateDatalist('dive-countries-datalist', countries);
+        populateDatalist('dive-types-datalist', suggestedTypes);
+        populateDatalist('dive-centers-datalist', centers);
+    }
+
+    bindAddDiveEvents() {
+        const openBtn = this.querySelector('#add-dive-btn');
+        const dialog = this.querySelector('#add-dive-dialog');
+        const closeBtn = this.querySelector('#close-add-dive-btn');
+        const cancelBtn = this.querySelector('#cancel-add-dive-btn');
+        const form = this.querySelector('#add-dive-form');
+        const spotInput = this.querySelector('#dive-field-spot');
+        const errorEl = this.querySelector('#add-dive-error');
+
+        if (!dialog || !form) return;
+
+        if (openBtn) {
+            openBtn.addEventListener('click', () => this.openAddDiveDialog());
+        }
+
+        const closeDialog = () => {
+            if (dialog.open) dialog.close();
+        };
+        if (closeBtn) closeBtn.addEventListener('click', closeDialog);
+        if (cancelBtn) cancelBtn.addEventListener('click', closeDialog);
+
+        form.addEventListener('input', () => {
+            if (errorEl && !errorEl.hidden) {
+                errorEl.hidden = true;
+                errorEl.textContent = '';
+            }
+        });
+
+        if (spotInput) {
+            spotInput.addEventListener('change', () => {
+                const defaults = findRecentSpotDefaults(spotInput.value, dataRepository.getDiveLogs());
+                if (!defaults) return;
+                const fillIfEmpty = (selector, val) => {
+                    const el = this.querySelector(selector);
+                    if (el && !el.value.trim() && val) {
+                        el.value = val;
+                    }
+                };
+                fillIfEmpty('#dive-field-city', defaults.city);
+                fillIfEmpty('#dive-field-region', defaults.region);
+                fillIfEmpty('#dive-field-country', defaults.country);
+                fillIfEmpty('#dive-field-center', defaults.center);
+            });
+        }
+
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            this.handleAddDiveSubmit();
+        });
+    }
+
+    openAddDiveDialog() {
+        if (dbService.isReadOnlyNewerSchema) return;
+        const dialog = this.querySelector('#add-dive-dialog');
+        const form = this.querySelector('#add-dive-form');
+        const errorEl = this.querySelector('#add-dive-error');
+        if (!dialog || !form) return;
+
+        form.reset();
+        if (errorEl) {
+            errorEl.hidden = true;
+            errorEl.textContent = '';
+        }
+        const coordsDetails = this.querySelector('.add-dive-coords-details');
+        if (coordsDetails) coordsDetails.open = false;
+
+        const existingDives = dataRepository.getDiveLogs();
+        const dateInput = this.querySelector('#dive-field-date');
+        const numInput = this.querySelector('#dive-field-number');
+        const typeInput = this.querySelector('#dive-field-type');
+
+        if (dateInput) dateInput.value = formatLocalDate(new Date()) || '';
+        if (numInput) numInput.value = String(computeNextDiveNumber(existingDives));
+        if (typeInput && !typeInput.value) typeInput.value = this.selectedType || 'Exploration';
+
+        // Pre-fill active dropdown filters if the user already filtered to a Country/Region/City/Center
+        if (this.selectedCountry) {
+            const el = this.querySelector('#dive-field-country');
+            if (el) el.value = this.selectedCountry;
+        }
+        if (this.selectedRegion) {
+            const el = this.querySelector('#dive-field-region');
+            if (el) el.value = this.selectedRegion;
+        }
+        if (this.selectedCity) {
+            const el = this.querySelector('#dive-field-city');
+            if (el) el.value = this.selectedCity;
+        }
+        if (this.selectedCenter) {
+            const el = this.querySelector('#dive-field-center');
+            if (el) el.value = this.selectedCenter;
+        }
+
+        if (typeof dialog.showModal === 'function') {
+            dialog.showModal();
+        } else {
+            dialog.setAttribute('open', '');
+        }
+    }
+
+    handleAddDiveSubmit() {
+        const dialog = this.querySelector('#add-dive-dialog');
+        const form = this.querySelector('#add-dive-form');
+        const errorEl = this.querySelector('#add-dive-error');
+        const saveBtn = this.querySelector('#save-add-dive-btn');
+        if (!form) return;
+
+        const rawFields = {};
+        for (const el of form.querySelectorAll('input[name], textarea[name], select[name]')) {
+            rawFields[el.name] = el.value;
+        }
+
+        const existingDives = dataRepository.getDiveLogs();
+        let record;
+        try {
+            record = buildDiveRecordFromForm(rawFields, existingDives);
+        } catch (err) {
+            if (errorEl) {
+                errorEl.textContent = err.message;
+                errorEl.hidden = false;
+            }
+            const dateInput = this.querySelector('#dive-field-date');
+            if (dateInput && !rawFields.date && typeof dateInput.focus === 'function') {
+                dateInput.focus();
+            }
+            return;
+        }
+
+        if (saveBtn) saveBtn.disabled = true;
+        try {
+            dataRepository.insertRecord('dives', record);
+        } catch (err) {
+            if (errorEl) {
+                errorEl.textContent = `Could not save dive: ${err.message}`;
+                errorEl.hidden = false;
+            }
+            return;
+        } finally {
+            if (saveBtn) saveBtn.disabled = false;
+        }
+
+        if (dialog && dialog.open) {
+            dialog.close();
+        }
+
+        // Update global date bounds and expand active range if the new dive falls outside it
+        const diveDateStr = formatLocalDate(record.timestamp);
+        const bounds = dataRepository.getDataDateBounds();
+        const picker = typeof document !== 'undefined' ? document.getElementById('global-date-picker') : null;
+        if (picker && bounds && typeof picker.setDataBounds === 'function') {
+            picker.setDataBounds(bounds.minDate, bounds.maxDate);
+        }
+
+        let expandedViaPicker = false;
+        if (diveDateStr && this.startDate && this.endDate && (diveDateStr < this.startDate || diveDateStr > this.endDate)) {
+            const nextStart = diveDateStr < this.startDate ? diveDateStr : this.startDate;
+            const nextEnd = diveDateStr > this.endDate ? diveDateStr : this.endDate;
+            if (picker && typeof picker._emitRange === 'function') {
+                picker._emitRange(nextStart, nextEnd);
+                expandedViaPicker = true;
+            } else {
+                this.setDateRange(nextStart, nextEnd);
+                expandedViaPicker = true;
+            }
+        }
+
+        this.populateFilters();
+        if (!expandedViaPicker) {
+            this.updateDashboard();
+        }
+
+        const banner = this.querySelector('#dives-status-banner');
+        if (banner) {
+            const numLabel = record.dive_number ? `Dive #${record.dive_number}` : 'Dive';
+            const placeLabel = [record.spot, record.city || record.country].filter(Boolean).join(', ');
+            banner.textContent = `Saved ${numLabel}${placeLabel ? ` (${placeLabel})` : ''}${diveDateStr ? ` on ${diveDateStr}` : ''}.`;
+            banner.hidden = false;
+        }
     }
 
     updateDashboard() {
         if (!this.isConnected || !this.querySelector('#lbl-count')) return;
-        // Fetch logs matching date range
-        const dateFiltered = dataRepository.getDiveLogs({
-            startDate: this.startDate,
-            endDate: this.endDate
-        });
+        const allLogs = dataRepository.getDiveLogs();
 
-        // Apply dropdown filters
-        const data = dateFiltered.filter(d => {
+        // Apply dropdown filters across all history first (so Cumulative Dives can carry forward prior dives)
+        const allMatchingLogs = allLogs.filter(d => {
             if (this.selectedCountry && d.country !== this.selectedCountry) return false;
             if (this.selectedRegion && d.region !== this.selectedRegion) return false;
             if (this.selectedCity && d.city !== this.selectedCity) return false;
@@ -605,12 +951,19 @@ export class HealthDivesView extends DataView {
             return true;
         });
 
+        let data = allMatchingLogs;
+        if (this.startDate && this.endDate) {
+            const startTs = dayStartTs(this.startDate);
+            const endTs = dayEndTs(this.endDate);
+            data = allMatchingLogs.filter(d => d.timestamp >= startTs && d.timestamp <= endTs);
+        }
+
         // Update stats
         this.updateStats(data);
         
         // Update elements depending on active tab
         this.updateDashboardMap(data);
-        this.renderCharts(data);
+        this.renderCharts(data, allMatchingLogs);
         this.renderAveragesTable(data);
         this.renderDiveScrollList(data);
     }
@@ -727,10 +1080,11 @@ export class HealthDivesView extends DataView {
             const totalDiversStr = item.total_divers ? ` (Total: ${item.total_divers})` : '';
             const note = item.note ? item.note.trim() : '';
 
+            const headingLabel = item.dive_number ? `Dive #${escapeHtml(item.dive_number)}` : 'Dive';
             return `
                 <div class="dive-card-item">
                     <div style="display: flex; justify-content: space-between; font-weight: bold; margin-bottom: 0.4rem; font-size: 0.85rem; opacity: 0.8;">
-                        <span>Dive #${escapeHtml(item.dive_number || '')}</span>
+                        <span>${headingLabel}</span>
                         <span>${escapeHtml(date)}</span>
                     </div>
                     <div style="font-size: 1.05rem; font-weight: bold; color: var(--secondary-color); margin-bottom: 0.5rem;">
@@ -744,7 +1098,7 @@ export class HealthDivesView extends DataView {
                     ${diversStr ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">👥 Divers: ${escapeHtml(diversStr)}${escapeHtml(totalDiversStr)}</div>` : ''}
                     ${center ? `<div style="font-size: 0.8rem; opacity: 0.9; margin-bottom: 0.2rem;">⚓ Center: ${escapeHtml(center)}</div>` : ''}
                     ${note ? `<div style="font-style: italic; font-size: 0.8rem; opacity: 0.85; margin-top: 0.5rem; border-top: 1px solid var(--border-color); padding-top: 0.4rem; line-height: 1.3;">${escapeHtml(note)}</div>` : ''}
-                    <div class="dive-minimap" data-dive-num="${escapeHtml(item.dive_number)}"></div>
+                    <div class="dive-minimap" data-dive-id="${escapeHtml(item.id ?? '')}" data-dive-num="${escapeHtml(item.dive_number ?? '')}"></div>
                 </div>
             `;
         }).join('');
@@ -754,8 +1108,9 @@ export class HealthDivesView extends DataView {
             entries.forEach(entry => {
                 if (entry.isIntersecting) {
                     const element = entry.target;
+                    const diveId = parseInt(element.dataset.diveId, 10);
                     const diveNum = parseInt(element.dataset.diveNum, 10);
-                    const item = data.find(d => d.dive_number === diveNum);
+                    const item = data.find(d => (!Number.isNaN(diveId) && d.id === diveId) || (!Number.isNaN(diveNum) && d.dive_number === diveNum));
                     
                     const coords = this.getCoordinates(item);
                     if (coords) {
@@ -797,9 +1152,9 @@ export class HealthDivesView extends DataView {
         });
     }
 
-    renderCharts(data) {
+    renderCharts(data, allMatchingLogs = data) {
         try { this.renderTypesDonut(data); } catch (e) { console.error('Donut failed', e); }
-        try { this.renderCumulativeLine(data); } catch (e) { console.error('Cumulative failed', e); }
+        try { this.renderCumulativeLine(allMatchingLogs); } catch (e) { console.error('Cumulative failed', e); }
         try { this.renderRegionsBar(data); } catch (e) { console.error('Regions failed', e); }
         try { this.renderDepthTimeScatter(data); } catch (e) { console.error('Scatter failed', e); }
         try { this.renderPartnersBar(data); } catch (e) { console.error('Partners failed', e); }
@@ -884,54 +1239,82 @@ export class HealthDivesView extends DataView {
         });
     }
 
-    renderCumulativeLine(data) {
-        const sorted = [...data].sort((a, b) => a.timestamp - b.timestamp);
-        const labels = sorted.map(d => {
-            const dateObj = new Date(d.timestamp);
-            return `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}-${String(dateObj.getDate()).padStart(2, '0')}`;
+    renderCumulativeLine(allMatchingLogs) {
+        const series = buildCumulativeDiveSeries(allMatchingLogs, {
+            startDate: this.startDate,
+            endDate: this.endDate
         });
-        const values = sorted.map((d, index) => index + 1);
+        const lineColor = getChartColor(ChartColors.Cyan);
+        const fillColor = colorWithAlpha(lineColor, 0.16);
         const tickColor = getThemeColor('--text-muted') || getThemeColor('--text-color');
         const gridColor = getThemeColor('--border-color');
+        const maxTicks = series.spanDays > 1095 ? 5 : 4;
+
+        const yScale = {
+            beginAtZero: series.priorCount === 0,
+            grid: { color: gridColor },
+            ticks: {
+                color: tickColor,
+                precision: 0,
+                callback: (val) => `${val} dives`
+            }
+        };
+        if (series.priorCount === 0 && series.finalCount === 0) {
+            yScale.suggestedMax = 5;
+        } else if (series.priorCount > 0) {
+            yScale.suggestedMin = Math.max(0, series.priorCount - 1);
+            if (series.finalCount === series.priorCount) {
+                yScale.suggestedMax = series.finalCount + 1;
+            }
+        }
 
         this.initChartCanvas('chart-cumulative', 'line', {
             data: {
-                labels,
+                labels: series.labels,
                 datasets: [{
                     label: 'Cumulative Dives',
-                    data: values,
-                    borderColor: getChartColor(ChartColors.Cyan),
+                    data: series.values,
+                    borderColor: lineColor,
+                    backgroundColor: fillColor,
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
-                    fill: false,
-                    tension: 0.1
+                    stepped: true,
+                    tension: 0,
+                    fill: 'origin'
                 }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                interaction: {
+                    mode: 'index',
+                    intersect: false
+                },
                 scales: {
                     x: {
                         grid: { color: gridColor },
-                        ticks: { 
-                            color: tickColor,
-                            maxTicksLimit: 6
-                        }
-                    },
-                    y: {
-                        grid: { color: gridColor },
                         ticks: {
                             color: tickColor,
-                            precision: 0,
-                            callback: (val) => `${val} dives`
+                            maxTicksLimit: maxTicks,
+                            maxRotation: 0,
+                            autoSkipPadding: 10,
+                            callback(val) {
+                                const raw = typeof this.getLabelForValue === 'function'
+                                    ? this.getLabelForValue(val)
+                                    : series.labels[val];
+                                return formatCumulativeTickLabel(raw, series.spanDays);
+                            }
                         }
-                    }
+                    },
+                    y: yScale
                 },
                 plugins: {
                     tooltip: this._tooltipOptions((ctx) => {
                         const n = Number(ctx.parsed.y || 0);
-                        return `Cumulative: ${n} ${n === 1 ? 'dive' : 'dives'}`;
+                        const added = series.addedCounts[ctx.dataIndex] || 0;
+                        const suffix = added > 0 ? ` (+${added})` : '';
+                        return `Cumulative: ${n} ${n === 1 ? 'dive' : 'dives'}${suffix}`;
                     }),
                     legend: { display: false }
                 }
@@ -998,11 +1381,15 @@ export class HealthDivesView extends DataView {
             .filter(d => d.duration_minutes && d.max_depth_meters)
             .map(d => ({
                 x: d.duration_minutes,
-                y: d.max_depth_meters
+                y: d.max_depth_meters,
+                tooltip: formatDiveScatterTooltip(d, {
+                    partners: this.extractPartners(d.divers)
+                })
             }));
         const textColor = getThemeColor('--text-color');
         const tickColor = getThemeColor('--text-muted') || textColor;
         const gridColor = getThemeColor('--border-color');
+        const baseTooltip = this._tooltipOptions();
 
         this.initChartCanvas('chart-scatter', 'scatter', {
             data: {
@@ -1010,12 +1397,17 @@ export class HealthDivesView extends DataView {
                     data: chartData,
                     backgroundColor: getChartColor(ChartColors.Cyan),
                     pointRadius: 4,
-                    pointHoverRadius: 6
+                    pointHoverRadius: 6,
+                    pointHitRadius: 8
                 }]
             },
             options: {
                 responsive: true,
                 maintainAspectRatio: false,
+                interaction: {
+                    mode: 'point',
+                    intersect: true
+                },
                 scales: {
                     x: {
                         title: { display: true, text: 'Time (min)', color: textColor },
@@ -1029,7 +1421,33 @@ export class HealthDivesView extends DataView {
                     }
                 },
                 plugins: {
-                    tooltip: this._tooltipOptions((ctx) => `${ctx.parsed.y} m · ${ctx.parsed.x} min`),
+                    tooltip: {
+                        ...baseTooltip,
+                        displayColors: false,
+                        callbacks: {
+                            title: (items) => {
+                                if (!items || items.length === 0) return '';
+                                if (items.length > 1) {
+                                    return `${items.length} dives (${items[0].parsed.y} m · ${items[0].parsed.x} min)`;
+                                }
+                                return items[0].raw?.tooltip?.header || 'Dive';
+                            },
+                            label: (ctx) => {
+                                const tip = ctx.raw?.tooltip;
+                                if (!tip || tip.lines.length === 0) {
+                                    return `${ctx.parsed.y} m · ${ctx.parsed.x} min`;
+                                }
+                                const isMulti = (ctx.chart?.tooltip?.dataPoints?.length || 0) > 1;
+                                return isMulti ? tip.header : tip.lines[0];
+                            },
+                            afterLabel: (ctx) => {
+                                const tip = ctx.raw?.tooltip;
+                                if (!tip || tip.lines.length === 0) return [];
+                                const isMulti = (ctx.chart?.tooltip?.dataPoints?.length || 0) > 1;
+                                return isMulti ? tip.lines : tip.lines.slice(1);
+                            }
+                        }
+                    },
                     legend: { display: false }
                 }
             }

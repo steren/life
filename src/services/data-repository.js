@@ -1202,6 +1202,159 @@ export function getMusicAggregates(startDate, endDate, topLimit = 10) {
     };
 }
 
+// --- Social / Tweets (SQLite Aggregates & Paginated Search) ---
+
+function buildTweetsFilterConditions({ startDate = null, endDate = null, search = '', filter = 'all' } = {}) {
+    const conds = [];
+    const params = [];
+
+    if (startDate && endDate) {
+        const startObj = parseLocalDate(startDate);
+        const endObj = parseLocalDate(endDate);
+        endObj.setHours(23, 59, 59, 999);
+        conds.push('timestamp >= ?', 'timestamp <= ?');
+        params.push(startObj.getTime(), endObj.getTime());
+    }
+
+    if (filter === 'original') {
+        conds.push("(text IS NULL OR text NOT LIKE 'RT @%')", "(reply_to IS NULL OR reply_to = '')");
+    } else if (filter === 'replies') {
+        conds.push("(text IS NULL OR text NOT LIKE 'RT @%')", "reply_to IS NOT NULL", "reply_to != ''");
+    } else if (filter === 'reposts') {
+        conds.push("text LIKE 'RT @%'");
+    }
+
+    const tokens = tokenizeSearchQuery(search);
+    if (tokens.length > 0) {
+        const tc = buildSqlTokenClause(['text', 'reply_to', 'note'], tokens, {
+            timestampColumns: ['timestamp']
+        });
+        if (tc.sql) {
+            conds.push(tc.sql);
+            params.push(...tc.params);
+        }
+    }
+
+    return { conds, params, tokens };
+}
+
+export function getTweetsSummary(startDate = null, endDate = null) {
+    const tables = getTables();
+    if (!tables.includes('posts')) {
+        return {
+            totalPosts: 0,
+            allTimePosts: 0,
+            originalCount: 0,
+            replyCount: 0,
+            repostCount: 0,
+            totalLikes: 0,
+            totalReposts: 0,
+            dailyCounts: []
+        };
+    }
+
+    const allTimePosts = Number(dbService.query('SELECT COUNT(*) AS c FROM posts')[0]?.c || 0);
+    const { conds, params } = buildTweetsFilterConditions({ startDate, endDate });
+    const whereSql = conds.length > 0 ? ` WHERE ${conds.join(' AND ')}` : '';
+
+    const aggRow = dbService.query(
+        `SELECT
+            COUNT(*) AS total_posts,
+            COALESCE(SUM(CASE WHEN text LIKE 'RT @%' THEN 1 ELSE 0 END), 0) AS repost_count,
+            COALESCE(SUM(CASE WHEN (text IS NULL OR text NOT LIKE 'RT @%') AND reply_to IS NOT NULL AND reply_to != '' THEN 1 ELSE 0 END), 0) AS reply_count,
+            COALESCE(SUM(CASE WHEN (text IS NULL OR text NOT LIKE 'RT @%') AND (reply_to IS NULL OR reply_to = '') THEN 1 ELSE 0 END), 0) AS original_count,
+            COALESCE(SUM(CASE WHEN text IS NULL OR text NOT LIKE 'RT @%' THEN COALESCE(likes, 0) ELSE 0 END), 0) AS total_likes,
+            COALESCE(SUM(CASE WHEN text IS NULL OR text NOT LIKE 'RT @%' THEN COALESCE(reposts, 0) ELSE 0 END), 0) AS total_reposts
+         FROM posts${whereSql}`,
+        params
+    )[0] || {};
+
+    const slotConds = [...conds, 'timestamp IS NOT NULL'];
+    const slotWhere = ` WHERE ${slotConds.join(' AND ')}`;
+    const slotRows = dbService.query(
+        `SELECT (CASE WHEN timestamp >= 0 THEN (timestamp / 900000) * 900000 ELSE ((timestamp - 899999) / 900000) * 900000 END) AS slot_ts,
+                COUNT(*) AS cnt
+         FROM posts${slotWhere}
+         GROUP BY slot_ts
+         ORDER BY slot_ts ASC`,
+        params
+    );
+
+    const dailyMap = new Map();
+    for (const r of slotRows) {
+        const d = new Date(r.slot_ts);
+        d.setHours(0, 0, 0, 0);
+        const dayTs = d.getTime();
+        dailyMap.set(dayTs, (dailyMap.get(dayTs) || 0) + Number(r.cnt || 0));
+    }
+    const dailyCounts = Array.from(dailyMap.entries(), ([timestamp, count]) => ({ timestamp, count }));
+
+    return {
+        totalPosts: Number(aggRow.total_posts || 0),
+        allTimePosts,
+        originalCount: Number(aggRow.original_count || 0),
+        replyCount: Number(aggRow.reply_count || 0),
+        repostCount: Number(aggRow.repost_count || 0),
+        totalLikes: Number(aggRow.total_likes || 0),
+        totalReposts: Number(aggRow.total_reposts || 0),
+        dailyCounts
+    };
+}
+
+export function getTweetsPage({
+    startDate = null,
+    endDate = null,
+    search = '',
+    filter = 'all',
+    page = 1,
+    pageSize = 50
+} = {}) {
+    const safePageSize = Math.max(1, Math.min(200, Number(pageSize) || 50));
+    const tables = getTables();
+    if (!tables.includes('posts')) {
+        return {
+            rows: [],
+            totalRows: 0,
+            allTimeRows: 0,
+            page: 1,
+            pageCount: 1,
+            pageSize: safePageSize,
+            tokens: [],
+            ownerHandle: null
+        };
+    }
+
+    const allTimeRows = Number(dbService.query('SELECT COUNT(*) AS c FROM posts')[0]?.c || 0);
+    const { conds, params, tokens } = buildTweetsFilterConditions({ startDate, endDate, search, filter });
+    const whereSql = conds.length > 0 ? ` WHERE ${conds.join(' AND ')}` : '';
+
+    const totalRows = Number(dbService.query(`SELECT COUNT(*) AS c FROM posts${whereSql}`, params)[0]?.c || 0);
+    const pageCount = Math.max(1, Math.ceil(totalRows / safePageSize));
+    const safePage = Math.max(1, Math.min(pageCount, Math.floor(Number(page) || 1)));
+    const offset = (safePage - 1) * safePageSize;
+
+    const rawRows = totalRows > 0
+        ? dbService.query(
+            `SELECT * FROM posts${whereSql} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
+            [...params, safePageSize, offset]
+        )
+        : [];
+
+    const mergedAsc = mergeNoteTweetDuplicates(rawRows);
+    const rows = mergedAsc.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0) || (b.id || 0) - (a.id || 0));
+
+    return {
+        rows,
+        totalRows,
+        allTimeRows,
+        page: safePage,
+        pageCount,
+        pageSize: safePageSize,
+        tokens,
+        ownerHandle: getTwitterOwnerHandle()
+    };
+}
+
 // --- Timeline / General ---
 
 export function getDateRangeData(tableName, startDate, endDate) {
