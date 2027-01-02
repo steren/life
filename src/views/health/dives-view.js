@@ -566,6 +566,17 @@ export class HealthDivesView extends DataView {
                             </div>
                         </div>
 
+                        <div class="add-dive-row add-dive-row-2">
+                            <div class="add-dive-field">
+                                <label for="dive-field-lat">Latitude (-90 to 90)</label>
+                                <input type="number" id="dive-field-lat" name="lat" class="text-input" min="-90" max="90" step="any" placeholder="e.g. 19.6399">
+                            </div>
+                            <div class="add-dive-field">
+                                <label for="dive-field-lng">Longitude (-180 to 180)</label>
+                                <input type="number" id="dive-field-lng" name="lng" class="text-input" min="-180" max="180" step="any" placeholder="e.g. -155.9969">
+                            </div>
+                        </div>
+
                         <div class="add-dive-row add-dive-row-4">
                             <div class="add-dive-field">
                                 <label for="dive-field-depth">Max depth (m)</label>
@@ -606,20 +617,6 @@ export class HealthDivesView extends DataView {
                                 <input type="number" id="dive-field-total-divers" name="total_divers" class="text-input" min="1" step="1">
                             </div>
                         </div>
-
-                        <details class="add-dive-coords-details">
-                            <summary class="add-dive-coords-summary">GPS coordinates (optional)</summary>
-                            <div class="add-dive-row add-dive-row-2 add-dive-coords-row">
-                                <div class="add-dive-field">
-                                    <label for="dive-field-lat">Latitude (-90 to 90)</label>
-                                    <input type="number" id="dive-field-lat" name="lat" class="text-input" min="-90" max="90" step="any" placeholder="19.6399">
-                                </div>
-                                <div class="add-dive-field">
-                                    <label for="dive-field-lng">Longitude (-180 to 180)</label>
-                                    <input type="number" id="dive-field-lng" name="lng" class="text-input" min="-180" max="180" step="any" placeholder="-155.9969">
-                                </div>
-                            </div>
-                        </details>
 
                         <div class="add-dive-field">
                             <label for="dive-field-note">Notes</label>
@@ -785,21 +782,51 @@ export class HealthDivesView extends DataView {
             }
         });
 
+        const syncAutofillCoords = () => {
+            const latEl = this.querySelector('#dive-field-lat');
+            const lngEl = this.querySelector('#dive-field-lng');
+            if (!latEl || !lngEl || latEl.value.trim() || lngEl.value.trim()) return;
+            const spotVal = this.querySelector('#dive-field-spot')?.value || '';
+            const defaults = findRecentSpotDefaults(spotVal, dataRepository.getDiveLogs());
+            if (defaults && defaults.lat !== null && defaults.lng !== null) {
+                latEl.value = String(defaults.lat);
+                lngEl.value = String(defaults.lng);
+                return;
+            }
+            const resolved = resolveDiveCoordinates({
+                spot: spotVal,
+                city: this.querySelector('#dive-field-city')?.value || '',
+                region: this.querySelector('#dive-field-region')?.value || '',
+                country: this.querySelector('#dive-field-country')?.value || ''
+            });
+            if (resolved) {
+                latEl.value = String(resolved[0]);
+                lngEl.value = String(resolved[1]);
+            }
+        };
+
         if (spotInput) {
             spotInput.addEventListener('change', () => {
                 const defaults = findRecentSpotDefaults(spotInput.value, dataRepository.getDiveLogs());
-                if (!defaults) return;
-                const fillIfEmpty = (selector, val) => {
-                    const el = this.querySelector(selector);
-                    if (el && !el.value.trim() && val) {
-                        el.value = val;
-                    }
-                };
-                fillIfEmpty('#dive-field-city', defaults.city);
-                fillIfEmpty('#dive-field-region', defaults.region);
-                fillIfEmpty('#dive-field-country', defaults.country);
-                fillIfEmpty('#dive-field-center', defaults.center);
+                if (defaults) {
+                    const fillIfEmpty = (selector, val) => {
+                        const el = this.querySelector(selector);
+                        if (el && !el.value.trim() && val) {
+                            el.value = val;
+                        }
+                    };
+                    fillIfEmpty('#dive-field-city', defaults.city);
+                    fillIfEmpty('#dive-field-region', defaults.region);
+                    fillIfEmpty('#dive-field-country', defaults.country);
+                    fillIfEmpty('#dive-field-center', defaults.center);
+                }
+                syncAutofillCoords();
             });
+        }
+
+        for (const sel of ['#dive-field-city', '#dive-field-region', '#dive-field-country']) {
+            const locInput = this.querySelector(sel);
+            if (locInput) locInput.addEventListener('change', syncAutofillCoords);
         }
 
         form.addEventListener('submit', (e) => {
@@ -820,8 +847,6 @@ export class HealthDivesView extends DataView {
             errorEl.hidden = true;
             errorEl.textContent = '';
         }
-        const coordsDetails = this.querySelector('.add-dive-coords-details');
-        if (coordsDetails) coordsDetails.open = false;
 
         const existingDives = dataRepository.getDiveLogs();
         const dateInput = this.querySelector('#dive-field-date');

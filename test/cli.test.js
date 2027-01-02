@@ -76,6 +76,8 @@ test('CLI Tool tests', async (t) => {
         const diveSchemaOut = execFileSync('node', [cliPath, 'schema', 'dives'], { encoding: 'utf8' });
         assert.match(diveSchemaOut, /max_depth_meters/);
         assert.match(diveSchemaOut, /_max_depth_feet/);
+        assert.match(diveSchemaOut, /Coordinates:/);
+        assert.match(diveSchemaOut, /--lat/);
 
         const unknownRes = spawnSync('node', [cliPath, 'schema', 'nonexistent_table'], { encoding: 'utf8' });
         assert.notStrictEqual(unknownRes.status, 0);
@@ -278,5 +280,98 @@ test('CLI Tool tests', async (t) => {
         assert.strictEqual(rows2[0].solar_kwh, 36.8);
         assert.strictEqual(rows2[0].grid_import_kwh, 0.4);
         assert.strictEqual(rows2[0].source, 'pge,tesla');
+    });
+
+    await t.test('supports --lat/--lng (including negative coordinates), missing-coordinate tips, and single-row "life.js add"', () => {
+        const dir = makeTempDir();
+        const spatialDb = path.join(dir, 'spatial.sqlite');
+
+        // 1. Importing unmapped dive spot without coordinates succeeds and prints a helpful coordinate lookup tip
+        const noCoordOut = execFileSync(
+            'node',
+            [cliPath, 'import', spatialDb, '-', '--table', 'dives', '--source', 'trip'],
+            {
+                input: 'timestamp,dive_number,spot,country,max_depth_meters\n2025-09-01T10:00:00,201,Uncharted Pinnacle,Fiji,24.5\n',
+                encoding: 'utf8'
+            }
+        );
+        assert.match(noCoordOut, /Tip: 1 dive row has no lat\/lng coordinates/);
+
+        // 2. Re-importing with --lat and --lon (including negative values) populates coordinates; per-row lat/lng overrides CLI defaults
+        const multiDivesCsv = [
+            'timestamp,dive_number,spot,country,lat,lng,max_depth_meters',
+            '2025-09-01T10:00:00,201,Uncharted Pinnacle,Fiji,,,24.5',
+            '2025-09-02T10:00:00,202,Custom Reef,Fiji,-17.7500,177.0500,19.0'
+        ].join('\n');
+        const withCoordsOut = execFileSync(
+            'node',
+            [cliPath, 'import', spatialDb, '-', '--table', 'dives', '--source', 'trip', '--lat', '-18.1416', '--lon', '-178.4419'],
+            { input: multiDivesCsv, encoding: 'utf8' }
+        );
+        assert.ok(!withCoordsOut.includes('no lat/lng coordinates'), 'Tip should not print when all dives have coordinates');
+
+        // 3. --lat / --lng also satisfies required coordinates on visits CSVs that omit lat,lng columns
+        execFileSync(
+            'node',
+            [cliPath, 'import', spatialDb, '-', '--table', 'visits', '--source', 'manual_visit', '--lat', '35.6580', '--lng', '139.7016'],
+            {
+                input: 'timestamp,name\n2025-09-05T14:00:00,Shibuya Crossing\n',
+                encoding: 'utf8'
+            }
+        );
+
+        // 4. Single-row "life.js add" supports kebab-case schema flags, unit helpers (--max-depth-feet), negative coordinates, and --backup
+        const addOut = execFileSync('node', [
+            cliPath, 'add', spatialDb,
+            '--table', 'dives',
+            '--timestamp', '2025-09-10T09:15:00',
+            '--dive-number', '203',
+            '--spot', 'Manta Point',
+            '--country', 'Indonesia',
+            '--lat', '-8.7278',
+            '--lng', '115.4586',
+            '--max-depth-feet', '65',
+            '--duration-minutes', '51',
+            '--note', 'Three reef mantas at cleaning station',
+            '--backup'
+        ], { encoding: 'utf8' });
+        assert.match(addOut, /Created backup/);
+        assert.match(addOut, /Added 1 row into "dives"/);
+        assert.strictEqual(fs.existsSync(`${spatialDb}.bak`), true);
+
+        // Rejects unpaired --lat without --lng and out-of-range coordinates
+        const unpairedRes = spawnSync('node', [
+            cliPath, 'add', spatialDb, '--table', 'dives', '--timestamp', '2025-09-11', '--lat', '10.5'
+        ], { encoding: 'utf8' });
+        assert.notStrictEqual(unpairedRes.status, 0);
+        assert.match(unpairedRes.stderr, /--lat and --lng must be provided together/);
+
+        const outOfRangeRes = spawnSync('node', [
+            cliPath, 'import', spatialDb, '-', '--table', 'dives', '--lat', '95', '--lng', '10'
+        ], { input: 'timestamp,spot\n2025-09-11,Test\n', encoding: 'utf8' });
+        assert.notStrictEqual(outOfRangeRes.status, 0);
+        assert.match(outOfRangeRes.stderr, /between -90 and 90/);
+
+        const db = new DatabaseSync(spatialDb);
+        const dives = db.prepare('SELECT dive_number, spot, lat, lng, max_depth_meters, note, source FROM dives ORDER BY dive_number ASC').all();
+        const visit = db.prepare('SELECT name, lat, lng FROM visits').get();
+        db.close();
+
+        assert.strictEqual(dives.length, 3);
+        assert.strictEqual(dives[0].dive_number, 201);
+        assert.strictEqual(dives[0].lat, -18.1416);
+        assert.strictEqual(dives[0].lng, -178.4419);
+        assert.strictEqual(dives[1].dive_number, 202);
+        assert.strictEqual(dives[1].lat, -17.75);
+        assert.strictEqual(dives[1].lng, 177.05);
+        assert.strictEqual(dives[2].dive_number, 203);
+        assert.strictEqual(dives[2].lat, -8.7278);
+        assert.strictEqual(dives[2].lng, 115.4586);
+        assert.strictEqual(dives[2].max_depth_meters, 19.81); // 65 ft -> 19.81 m
+        assert.strictEqual(dives[2].source, 'manual');
+
+        assert.strictEqual(visit.name, 'Shibuya Crossing');
+        assert.strictEqual(visit.lat, 35.658);
+        assert.strictEqual(visit.lng, 139.7016);
     });
 });

@@ -676,6 +676,20 @@ export class DataImporter {
             }
         }
 
+        const explicitLat = options.customMapping?.defaultLat;
+        const explicitLng = options.customMapping?.defaultLng;
+        if (typeof explicitLat === 'number' && Number.isFinite(explicitLat) &&
+            typeof explicitLng === 'number' && Number.isFinite(explicitLng)) {
+            for (const tbl of ['dives', 'visits', 'location']) {
+                if (!tables.has(tbl)) continue;
+                const missingOrDiffCoords = dbService.query(
+                    `SELECT 1 FROM "${tbl}" WHERE import_batch_id = ? AND (lat IS NULL OR lng IS NULL OR ABS(lat - ?) > 1e-6 OR ABS(lng - ?) > 1e-6) LIMIT 1`,
+                    [batchId, explicitLat, explicitLng]
+                );
+                if (missingOrDiffCoords.length > 0) return null;
+            }
+        }
+
         return prior[0];
     }
 

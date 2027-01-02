@@ -153,6 +153,8 @@ async function importDecodedPayload(host, filename, text, utf8Bytes, options = {
             defaultCurrency: options.currency,
             accountName: options.account,
             defaultLocation: options.location,
+            defaultLat: options.lat,
+            defaultLng: options.lng,
             columnOverrides: options.columnOverrides
         });
         if (!mappingBuild.ok) {
@@ -226,12 +228,22 @@ async function importDecodedPayload(host, filename, text, utf8Bytes, options = {
         const skipNote = result.skippedInvalidRows > 0
             ? `, skipped ${result.skippedInvalidRows} invalid row${result.skippedInvalidRows === 1 ? '' : 's'}`
             : '';
+        const verb = options.isSingleRowAdd ? 'Added' : 'Imported';
         console.log(
-            `Imported ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${effectiveOptions.customMapping.source}"${skipNote}, errors: ${result.errors || 0}).`
+            `${verb} ${result.success} row${result.success === 1 ? '' : 's'} into "${options.targetTable}" (source: "${effectiveOptions.customMapping.source}"${skipNote}${options.isSingleRowAdd ? '' : `, errors: ${result.errors || 0}`}).`
         );
         if (Array.isArray(result.errorDetails) && result.errorDetails.length > 0) {
             for (const detail of result.errorDetails.slice(0, 5)) {
                 console.warn(`  Skipped row: ${detail}`);
+            }
+        }
+        if (options.targetTable === 'dives' && !options.demo) {
+            const diveItems = parsed?.itemsByTable?.dives || [];
+            const missingCoords = diveItems.filter(d => d.lat == null || d.lng == null).length;
+            if (missingCoords > 0) {
+                console.log(
+                    `  Tip: ${missingCoords} dive row${missingCoords === 1 ? ' has' : 's have'} no lat/lng coordinates and will not appear on maps. Look up coordinates and include lat,lng (or pass --lat <deg> --lng <deg>).`
+                );
             }
         }
         return { errors: result.errors || 0, imported: result.success || 0 };
@@ -611,13 +623,53 @@ function schemaCmd(rawTable) {
         }
     }
 
-    const sampleCols = schemaFields
+    const hasLatLng = schemaFields.some(f => f.key === 'lat') && schemaFields.some(f => f.key === 'lng');
+    const hasTravelCoords = schemaFields.some(f => f.key === 'start_lat') && schemaFields.some(f => f.key === 'end_lat');
+    if (hasLatLng) {
+        console.log('\nCoordinates:');
+        console.log('  Always look up and supply decimal-degree lat (-90..90) and lng (-180..180) for spots/places');
+        console.log('  (via lat,lng columns or --lat <deg> --lng <deg>) so entries appear on maps.');
+    } else if (hasTravelCoords) {
+        console.log('\nCoordinates:');
+        console.log('  Look up and include start_lat,start_lng and end_lat,end_lng when origin/destination are known.');
+    }
+
+    const baseSampleKeys = schemaFields
         .filter(f => !f.schemaOnly || f.key === 'amount_cents' || f.key === 'balance_cents')
         .slice(0, 4)
-        .map(f => f.key)
-        .join(',');
-    console.log(`\nExample:\n  node life.js import <db_path> - --table ${meta.table} --source agent <<'CSV'\n  ${sampleCols}\n  CSV`);
+        .map(f => f.key);
+    if (hasLatLng) {
+        if (!baseSampleKeys.includes('lat')) baseSampleKeys.push('lat');
+        if (!baseSampleKeys.includes('lng')) baseSampleKeys.push('lng');
+    }
+    const sampleCols = baseSampleKeys.join(',');
+    const addFlagsExample = baseSampleKeys
+        .slice(0, 4)
+        .map(k => `--${k.replace(/_/g, '-')} <val>`)
+        .concat(hasLatLng && !baseSampleKeys.slice(0, 4).includes('lat') ? ['--lat <deg> --lng <deg>'] : [])
+        .join(' ');
+    console.log(`\nExamples:\n  node life.js add <db_path> --table ${meta.table} ${addFlagsExample} --backup\n  node life.js import <db_path> - --table ${meta.table} --source agent --backup <<'CSV'\n  ${sampleCols}\n  CSV`);
     return 0;
+}
+
+function parseCoordinatePair(rawLat, rawLng) {
+    const hasLat = rawLat !== null && rawLat !== undefined && String(rawLat).trim() !== '';
+    const hasLng = rawLng !== null && rawLng !== undefined && String(rawLng).trim() !== '';
+    if (!hasLat && !hasLng) {
+        return { ok: true, lat: null, lng: null };
+    }
+    if (!hasLat || !hasLng) {
+        return { ok: false, error: '--lat and --lng must be provided together.' };
+    }
+    const lat = Number(String(rawLat).trim());
+    const lng = Number(String(rawLng).trim());
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+        return { ok: false, error: `Invalid --lat "${rawLat}". Expected decimal degrees between -90 and 90.` };
+    }
+    if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+        return { ok: false, error: `Invalid --lng "${rawLng}". Expected decimal degrees between -180 and 180.` };
+    }
+    return { ok: true, lat, lng };
 }
 
 function parseImportCliArgs(rawArgs) {
@@ -631,6 +683,8 @@ function parseImportCliArgs(rawArgs) {
     let currency = '';
     let account = '';
     let location = '';
+    let rawLat = null;
+    let rawLng = null;
     let demo = false;
     let skipUnchangedFiles = false;
     let skipInvalidRows = false;
@@ -639,7 +693,8 @@ function parseImportCliArgs(rawArgs) {
 
     const valueFlags = new Set([
         '--provider', '--table', '--source', '--map',
-        '--delimiter', '--date-order', '--currency', '--account', '--location'
+        '--delimiter', '--date-order', '--currency', '--account', '--location',
+        '--lat', '--latitude', '--lng', '--lon', '--longitude'
     ]);
 
     for (let i = 1; i < rawArgs.length; i++) {
@@ -696,6 +751,8 @@ function parseImportCliArgs(rawArgs) {
             else if (flag === '--currency') currency = val;
             else if (flag === '--account') account = val;
             else if (flag === '--location') location = val;
+            else if (flag === '--lat' || flag === '--latitude') rawLat = val;
+            else if (flag === '--lng' || flag === '--lon' || flag === '--longitude') rawLng = val;
             continue;
         }
 
@@ -717,6 +774,8 @@ function parseImportCliArgs(rawArgs) {
         currency,
         account,
         location,
+        rawLat,
+        rawLng,
         demo,
         skipUnchangedFiles,
         skipInvalidRows,
@@ -745,6 +804,8 @@ async function importCmd(host, rawArgs) {
         currency,
         account,
         location,
+        rawLat,
+        rawLng,
         demo,
         skipUnchangedFiles,
         skipInvalidRows,
@@ -782,6 +843,16 @@ async function importCmd(host, rawArgs) {
     const dateOrder = normalizeCliDateOrder(rawDateOrder);
     if (!dateOrder) {
         console.error(`Error: Invalid --date-order "${rawDateOrder}". Expected auto, ymd, mdy, or dmy.`);
+        return 1;
+    }
+
+    const coordCheck = parseCoordinatePair(rawLat, rawLng);
+    if (!coordCheck.ok) {
+        console.error(`Error: ${coordCheck.error}`);
+        return 1;
+    }
+    if (coordCheck.lat !== null && !targetTable) {
+        console.error('Error: --lat and --lng require --table <table_name> (e.g. dives, visits, or location).');
         return 1;
     }
 
@@ -842,6 +913,8 @@ async function importCmd(host, rawArgs) {
             currency,
             account,
             location,
+            lat: coordCheck.lat,
+            lng: coordCheck.lng,
             columnOverrides,
             demo,
             skipUnchangedFiles,
@@ -860,6 +933,196 @@ async function importCmd(host, rawArgs) {
 
         dbService.verifyIntegrity();
         await host.writeBytesAtomic(dbPath, dbService.export());
+        return outcome.errors > 0 ? 1 : 0;
+    } finally {
+        dbService.close();
+    }
+}
+
+function resolveAddFieldKey(rawFlagName, meta) {
+    const norm = String(rawFlagName || '').trim().toLowerCase().replace(/-/g, '_');
+    if (!norm) return null;
+    if (norm === 'lon' || norm === 'longitude') {
+        if (meta.fields.some(f => f.key === 'lng')) return 'lng';
+    }
+    if (norm === 'latitude') {
+        if (meta.fields.some(f => f.key === 'lat')) return 'lat';
+    }
+
+    const validFields = meta.fields.filter(f => f.type !== 'extra' && f.key !== 'source');
+    const exact = validFields.find(f => f.key.toLowerCase() === norm);
+    if (exact) return exact.key;
+
+    const helper = validFields.find(f => f.key.toLowerCase() === `_${norm}`);
+    if (helper) return helper.key;
+
+    const aliasMatch = validFields.find(f =>
+        (f.aliases || []).some(a => a.toLowerCase().replace(/[\s-]+/g, '_') === norm)
+    );
+    return aliasMatch ? aliasMatch.key : null;
+}
+
+function parseAddCliArgs(rawArgs) {
+    const positionals = [];
+    let rawTable = null;
+    let source = 'manual';
+    let rawDateOrder = 'auto';
+    let backup = false;
+    const rawEntries = [];
+
+    for (let i = 1; i < rawArgs.length; i++) {
+        const arg = rawArgs[i];
+        if (!arg.startsWith('--')) {
+            positionals.push(arg);
+            continue;
+        }
+
+        let flag = arg;
+        let inlineVal = null;
+        const eqIdx = arg.indexOf('=');
+        if (eqIdx !== -1) {
+            flag = arg.slice(0, eqIdx);
+            inlineVal = arg.slice(eqIdx + 1);
+        }
+
+        if (flag === '--backup') {
+            backup = true;
+            continue;
+        }
+
+        const val = inlineVal !== null ? inlineVal : rawArgs[++i];
+        if (val === undefined || val === '--backup') {
+            return { error: `Missing value for ${flag}.` };
+        }
+
+        if (flag === '--table') {
+            rawTable = val;
+        } else if (flag === '--source') {
+            source = val;
+        } else if (flag === '--date-order') {
+            rawDateOrder = val;
+        } else if (flag === '--set') {
+            const setEq = val.indexOf('=');
+            if (setEq <= 0) {
+                return { error: `Invalid --set "${val}". Expected "<column>=<value>".` };
+            }
+            rawEntries.push({
+                rawName: val.slice(0, setEq).trim(),
+                value: val.slice(setEq + 1)
+            });
+        } else {
+            rawEntries.push({
+                rawName: flag.slice(2),
+                value: val
+            });
+        }
+    }
+
+    return {
+        dbPath: positionals[0] || null,
+        extraPositionals: positionals.slice(1),
+        rawTable,
+        source,
+        rawDateOrder,
+        backup,
+        rawEntries
+    };
+}
+
+async function addCmd(host, rawArgs) {
+    const parsed = parseAddCliArgs(rawArgs);
+    if (parsed.error) {
+        console.error(`Error: ${parsed.error}`);
+        return 1;
+    }
+    if (parsed.extraPositionals.length > 0) {
+        console.error(`Error: Unexpected positional argument "${parsed.extraPositionals[0]}". Pass fields as --<column> <value>.`);
+        return 1;
+    }
+    if (!parsed.dbPath || !parsed.rawTable) {
+        console.error('Error: Usage: node life.js add <db_path> --table <table_name> --<column> <value> [...] [--backup]');
+        return 1;
+    }
+
+    const targetTable = resolveTargetTableName(parsed.rawTable);
+    if (!targetTable) {
+        const allTables = CUSTOM_CSV_TABLES.map(t => t.table).join(', ');
+        console.error(`Error: Unknown target table "${parsed.rawTable}".\nValid tables: ${allTables}`);
+        return 1;
+    }
+
+    const dateOrder = normalizeCliDateOrder(parsed.rawDateOrder);
+    if (!dateOrder) {
+        console.error(`Error: Invalid --date-order "${parsed.rawDateOrder}". Expected auto, ymd, mdy, or dmy.`);
+        return 1;
+    }
+
+    const meta = getCustomCsvTableMeta(targetTable);
+    const fieldValues = new Map();
+    for (const { rawName, value } of parsed.rawEntries) {
+        const key = resolveAddFieldKey(rawName, meta);
+        if (!key) {
+            const validFlags = meta.fields
+                .filter(f => f.type !== 'extra' && f.key !== 'source')
+                .map(f => `--${f.key.replace(/^_/, '').replace(/_/g, '-')}`)
+                .join(', ');
+            console.error(`Error: Unknown field "--${rawName}" for table "${targetTable}".\nValid flags: ${validFlags}`);
+            return 1;
+        }
+        fieldValues.set(key, value);
+    }
+
+    if (fieldValues.size === 0) {
+        console.error(`Error: Provide at least one column flag for "${targetTable}" (run "node life.js schema ${targetTable}" to inspect columns).`);
+        return 1;
+    }
+
+    if (fieldValues.has('lat') || fieldValues.has('lng')) {
+        const coordCheck = parseCoordinatePair(fieldValues.get('lat'), fieldValues.get('lng'));
+        if (!coordCheck.ok) {
+            console.error(`Error: ${coordCheck.error}`);
+            return 1;
+        }
+    }
+
+    const keys = [...fieldValues.keys()];
+    const headerLine = keys.map(escapeCsvField).join(',');
+    const valueLine = keys.map(k => escapeCsvField(fieldValues.get(k))).join(',');
+    const csvText = `${headerLine}\n${valueLine}\n`;
+    const utf8Bytes = new TextEncoder().encode(csvText);
+    const columnOverrides = keys.map(k => ({ csvColumn: k, targetField: k }));
+
+    const dbExists = await host.exists(parsed.dbPath);
+    if (parsed.backup && dbExists) {
+        const bakPath = `${parsed.dbPath}.bak`;
+        await host.copyFile(parsed.dbPath, bakPath);
+        console.log(`Created backup at ${bakPath}`);
+    }
+
+    const initialBytes = dbExists ? await host.readBytes(parsed.dbPath) : null;
+    await dbService.connectBytes(initialBytes);
+    try {
+        const outcome = await importDecodedPayload(
+            host,
+            `${parsed.source || targetTable}_add.csv`,
+            csvText,
+            utf8Bytes,
+            {
+                targetTable,
+                source: parsed.source || 'manual',
+                delimiter: ',',
+                dateOrder,
+                columnOverrides,
+                isSingleRowAdd: true,
+                useStdin: true
+            },
+            'add'
+        );
+        if (outcome.imported === 0 && outcome.errors > 0) {
+            return 1;
+        }
+        dbService.verifyIntegrity();
+        await host.writeBytesAtomic(parsed.dbPath, dbService.export());
         return outcome.errors > 0 ? 1 : 0;
     } finally {
         dbService.close();
@@ -927,6 +1190,9 @@ export async function runCli(args, host = cliHost) {
         if (command === 'import') {
             return await importCmd(host, args);
         }
+        if (command === 'add') {
+            return await addCmd(host, args);
+        }
 
         console.error(`Error: Unknown command "${command}"`);
         printUsage();
@@ -946,6 +1212,7 @@ Usage:
   node life.js optimize <db_path>
   node life.js export <db_path> <output_dir> [--format jsonl|csv]
   node life.js rollback <db_path> <batch_id>
+  node life.js add <db_path> --table <name> --<column> <value> [...] [--backup]
   node life.js import <db_path> <file_or_dir_or_-> [options]
 
   (Portable across Node.js, Deno, and Bun via WebAssembly SQLite & standard Web APIs.)
@@ -959,6 +1226,8 @@ Import Options:
   --currency <code>     Default ISO 4217 currency for finance --table imports (default: auto / USD)
   --account <name>      Target account name for finance transactions / balances imports
   --location <name>     Property/meter location for energy & water imports (prompts interactively when omitted)
+  --lat <deg>           Default latitude (-90..90) for spatial --table imports (dives, visits, location)
+  --lng <deg>           Default longitude (-180..180, alias --lon) for spatial --table imports
   --stdin               Read CSV/JSON/ICS payload from standard input (same as passing "-" as input path)
   --provider <name>     Force a built-in data provider (pge, tesla, sfcu, amex, sg, withings, cronometer, google_timeline, google_calendar, spotify, flume, twitter)
   --skip-unchanged      Skip files whose SHA-256 already exists in import_batches

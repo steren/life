@@ -1316,6 +1316,16 @@ export function validateCustomCsvMapping(mappingConfig) {
     if (!meta) return { valid: false, reason: 'Select a target data type.' };
 
     const assigned = new Set(Object.values(mappingConfig.columnMap || {}).filter(Boolean));
+    const hasDefaultCoords = Number.isFinite(mappingConfig?.defaultLat) &&
+        Number.isFinite(mappingConfig?.defaultLng) &&
+        meta.fields.some(f => f.key === 'lat') &&
+        meta.fields.some(f => f.key === 'lng');
+    const effectiveAssigned = new Set(assigned);
+    if (hasDefaultCoords) {
+        effectiveAssigned.add('lat');
+        effectiveAssigned.add('lng');
+    }
+
     const timeKey = meta.timeMode === 'none' ? null : (meta.timeMode === 'date' ? 'date' : 'timestamp');
     if (timeKey && !assigned.has(timeKey)) {
         const label = meta.fields.find(f => f.key === timeKey)?.label || 'Date';
@@ -1364,13 +1374,13 @@ export function validateCustomCsvMapping(mappingConfig) {
     }
 
     for (const field of meta.fields) {
-        if (field.required && field.key !== timeKey && !assigned.has(field.key)) {
+        if (field.required && field.key !== timeKey && !effectiveAssigned.has(field.key)) {
             return { valid: false, reason: `Map a column to "${field.label}" to continue.` };
         }
     }
 
     if (timeKey) {
-        const nonTimeCount = Array.from(assigned).filter(k => k !== timeKey && k !== '_time_of_day' && k !== 'source').length;
+        const nonTimeCount = Array.from(effectiveAssigned).filter(k => k !== timeKey && k !== '_time_of_day' && k !== 'source').length;
         if (nonTimeCount === 0) {
             return { valid: false, reason: 'Map at least one measurement or text column besides Date.' };
         }
@@ -1415,6 +1425,8 @@ export function buildTableMappingConfigForCsv(text, rawTableName, {
     defaultCurrency = '',
     accountName = '',
     defaultLocation = '',
+    defaultLat = null,
+    defaultLng = null,
     columnOverrides = []
 } = {}) {
     const resolvedTable = resolveTargetTableName(rawTableName);
@@ -1486,6 +1498,8 @@ export function buildTableMappingConfigForCsv(text, rawTableName, {
         defaultCurrency: effectiveCurrency,
         accountName: String(accountName || '').trim(),
         defaultLocation: String(defaultLocation || '').trim(),
+        defaultLat: typeof defaultLat === 'number' && Number.isFinite(defaultLat) ? defaultLat : null,
+        defaultLng: typeof defaultLng === 'number' && Number.isFinite(defaultLng) ? defaultLng : null,
         source: effectiveSource,
         overrideSource: Boolean(overrideSource),
         columnMap
@@ -1546,6 +1560,13 @@ export function mapCustomCsvRows(rows, mappingConfig) {
     const defaultCurrency = String(mappingConfig.defaultCurrency || 'USD').trim().toUpperCase() || 'USD';
     const defaultAccountName = String(mappingConfig.accountName || '').trim();
     const defaultLocation = String(mappingConfig.defaultLocation || '').trim().replace(/\s+/g, ' ');
+    const defaultLat = typeof mappingConfig.defaultLat === 'number' && Number.isFinite(mappingConfig.defaultLat)
+        ? mappingConfig.defaultLat
+        : null;
+    const defaultLng = typeof mappingConfig.defaultLng === 'number' && Number.isFinite(mappingConfig.defaultLng)
+        ? mappingConfig.defaultLng
+        : null;
+    const hasDefaultCoords = defaultLat !== null && defaultLng !== null;
     const columnMap = mappingConfig.columnMap || {};
 
     const fieldByKey = new Map(meta.fields.map(f => [f.key, f]));
@@ -1949,6 +1970,13 @@ export function mapCustomCsvRows(rows, mappingConfig) {
                     continue;
                 }
             }
+        }
+
+        if ((table === 'dives' || table === 'visits' || table === 'location') &&
+            (out.lat === undefined || out.lng === undefined) &&
+            hasDefaultCoords) {
+            if (out.lat === undefined) out.lat = defaultLat;
+            if (out.lng === undefined) out.lng = defaultLng;
         }
 
         if (table === 'dives') {

@@ -59,6 +59,7 @@ Options:
 - `--delimiter <auto|,|;|tab>` / `--date-order <auto|ymd|mdy|dmy>`: Override delimiter or slash-date order for `--table` imports.
 - `--currency <code>` / `--account <name>`: Default ISO 4217 currency and target account name for finance imports (`transactions`, `balances`).
 - `--location <name>`: Property or service address for energy & water imports (`electricity_hourly`, `gas_daily`, `water_daily`; embedded file locations automatically reuse a uniquely prefix-matched existing database location, and otherwise prompt interactively or require `--location`).
+- `--lat <deg>` / `--lng <deg>` (alias `--lon`): Default decimal-degree coordinates (`-90..90`, `-180..180`) for spatial `--table` imports (`dives`, `visits`, `location`) when rows omit `lat`/`lng` columns.
 - `--stdin`: Read CSV/TSV/JSON/ICS payload from standard input (equivalent to passing `-` as the input path).
 - `--provider <name>`: Force a built-in data importer (e.g., `pge`, `tesla`, `sfcu`, `amex`, `sg`, `withings`, `cronometer`, `google_timeline`, `google_calendar`, `spotify`, `flume`, `twitter`).
 - `--skip-unchanged`: Skip files whose SHA-256 hash is already recorded in `import_batches`.
@@ -66,13 +67,22 @@ Options:
 - `--backup`: Write `<db_path>.bak` before modifying an existing database.
 - `--demo`: Seeds demo `balances` snapshots and adds custom note annotations for 2025 records.
 
-Agent CSV push example (`stdin` heredoc):
+Single-row CLI insert (`add`) and agent CSV push (`stdin` heredoc) — when inserting spatial records (`dives`, `visits`, `location`, `travels`), look up and include `lat` and `lng` so entries appear on maps:
 
 ```bash
 node life.js schema dives                               # Inspect exact schema columns & unit helpers
+
+# Insert one dive directly via CLI flags:
+node life.js add life.sqlite --table dives \
+  --timestamp 2026-03-14T09:30:00 --dive-number 142 \
+  --spot "Blue Corner" --country Palau --lat 7.1353 --lng 134.2219 \
+  --max-depth-meters 29.4 --duration-minutes 48 --bottom-temp-c 28.0 \
+  --note "Grey reef sharks on incoming current" --backup
+
+# Or batch-import CSV over stdin:
 node life.js import life.sqlite - --table dives --source agent_divelog --backup <<'CSV'
-timestamp,dive_number,spot,country,max_depth_meters,duration_minutes,bottom_temp_c,note
-2026-03-14T09:30:00,142,Blue Corner,Palau,29.4,48,28.0,Grey reef sharks on incoming current
+timestamp,dive_number,spot,country,lat,lng,max_depth_meters,duration_minutes,bottom_temp_c,note
+2026-03-14T09:30:00,142,Blue Corner,Palau,7.1353,134.2219,29.4,48,28.0,Grey reef sharks on incoming current
 CSV
 ```
 
