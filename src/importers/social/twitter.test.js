@@ -69,13 +69,16 @@ test('mapRow expands shortened t.co URLs, decodes HTML entities, and imports not
             noteTweetId: 'nt-42',
             createdAt: '2025-09-01T12:00:00.000Z',
             core: {
-                text: 'Long note: https://t.co/xyz &amp; more',
-                urls: [{ url: 'https://t.co/xyz', expanded_url: 'https://example.org/deep-dive' }]
+                text: 'Long note: https://t.co/xyz &amp; https://t.co/camel',
+                urls: [
+                    { url: 'https://t.co/xyz', expanded_url: 'https://example.org/deep-dive' },
+                    { shortUrl: 'https://t.co/camel', expandedUrl: 'https://example.org/camel-case' }
+                ]
             }
         }
     }];
     assert.strictEqual(TwitterImporter.detect(noteArchive), true);
     const mappedNote = TwitterImporter.mapRow(TwitterImporter.extractItems(noteArchive)[0]);
     assert.strictEqual(mappedNote.post_id, 'nt-42');
-    assert.strictEqual(mappedNote.text, 'Long note: https://example.org/deep-dive & more');
+    assert.strictEqual(mappedNote.text, 'Long note: https://example.org/deep-dive & https://example.org/camel-case');
 });

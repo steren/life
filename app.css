@@ -1928,6 +1928,7 @@ timeline-view {
 .stat-icon {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
     color: var(--text-muted);
 }
 
@@ -2360,7 +2361,243 @@ chart-card canvas {
 
 .day-content {
     flex: 1;
+    min-width: 0;
     padding: 0.5rem;
+}
+
+/* Timeline Tweet Cards */
+.day-tweets-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    container-type: inline-size;
+}
+
+.day-stats-list + .day-tweets-list {
+    margin-block-start: 0.65rem;
+}
+
+.tweet-card {
+    display: grid;
+    grid-template-columns: 2.15rem minmax(0, 1fr);
+    column-gap: 0.7rem;
+    row-gap: 0.24rem;
+    align-items: start;
+    max-inline-size: 38rem;
+    padding: 0.75rem 0.95rem;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--bg-color) 48%, var(--card-bg));
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.tweet-card:hover {
+    border-color: color-mix(in srgb, var(--primary-color) 42%, var(--border-color));
+}
+
+.tweet-avatar {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    inline-size: 2.15rem;
+    block-size: 2.15rem;
+    border-radius: var(--radius-pill);
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--secondary-color) 14%, var(--surface-muted));
+    color: var(--secondary-color);
+    flex-shrink: 0;
+}
+
+.tweet-card > :not(.tweet-avatar) {
+    grid-column: 2;
+    min-inline-size: 0;
+}
+
+.tweet-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    line-height: 1.3;
+}
+
+.tweet-meta {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    min-inline-size: 0;
+}
+
+.tweet-author {
+    font-weight: var(--weight-heading);
+    font-size: 0.92rem;
+    color: var(--text-color);
+    text-decoration: none;
+}
+
+a.tweet-author:hover,
+a.tweet-author:focus-visible {
+    color: var(--secondary-color);
+    text-decoration: underline;
+}
+
+.tweet-sep,
+.tweet-time {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+a.tweet-time:hover,
+a.tweet-time:focus-visible {
+    color: var(--secondary-color);
+    text-decoration: underline;
+}
+
+.tweet-permalink {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.15rem;
+    margin: -0.15rem;
+    border-radius: calc(var(--radius) * 0.75);
+    color: var(--text-muted);
+    opacity: 0.6;
+    flex-shrink: 0;
+    transition: color 0.12s ease, opacity 0.12s ease, background-color 0.12s ease;
+}
+
+.tweet-card:hover .tweet-permalink,
+.tweet-permalink:focus-visible {
+    opacity: 1;
+}
+
+.tweet-permalink:hover,
+.tweet-permalink:focus-visible {
+    color: var(--secondary-color);
+    background: var(--hover-surface);
+}
+
+.tweet-context {
+    font-size: 0.8rem;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.tweet-context.is-repost {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+}
+
+.tweet-context.is-repost svg {
+    color: var(--chart-green);
+    flex-shrink: 0;
+}
+
+.tweet-text {
+    margin: 0.08rem 0 0;
+    font-size: 0.95rem;
+    line-height: 1.48;
+    font-weight: 400;
+    color: var(--text-color);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.tweet-entity,
+.tweet-link {
+    color: var(--secondary-color);
+    text-decoration: none;
+}
+
+.tweet-entity:hover,
+.tweet-entity:focus-visible,
+.tweet-link:hover,
+.tweet-link:focus-visible {
+    text-decoration: underline;
+}
+
+.tweet-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-block-start: 0.3rem;
+}
+
+.tweet-attachment {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.42rem;
+    padding: 0.32rem 0.65rem;
+    border: var(--border-width) solid var(--border-color);
+    border-radius: var(--radius);
+    background: var(--card-bg);
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    font-weight: var(--weight-strong);
+    text-decoration: none;
+    transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+}
+
+.tweet-attachment svg:first-child {
+    color: var(--secondary-color);
+    flex-shrink: 0;
+}
+
+.tweet-attachment svg:last-child {
+    opacity: 0.65;
+    flex-shrink: 0;
+}
+
+.tweet-attachment:hover,
+.tweet-attachment:focus-visible {
+    border-color: var(--primary-color);
+    background: var(--hover-surface);
+    color: var(--text-color);
+}
+
+.tweet-footer {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.15rem;
+    margin-block-start: 0.3rem;
+    padding-block-start: 0.1rem;
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.tweet-metric {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    line-height: 1;
+}
+
+.tweet-metric.is-repost svg {
+    color: var(--chart-green);
+}
+
+.tweet-metric.is-like svg {
+    color: var(--chart-red);
+}
+
+@container (max-width: 360px) {
+    .tweet-card {
+        grid-template-columns: 1.8rem minmax(0, 1fr);
+        column-gap: 0.55rem;
+        padding: 0.65rem 0.75rem;
+    }
+
+    .tweet-avatar {
+        inline-size: 1.8rem;
+        block-size: 1.8rem;
+    }
 }
 
 /* Loading Overlay */

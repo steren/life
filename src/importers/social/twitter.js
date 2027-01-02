@@ -20,8 +20,10 @@ function expandTweetUrls(fullText, tweet) {
     for (const list of urlGroups) {
         if (!Array.isArray(list)) continue;
         for (const entry of list) {
-            if (entry && entry.url && entry.expanded_url) {
-                result = result.split(entry.url).join(entry.expanded_url);
+            const shortUrl = entry && (entry.url || entry.shortUrl);
+            const expandedUrl = entry && (entry.expanded_url || entry.expandedUrl);
+            if (shortUrl && expandedUrl) {
+                result = result.split(shortUrl).join(expandedUrl);
             }
         }
     }

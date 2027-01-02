@@ -1370,10 +1370,14 @@ export class TimelineView extends DataView {
 
         // 9. Fetch Social Posts (Twitter)
         try {
+            const ownerHandle = dataRepository.getTwitterOwnerHandle();
             read('posts').forEach(row => {
                 events.push({
                     timestamp: row.timestamp,
                     type: 'post',
+                    post_id: row.post_id,
+                    source: row.source,
+                    author_handle: (!row.source || row.source === 'twitter') ? ownerHandle : null,
                     text: row.text,
                     likes: row.likes,
                     reposts: row.reposts,

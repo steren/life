@@ -5,6 +5,7 @@ import { escapeHtml } from '../utils/html.js';
 import { createMapTileLayer } from '../utils/map-tiles.js';
 import { highlightSearchHtml, matchesSearchTokens, tokenizeSearchQuery } from '../utils/search.js';
 import { buildSleepNightBreakdownHtml } from '../utils/sleep-hypnogram.js';
+import { inferAuthorHandleFromPosts, mergeNoteTweetDuplicates, renderTweetCardHtml } from '../utils/tweet-format.js';
 import { formatSemanticPlaceType, formatTravelActivityType } from '../services/data-repository.js';
 
 export class TimelineDay extends HTMLElement {
@@ -80,7 +81,7 @@ export class TimelineDay extends HTMLElement {
         const nutritionEvents = events.filter(e => e.type === 'nutrition');
         const musicEvents = events.filter(e => e.type === 'music');
         const diveEvents = events.filter(e => e.type === 'dive');
-        const postEvents = events.filter(e => e.type === 'post');
+        const postEvents = mergeNoteTweetDuplicates(events.filter(e => e.type === 'post'));
         const calendarEvents = events.filter(e => e.type === 'calendar');
 
         // Calculate Stats
@@ -516,21 +517,13 @@ export class TimelineDay extends HTMLElement {
             });
         });
 
-        // Social Posts (Twitter): one line per post
-        [...postEvents].sort((a, b) => a.timestamp - b.timestamp).forEach(p => {
-            const time = new Date(p.timestamp).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-            const counts = [];
-            if (p.likes) counts.push(`${p.likes} ♥`);
-            if (p.reposts) counts.push(`${p.reposts} ↻`);
-
-            stats.push({
-                icon: 'post',
-                label: time,
-                value: p.text,
-                sub: counts.length > 0 ? counts.join(' · ') : null,
-                note: p.note || null
-            });
-        });
+        // Social Posts (rendered as dedicated tweet cards below summary stats)
+        const fallbackTweetHandle = inferAuthorHandleFromPosts(postEvents);
+        const tweetsHtml = postEvents.length > 0 ? `
+            <div class="day-tweets-list">
+                ${postEvents.map(p => renderTweetCardHtml(p, { searchTokens, fallbackHandle: fallbackTweetHandle })).join('')}
+            </div>
+        ` : '';
 
         // Consolidated Daily Notes
         const dailyNotesList = [];
@@ -608,7 +601,9 @@ export class TimelineDay extends HTMLElement {
                                 ${s.expandHtml || ''}
                             `).join('')}
                         </div>
-                     ` : '<div class="day-empty">No activity data recorded</div>'}
+                     ` : ''}
+                     ${tweetsHtml}
+                     ${stats.length === 0 && postEvents.length === 0 ? '<div class="day-empty">No activity data recorded</div>' : ''}
                      ${dailyNotesHtml}
                 </div>
                 </div>

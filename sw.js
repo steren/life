@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-dashboard-shell-v39';
+const CACHE_NAME = 'life-dashboard-shell-v40';
 
 const PRECACHE_URLS = [
     './',
@@ -81,6 +81,7 @@ const PRECACHE_URLS = [
     './src/utils/timeline-aggregation.js',
     './src/utils/timeline-scroll.js',
     './src/utils/timezone.js',
+    './src/utils/tweet-format.js',
     './src/utils/zip-archive.js',
     './src/views/energy-view.js',
     './src/views/finance-view.js',

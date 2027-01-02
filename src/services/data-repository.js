@@ -18,6 +18,7 @@ import {
     tokenizeSearchQuery
 } from '../utils/search.js';
 import { estimateOffsetMinutesFromCoords, resolveOffsetMinutesFromTzid } from '../utils/timezone.js';
+import { inferAuthorHandleFromPosts, mergeNoteTweetDuplicates, parseTweetForDisplay } from '../utils/tweet-format.js';
 
 const METADATA_TABLES = new Set(['import_batches']);
 
@@ -1868,6 +1869,44 @@ export function getTimelineMatchingDays(query, startTs, endTs, fallbackSources =
 let _timelineBoundsCache = null;
 let _timelineRollupsCache = null;
 
+let _twitterOwnerHandleCache = null;
+
+/**
+ * Infers the archive owner's X/Twitter @handle when any imported post contains a
+ * self-authored status/media URL (`x.com/<handle>/status/<post_id>/...`) matching its own `post_id`.
+ * Cached by `(driver, mutationVersion)` so timeline batch reads incur zero repeated SQL queries.
+ *
+ * @returns {string|null}
+ */
+export function getTwitterOwnerHandle() {
+    if (!dbService.driver) return null;
+    const token = _getTimelineCacheToken();
+    if (_matchesTimelineCacheToken(_twitterOwnerHandleCache, token)) {
+        return _twitterOwnerHandleCache.handle;
+    }
+    let handle = null;
+    try {
+        const tables = new Set(getTables());
+        if (tables.has('posts')) {
+            const rows = dbService.query(
+                `SELECT post_id, text
+                 FROM posts
+                 WHERE post_id IS NOT NULL
+                   AND text NOT LIKE 'RT @%'
+                   AND (text LIKE '%x.com/%/status/%' OR text LIKE '%twitter.com/%/status/%')
+                 LIMIT 40`
+            );
+            handle = inferAuthorHandleFromPosts(rows);
+        }
+    } catch {
+        handle = null;
+    }
+    if (token) {
+        _twitterOwnerHandleCache = { ...token, handle };
+    }
+    return handle;
+}
+
 function _getTimelineCacheToken() {
     const driver = dbService.driver;
     if (!driver) return null;
@@ -2328,18 +2367,19 @@ export function getTimelineDailyRollups(startTs, endTs) {
     // 11. Social Posts
     if (tables.has('posts')) {
         const rows = dbService.query(
-            `SELECT timestamp, text, note
+            `SELECT timestamp, post_id, text, reply_to, source, note
              FROM posts
              WHERE timestamp >= ? AND timestamp <= ?
              ORDER BY timestamp ASC`,
             [startTs, endTs]
         );
-        for (const r of rows) {
+        for (const r of mergeNoteTweetDuplicates(rows)) {
             const rec = ensureDay(toDayKey(r.timestamp));
             if (!rec) continue;
             rec.postsCount++;
             if (r.text && rec.postSnippets.length < 2) {
-                const clean = String(r.text).trim().replace(/\s+/g, ' ');
+                const displayBody = parseTweetForDisplay(r).bodyText || String(r.text);
+                const clean = displayBody.trim().replace(/\s+/g, ' ');
                 if (clean) rec.postSnippets.push(clean.length > 44 ? `${clean.slice(0, 43)}…` : clean);
             }
             addNote(rec, r.note);
