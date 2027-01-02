@@ -170,6 +170,28 @@ describe('Design token & system dark mode compliance', () => {
             /@media\s*\(\s*pointer\s*:\s*coarse\s*\)[\s\S]*?font-size\s*:\s*16px/,
             'app.css must enforce 16px input font-size on coarse pointers to prevent iOS auto-zoom'
         );
+
+        assert.match(
+            indexHtml,
+            /<title>Life<\/title>/,
+            'Document <title> should be "Life"'
+        );
+        assert.match(
+            indexHtml,
+            /<div\s+class="header-left">\s*<h1>Life<\/h1>\s*<\/div>/,
+            'Dashboard header title should be "Life"'
+        );
+        assert.match(
+            appCss,
+            /@media\s*\(\s*max-width\s*:\s*640px\s*\)\s*\{[^}]*\.header-left\s*\{\s*display\s*:\s*none\s*;/,
+            'Dashboard header title (.header-left) should disappear on mobile (<= 640px)'
+        );
+        const desktop1220Block = appCss.match(/@media\s*\(\s*max-width\s*:\s*1220px\s*\)\s*\{([\s\S]*?)\n\}/);
+        assert.ok(desktop1220Block, 'app.css should contain @media (max-width: 1220px)');
+        assert.ok(
+            !desktop1220Block[1].includes('.header-left'),
+            '.header-left must remain visible on medium desktop/laptop viewports (<= 1220px)'
+        );
     });
 });
 

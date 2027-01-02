@@ -923,7 +923,7 @@ async function renderView(viewName) {
             elements.viewContainer.innerHTML = `
                 <div class="welcome-screen">
                     <div class="placeholder-message">
-                        <h2>Welcome to Life Dashboard</h2>
+                        <h2>Welcome to Life</h2>
                         <p>Start by importing your exported data to build a local SQLite database, open an existing file, or explore the demo.</p>
                         <div class="welcome-controls">
                             ${draftBanner}

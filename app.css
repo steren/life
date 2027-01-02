@@ -229,6 +229,7 @@ body {
     min-height: var(--header-height);
     gap: 2px;
     align-items: center;
+    flex-shrink: 0;
 }
 
 .nav-btn {
@@ -264,6 +265,11 @@ body {
     align-items: center;
     gap: 0.65rem;
     margin-left: auto;
+    min-width: 0;
+}
+
+.header-right > :not(#db-status) {
+    flex-shrink: 0;
 }
 
 #settings-btn {
@@ -2644,6 +2650,7 @@ chart-card canvas {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
+    min-width: 0;
     white-space: nowrap;
     font-size: 0.8rem;
     padding: 4px 8px;
@@ -2660,6 +2667,7 @@ chart-card canvas {
 
 /* Compact button inside the status chip */
 .btn-small {
+    flex-shrink: 0;
     height: 22px;
     padding: 0 0.5rem;
     border: var(--border-width) solid var(--primary-border, var(--border-color));
@@ -2676,6 +2684,7 @@ chart-card canvas {
 }
 
 .status-close-btn {
+    flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -5977,10 +5986,6 @@ input[type="search"].search-dialog-input:focus-visible {
         gap: 0.45rem;
     }
 
-    .header-left {
-        display: none;
-    }
-
     .search-trigger-label {
         display: none;
     }
@@ -6105,6 +6110,12 @@ input[type="search"].search-dialog-input:focus-visible {
 
     .app-header:has(date-range-picker:not([hidden])) #db-status:empty + #settings-btn {
         margin-left: auto;
+    }
+}
+
+@media (max-width: 640px) {
+    .header-left {
+        display: none;
     }
 }
 
