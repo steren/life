@@ -654,12 +654,16 @@ export class ChartCard extends HTMLElement {
             }
         };
 
-        // Define sync plugin
+        // Define sync plugin (supports pointer hover and mobile touch/tap)
         const syncPlugin = {
             id: 'syncPlugin',
             afterEvent: (chart, args) => {
                 const { event } = args;
-                if (event.type !== 'mousemove' && event.type !== 'mouseout') return;
+                const isMoveOrTap = event.type === 'mousemove' ||
+                    event.type === 'click' ||
+                    event.type === 'touchstart' ||
+                    event.type === 'touchmove';
+                if (!isMoveOrTap && event.type !== 'mouseout') return;
 
                 const noteHoverEl = this.querySelector('.chart-note-hover');
 
@@ -676,7 +680,7 @@ export class ChartCard extends HTMLElement {
                     return;
                 }
 
-                if (event.type === 'mousemove') {
+                if (isMoveOrTap) {
                     const elements = chart.getElementsAtEventForMode(event, 'index', { intersect: false }, true);
                     if (elements && elements.length > 0) {
                         const index = elements[0].index;
@@ -707,6 +711,9 @@ export class ChartCard extends HTMLElement {
                 }
             }
         };
+
+        const cardWidth = this.clientWidth || 600;
+        const maxXTicks = cardWidth < 420 ? 4 : (cardWidth < 680 ? 6 : 10);
 
         this.setConfiguration({
             type: 'line',
@@ -844,7 +851,7 @@ export class ChartCard extends HTMLElement {
                             color: this._themeColors.textSecondary,
                             maxRotation: 0,
                             autoSkip: true,
-                            maxTicksLimit: 10,
+                            maxTicksLimit: maxXTicks,
                             callback: function (value) {
                                 const raw = this.getLabelForValue(value);
                                 if (effectiveInterval === 'hourly' && labels.length > 168 && typeof raw === 'string') {

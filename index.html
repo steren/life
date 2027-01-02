@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="light dark">
     <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-YZ8Co/TVS2VCILKCs88VECl3n3AdvDMN4/DCe3ArVps='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self';">
@@ -204,7 +204,7 @@
             <chart-card title="Balance History" chart-id="finance-balance-chart"></chart-card>
         </div>
 
-        <div class="transaction-list">
+        <div class="transaction-list" tabindex="0" role="region" aria-label="Transactions">
             <table class="data-table finance-tx-table has-account-col" id="finance-tx-table">
                 <caption class="sr-only">Transactions</caption>
                 <thead>
@@ -312,7 +312,7 @@
                 </div>
                 <form id="add-row-form" class="add-row-form" hidden></form>
                 <div id="add-row-status" class="import-log-item" hidden></div>
-                <div class="table-wrapper">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Table records">
                     <table id="data-table" class="generic-table">
                         <thead></thead>
                         <tbody></tbody>

@@ -210,6 +210,7 @@ export class HealthDivesView extends DataView {
                     display: flex;
                     flex-direction: column;
                     gap: 0.25rem;
+                    min-width: 0;
                 }
                 
                 .dives-filter-group label {
@@ -218,10 +219,39 @@ export class HealthDivesView extends DataView {
                     opacity: 0.8;
                     font-weight: bold;
                 }
+
+                @media (max-width: 680px) {
+                    .dives-header {
+                        padding: 0.75rem;
+                        gap: 0.75rem;
+                    }
+
+                    .dives-tabs {
+                        order: 1;
+                    }
+
+                    .dives-header-actions {
+                        order: 2;
+                        margin-inline-start: auto;
+                    }
+
+                    .dives-filters {
+                        order: 3;
+                        flex: 1 1 100%;
+                        display: grid;
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                        gap: 0.5rem 0.65rem;
+                    }
+
+                    .dives-filter-group select {
+                        width: 100%;
+                        min-inline-size: 0;
+                    }
+                }
                 
                 .dives-grid {
                     display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+                    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
                     gap: 1.5rem;
                 }
                 
@@ -235,6 +265,7 @@ export class HealthDivesView extends DataView {
                     display: flex;
                     flex-direction: column;
                     gap: 1.5rem;
+                    min-width: 0;
                 }
                 
                 .dives-card {
@@ -286,17 +317,18 @@ export class HealthDivesView extends DataView {
                     display: flex;
                     flex-direction: column;
                     justify-content: center;
+                    min-width: 0;
                 }
                 
                 .stat-num-lg {
-                    font-size: 3rem;
+                    font-size: clamp(2.1rem, 7vw, 3rem);
                     font-weight: var(--weight-heading);
                     line-height: 1;
                     color: var(--secondary-color);
                 }
                 
                 .stat-num-sm {
-                    font-size: 1.5rem;
+                    font-size: clamp(1.2rem, 4.5vw, 1.5rem);
                     font-weight: var(--weight-heading);
                     line-height: 1.2;
                     font-family: var(--font-mono);
@@ -344,7 +376,7 @@ export class HealthDivesView extends DataView {
                 /* List View Layout */
                 .dives-list-grid {
                     display: grid;
-                    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+                    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
                     gap: 1.5rem;
                     width: 100%;
                 }

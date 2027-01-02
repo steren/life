@@ -1737,12 +1737,19 @@ export class TimelineView extends DataView {
         scaleEl.replaceChildren();
 
         if (!container || !content) return;
+        if (typeof getComputedStyle === 'function' && getComputedStyle(scaleEl).display === 'none') {
+            return;
+        }
 
         const containerRect = container.getBoundingClientRect();
-        scaleEl.style.top = `${Math.max(0, Math.round(containerRect.top))}px`;
+        const controlsEl = this.querySelector('.timeline-controls');
+        const controlsBottom = controlsEl ? controlsEl.getBoundingClientRect().bottom : containerRect.top;
+        const scaleTop = Math.max(0, Math.round(Math.max(containerRect.top, controlsBottom)));
+        scaleEl.style.top = `${scaleTop}px`;
 
         const totalHeight = container.scrollHeight;
         const viewHeight = container.clientHeight;
+        const scaleViewHeight = Math.max(1, Math.round(containerRect.bottom - scaleTop));
         if (totalHeight <= viewHeight + 12 || viewHeight <= 0) return;
 
         if (this.viewMode !== 'days') {
@@ -1756,7 +1763,7 @@ export class TimelineView extends DataView {
             const lastBottom = renderedEls[renderedEls.length - 1].getBoundingClientRect().bottom - containerRect.top + container.scrollTop;
             const avgH = Math.max(40, (lastBottom - firstTop) / renderedEls.length);
 
-            const minGapPct = (26 / viewHeight) * 100;
+            const minGapPct = (26 / scaleViewHeight) * 100;
             let lastPct = -Infinity;
 
             for (let idx = 0; idx < totalItems; idx++) {
@@ -1814,7 +1821,7 @@ export class TimelineView extends DataView {
             firstTop,
             renderedBottom,
             totalHeight,
-            viewHeight
+            viewHeight: scaleViewHeight
         });
 
         for (const item of markers) {

@@ -148,4 +148,28 @@ describe('Design token & system dark mode compliance', () => {
         );
         assert.strictEqual(resolveLightDarkColor('#487280', true), '#487280');
     });
+
+    it('preserves mobile viewport, safe-area, coarse-pointer touch targets, and accessible scroll regions', () => {
+        const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf-8');
+        assert.match(
+            indexHtml,
+            /<meta\s+name="viewport"\s+content="[^"]*viewport-fit=cover[^"]*"\s*>/i,
+            'index.html must include viewport-fit=cover for notched mobile screens'
+        );
+        assert.match(
+            indexHtml,
+            /class="table-wrapper"[^>]*tabindex="0"[^>]*role="region"/i,
+            'Data Explorer .table-wrapper must be keyboard-scrollable (tabindex="0" role="region")'
+        );
+
+        const appCss = fs.readFileSync(path.join(ROOT, 'app.css'), 'utf-8');
+        assert.match(appCss, /100dvh/, 'app.css must use dynamic viewport height (100dvh) for mobile browsers');
+        assert.match(appCss, /env\(\s*safe-area-inset-/, 'app.css must respect safe-area-inset-* on mobile');
+        assert.match(
+            appCss,
+            /@media\s*\(\s*pointer\s*:\s*coarse\s*\)[\s\S]*?font-size\s*:\s*16px/,
+            'app.css must enforce 16px input font-size on coarse pointers to prevent iOS auto-zoom'
+        );
+    });
 });
+

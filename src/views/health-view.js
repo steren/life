@@ -73,12 +73,17 @@ export class HealthView extends DataView {
             // Default to dashboard if no subview
             if (!subview) subview = 'dashboard';
 
-            // Update active class
+            // Update active class & scroll active tab into view
             this.querySelectorAll('.health-nav a').forEach(a => {
                 if (a.dataset.subview === subview) {
                     a.classList.add('active');
+                    a.setAttribute('aria-current', 'page');
+                    if (typeof a.scrollIntoView === 'function') {
+                        a.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                    }
                 } else {
                     a.classList.remove('active');
+                    a.removeAttribute('aria-current');
                 }
             });
 

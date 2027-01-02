@@ -162,6 +162,18 @@ export class RawDataView extends DataView {
                 gap: 0.35rem;
                 white-space: nowrap;
             }
+            @media (pointer: coarse) {
+                .edit-note-btn {
+                    opacity: 0.85;
+                    min-width: 32px;
+                    min-height: 32px;
+                }
+                .note-edit-input, .row-inline-input {
+                    height: 38px;
+                    min-height: 38px;
+                    font-size: 16px;
+                }
+            }
         `;
         this.appendChild(style);
 

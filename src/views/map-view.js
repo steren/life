@@ -26,6 +26,10 @@ export class MapView extends DataView {
 
     disconnectedCallback() {
         window.removeEventListener('map-tiles-changed', this._onTilesChanged);
+        if (this._resizeObserver) {
+            this._resizeObserver.disconnect();
+            this._resizeObserver = null;
+        }
         if (this.map) {
             this.map.remove();
             this.map = null;
@@ -83,6 +87,14 @@ export class MapView extends DataView {
     initMap() {
         this.map = L.map('leaflet-map', { preferCanvas: true }).setView([0, 0], 2);
         this.updateTheme();
+        if (typeof ResizeObserver === 'function') {
+            this._resizeObserver = new ResizeObserver(() => {
+                if (this.map) {
+                    this.map.invalidateSize({ pan: false });
+                }
+            });
+            this._resizeObserver.observe(this);
+        }
     }
 
     refreshTileLayer() {

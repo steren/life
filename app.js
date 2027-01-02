@@ -125,7 +125,7 @@ async function init() {
     }
 
     setupEventListeners();
-    // Check for stored DB handle
+    setupNavScrollAffordance();
     // Check for stored DB handle
     await checkStoredDatabase();
 
@@ -199,10 +199,17 @@ function updateStatus() {
         statusEl.appendChild(closeBtn);
     };
 
+    const makeStatusLabel = (text) => {
+        const label = document.createElement('span');
+        label.className = 'status-label-text';
+        label.textContent = text;
+        label.title = text;
+        return label;
+    };
+
     if (status.state === 'conflict') {
         statusEl.className = 'status-indicator status-unsaved';
-        const label = document.createElement('span');
-        label.textContent = `File changed externally (${status.fileName || 'database'})`;
+        const label = makeStatusLabel(`File changed externally (${status.fileName || 'database'})`);
         const button = document.createElement('button');
         button.id = 'manual-save-btn';
         button.className = 'btn-small';
@@ -214,34 +221,27 @@ function updateStatus() {
 
     if (status.state === 'readonly') {
         statusEl.className = 'status-indicator status-unsaved';
-        const label = document.createElement('span');
-        label.textContent = `Read-only (newer schema v${dbService.schemaVersion})`;
-        statusEl.appendChild(label);
+        statusEl.appendChild(makeStatusLabel(`Read-only (newer schema v${dbService.schemaVersion})`));
         appendCloseBtn();
         return;
     }
 
     if (status.state === 'saving') {
         statusEl.className = 'status-indicator status-autosaved';
-        const label = document.createElement('span');
-        label.textContent = `Saving to ${status.fileName}…`;
-        statusEl.appendChild(label);
+        statusEl.appendChild(makeStatusLabel(`Saving to ${status.fileName}…`));
         return;
     }
 
     if (status.state === 'saved') {
         statusEl.className = 'status-indicator status-autosaved';
-        const label = document.createElement('span');
-        label.textContent = `Saved to ${status.fileName}`;
-        statusEl.appendChild(label);
+        statusEl.appendChild(makeStatusLabel(`Saved to ${status.fileName}`));
         appendCloseBtn();
         return;
     }
 
     if (status.state === 'unsaved') {
         statusEl.className = 'status-indicator status-unsaved';
-        const label = document.createElement('span');
-        label.textContent = status.fileName ? `Unsaved changes (${status.fileName})` : 'Unsaved changes';
+        const label = makeStatusLabel(status.fileName ? `Unsaved changes (${status.fileName})` : 'Unsaved changes');
         const button = document.createElement('button');
         button.id = 'manual-save-btn';
         button.className = 'btn-small';
@@ -253,11 +253,10 @@ function updateStatus() {
 
     if (status.state === 'idle') {
         statusEl.className = 'status-indicator status-autosaved';
-        const label = document.createElement('span');
-        label.textContent = state.isDemo
+        const text = state.isDemo
             ? 'Demo database'
             : (state.loadedFileName ? `${state.loadedFileName} (read-only)` : 'Database loaded');
-        statusEl.appendChild(label);
+        statusEl.appendChild(makeStatusLabel(text));
         appendCloseBtn();
         return;
     }
@@ -649,6 +648,41 @@ function syncCurrentSubViewFromHash() {
     }
 }
 
+function setupNavScrollAffordance() {
+    if (typeof IntersectionObserver === 'undefined') return;
+    if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('animation-timeline', 'scroll()')) {
+        return;
+    }
+    const nav = document.querySelector('.main-nav');
+    if (!nav || !nav.firstElementChild || !nav.lastElementChild) return;
+    const first = nav.firstElementChild;
+    const last = nav.lastElementChild;
+    const observer = new IntersectionObserver((entries) => {
+        for (const { target, intersectionRatio } of entries) {
+            nav.classList.toggle(target === first ? 'more-start' : 'more-end', intersectionRatio < 1);
+        }
+    }, { root: nav, threshold: 1, rootMargin: '1px' });
+    observer.observe(first);
+    observer.observe(last);
+}
+
+function syncActiveNavButton(viewName) {
+    const activeTarget = `#/${viewName === 'import' ? 'data' : viewName}`;
+    elements.navButtons.forEach(btn => {
+        const btnHash = btn.getAttribute('href');
+        if (btnHash === activeTarget) {
+            btn.classList.add('active');
+            btn.setAttribute('aria-current', 'page');
+            if (typeof btn.scrollIntoView === 'function') {
+                btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+        } else {
+            btn.classList.remove('active');
+            btn.removeAttribute('aria-current');
+        }
+    });
+}
+
 async function handleRouting() {
     const { parts, viewName, subViewName, restParts, queryPart } = parseHashRoute(window.location.hash);
 
@@ -671,16 +705,7 @@ async function handleRouting() {
     }
 
     // Update Nav Activity
-    elements.navButtons.forEach(btn => {
-        const btnHash = btn.getAttribute('href');
-        if (btnHash === `#/${viewName}`) {
-            btn.classList.add('active');
-            btn.setAttribute('aria-current', 'page');
-        } else {
-            btn.classList.remove('active');
-            btn.removeAttribute('aria-current');
-        }
-    });
+    syncActiveNavButton(viewName);
 
     // Handle Subview (including multi-segment targets like #/timeline/year/2025 or #/timeline/day/2025-08-18)
     if (state.currentViewInstance && typeof state.currentViewInstance.loadSubView === 'function') {
@@ -747,16 +772,7 @@ async function navigateToRoute(routePath) {
         window.location.hash = targetHash;
     }
 
-    elements.navButtons.forEach(btn => {
-        const btnHash = btn.getAttribute('href');
-        if (btnHash === `#/${viewName}`) {
-            btn.classList.add('active');
-            btn.setAttribute('aria-current', 'page');
-        } else {
-            btn.classList.remove('active');
-            btn.removeAttribute('aria-current');
-        }
-    });
+    syncActiveNavButton(viewName);
 
     if (state.currentViewInstance && typeof state.currentViewInstance.loadSubView === 'function') {
         state.currentViewInstance.loadSubView(subViewName, restParts, queryPart);

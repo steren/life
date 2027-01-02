@@ -537,4 +537,41 @@ describe('DateRangePicker draggable range bar & specific date interactions', () 
         sliderStart.dispatchEvent(new Event('change', { bubbles: true }));
         assert.deepStrictEqual(emitted[1], { startDate: '2025-02-10', endDate: '2025-02-10' });
     });
+
+    it('clamps fallback popover positioning inside mobile and narrow tablet viewports', () => {
+        const picker = createPicker({
+            startDate: '2025-02-01',
+            endDate: '2025-02-10',
+            dataMinDate: '2025-01-01',
+            dataMaxDate: '2025-03-31'
+        });
+
+        const trigger = picker.querySelector('.date-picker-trigger');
+        const popover = picker.querySelector('.date-range-popover');
+        const prevWindow = globalThis.window;
+        const prevCSS = globalThis.CSS;
+
+        try {
+            globalThis.CSS = { supports: () => false };
+
+            // Mobile viewport (375px): trigger near left edge -> clamped symmetrically to 12px..12px
+            globalThis.window = { innerWidth: 375 };
+            trigger._rect = { left: 46, top: 52, right: 230, bottom: 90, width: 184, height: 38 };
+            picker._positionFallbackIfNeeded();
+            assert.strictEqual(popover.style.top, '96px');
+            assert.strictEqual(popover.style.left, '12px');
+            assert.strictEqual(popover.style.right, '12px');
+
+            // Mid-sized viewport (700px): trigger near left edge (right=220) -> rightPx clamped so 412px popover stays >= 8px from left edge
+            globalThis.window = { innerWidth: 700 };
+            trigger._rect = { left: 36, top: 50, right: 220, bottom: 88, width: 184, height: 38 };
+            picker._positionFallbackIfNeeded();
+            assert.strictEqual(popover.style.left, 'auto');
+            assert.strictEqual(popover.style.right, '280px');
+        } finally {
+            globalThis.window = prevWindow;
+            globalThis.CSS = prevCSS;
+        }
+    });
 });
+

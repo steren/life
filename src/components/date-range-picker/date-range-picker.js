@@ -687,10 +687,19 @@ export class DateRangePicker extends BaseHTMLElement {
         if (!triggerBtn || !popover || typeof window === 'undefined') return;
 
         const rect = triggerBtn.getBoundingClientRect();
-        const rightPx = Math.max(8, Math.round(window.innerWidth - rect.right));
         const topPx = Math.round(rect.bottom + 6);
         popover.style.top = `${topPx}px`;
-        popover.style.right = `${rightPx}px`;
+
+        if (window.innerWidth <= 640) {
+            popover.style.left = '12px';
+            popover.style.right = '12px';
+        } else {
+            const popWidth = Math.min(412, Math.max(240, window.innerWidth - 24));
+            const maxRight = Math.max(8, window.innerWidth - popWidth - 8);
+            const rightPx = Math.min(maxRight, Math.max(8, Math.round(window.innerWidth - rect.right)));
+            popover.style.left = 'auto';
+            popover.style.right = `${rightPx}px`;
+        }
     }
 
     closeDropdown() {
